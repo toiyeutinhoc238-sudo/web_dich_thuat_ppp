@@ -673,6 +673,7 @@ function renderVisualPdfPanes(doc, visualPages) {
       trgBox.dataset.blockId = block.id;
       trgBox.dataset.baseFontPx = String(l.fontSizePxAtBase);
       trgBox.dataset.basePageW = String(l.basePageW);
+      trgBox.dataset.isTableCell = l.isTableCell ? '1' : '0';
       trgBox.style.left = `${l.xPct}%`;
       trgBox.style.top = `${l.yPct}%`;
       trgBox.style.width = `${l.wPct}%`;
@@ -757,8 +758,9 @@ function recomputePdfOverlaySizes() {
       if (box.classList.contains('is-editing')) return;
       const baseFont = parseFloat(box.dataset.baseFontPx || '14');
       const baseW = parseFloat(box.dataset.basePageW || '1000');
+      const isTableCell = box.dataset.isTableCell === '1';
       const scaledFont = Math.max(7, baseFont * (renderedW / baseW) * 0.96);
-      fitOverlayText(box, scaledFont);
+      fitOverlayText(box, scaledFont, isTableCell);
     });
   });
 }

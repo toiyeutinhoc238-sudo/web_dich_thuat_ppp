@@ -1,11 +1,10 @@
 /**
- * True Visual PDF Layout-Preservation Engine v2
- * - Renders original PDF pages at high DPI via PDF.js <canvas>
- * - Extracts REAL embedded PDF font metadata via `page.commonObjs.get(fontName)`
- *   (true Bold, true Italic, true Serif vs Sans-Serif vs Mono, exact font stack with Vietnamese support)
- * - Samples true local background & foreground colors directly from the rendered PDF canvas
- * - Separates Bold titles, Bold authors, Italic affiliations, and single-line headings cleanly
- * - Auto-fits translated text inside original bounding boxes with safe single-line heading headroom
+ * True Visual PDF Layout-Preservation Engine v3
+ * - Pixel-accurate table border detection on the rendered PDF canvas (preserves every table cell & gridline)
+ * - Exact embedded image/figure region detection via PDF.js operator list (leaves figures/charts/logos untouched)
+ * - Strict bullet & numbered list separation (each bullet keeps its exact indent & paragraph structure)
+ * - Real embedded font extraction via `page.commonObjs` (Bold, Italic, Serif/Sans/Mono, ALL CAPS)
+ * - Uniform document-wide body font normalization + continuous flowing sentences
  */
 
 let pdfJsPromise = null;
@@ -49,57 +48,195 @@ function median(values) {
   return sorted[Math.floor(sorted.length / 2)];
 }
 
+/* ==========================================================================
+   1. EMBEDDED IMAGE / FIGURE REGION DETECTION (Skip Translating Figures)
+   ========================================================================== */
+async function extractImageRegions(page, viewport) {
+  const regions = [];
+  const OPS = window.pdfjsLib?.OPS;
+  const Util = window.pdfjsLib?.Util;
+  if (!OPS || !Util) return regions;
+
+  try {
+    const opList = await page.getOperatorList();
+    let ctm = [...viewport.transform];
+    const stack = [];
+
+    for (let i = 0; i < opList.fnArray.length; i++) {
+      const fn = opList.fnArray[i];
+      const args = opList.argsArray[i];
+
+      if (fn === OPS.save) {
+        stack.push([...ctm]);
+      } else if (fn === OPS.restore) {
+        if (stack.length > 0) ctm = stack.pop();
+      } else if (fn === OPS.transform && Array.isArray(args)) {
+        ctm = Util.transform(ctm, args);
+      } else if (
+        fn === OPS.paintImageXObject ||
+        fn === OPS.paintInlineImageXObject ||
+        fn === OPS.paintImageXObjectRepeat
+      ) {
+        // Unit square [0,0]..[1,1] transformed by CTM gives exact image bbox in viewport pixels
+        const pts = [
+          Util.applyTransform([0, 0], ctm),
+          Util.applyTransform([1, 0], ctm),
+          Util.applyTransform([0, 1], ctm),
+          Util.applyTransform([1, 1], ctm)
+        ];
+        const xs = pts.map((p) => p[0]);
+        const ys = pts.map((p) => p[1]);
+        const x = Math.min(...xs);
+        const right = Math.max(...xs);
+        const y = Math.min(...ys);
+        const bottom = Math.max(...ys);
+        const w = right - x;
+        const h = bottom - y;
+
+        // Ignore tiny 1-10px decorative icons/bullets or full-page background scans
+        const isFullPageBg = w > viewport.width * 0.88 && h > viewport.height * 0.88;
+        if (w >= 26 && h >= 22 && !isFullPageBg) {
+          regions.push({ x: x - 4, y: y - 4, right: right + 4, bottom: bottom + 4 });
+        }
+      }
+    }
+  } catch {
+    // Graceful fallback if operator list unavailable
+  }
+
+  return regions;
+}
+
+function isPointInRegions(cx, cy, regions) {
+  for (const r of regions) {
+    if (cx >= r.x && cx <= r.right && cy >= r.y && cy <= r.bottom) return true;
+  }
+  return false;
+}
+
+/* ==========================================================================
+   2. CANVAS PIXEL BORDER DETECTION (100% Table Cell & Gridline Protection)
+   ========================================================================== */
+function getPixelLuma(data, width, x, y) {
+  const idx = (y * width + x) * 4;
+  return 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+}
+
+function hasVerticalBorderBetween(pagePixels, canvasW, canvasH, x1, x2, yTop, yBot) {
+  const startX = Math.max(0, Math.floor(x1) + 1);
+  const endX = Math.min(canvasW - 1, Math.ceil(x2) - 1);
+  if (endX < startX) return false;
+
+  const startY = Math.max(0, Math.floor(yTop) - 2);
+  const endY = Math.min(canvasH - 1, Math.ceil(yBot) + 2);
+  const h = endY - startY + 1;
+  if (h < 6) return false;
+
+  for (let x = startX; x <= endX; x++) {
+    let dark = 0;
+    for (let y = startY; y <= endY; y++) {
+      if (getPixelLuma(pagePixels, canvasW, x, y) < 165) dark++;
+    }
+    if (dark / h >= 0.72) return true;
+  }
+  return false;
+}
+
+function hasHorizontalBorderBetween(pagePixels, canvasW, canvasH, xLeft, xRight, y1, y2) {
+  const startY = Math.max(0, Math.floor(y1));
+  const endY = Math.min(canvasH - 1, Math.ceil(y2));
+  if (endY < startY) return false;
+
+  const startX = Math.max(0, Math.floor(xLeft));
+  const endX = Math.min(canvasW - 1, Math.ceil(xRight));
+  const w = endX - startX + 1;
+  if (w < 12) return false;
+
+  const stepX = w > 120 ? 2 : 1;
+  const totalSamples = Math.ceil(w / stepX);
+
+  for (let y = startY; y <= endY; y++) {
+    let dark = 0;
+    for (let x = startX; x <= endX; x += stepX) {
+      if (getPixelLuma(pagePixels, canvasW, x, y) < 165) dark++;
+    }
+    if (dark / totalSamples >= 0.52) return true;
+  }
+  return false;
+}
+
+/**
+ * Finds the distance to the nearest vertical gridline to the right of `xStart`
+ * so overlays never paint white over black table borders.
+ */
+function findNearestRightBorderX(pagePixels, canvasW, canvasH, xStart, maxSearchX, yTop, yBot) {
+  const sX = Math.max(0, Math.floor(xStart));
+  const eX = Math.min(canvasW - 1, Math.ceil(maxSearchX));
+  const startY = Math.max(0, Math.floor(yTop));
+  const endY = Math.min(canvasH - 1, Math.ceil(yBot));
+  const h = endY - startY + 1;
+  if (h < 6 || eX <= sX) return null;
+
+  for (let x = sX; x <= eX; x++) {
+    let dark = 0;
+    for (let y = startY; y <= endY; y++) {
+      if (getPixelLuma(pagePixels, canvasW, x, y) < 165) dark++;
+    }
+    if (dark / h >= 0.7) return x;
+  }
+  return null;
+}
+
 /**
  * Samples local background & text foreground colors directly from the rendered PDF canvas.
  */
-function sampleBoxColors(ctx, canvasW, canvasH, box) {
+function sampleBoxColors(pagePixels, canvasW, canvasH, box) {
   const clampX = (x) => Math.max(0, Math.min(canvasW - 1, Math.round(x)));
   const clampY = (y) => Math.max(0, Math.min(canvasH - 1, Math.round(y)));
 
-  const pad = 2;
+  const pad = 1;
   const points = [
-    [clampX(box.x - pad), clampY(box.y - pad)],
-    [clampX(box.x + box.w + pad), clampY(box.y - pad)],
-    [clampX(box.x - pad), clampY(box.y + box.h + pad)],
-    [clampX(box.x + box.w + pad), clampY(box.y + box.h + pad)],
-    [clampX(box.x + box.w * 0.5), clampY(box.y - pad)],
-    [clampX(box.x + box.w * 0.5), clampY(box.y + box.h + pad)],
-    [clampX(box.x - pad), clampY(box.y + box.h * 0.5)],
-    [clampX(box.x + box.w + pad), clampY(box.y + box.h * 0.5)]
+    [clampX(box.x + pad), clampY(box.y + pad)],
+    [clampX(box.x + box.w - pad), clampY(box.y + pad)],
+    [clampX(box.x + pad), clampY(box.y + box.h - pad)],
+    [clampX(box.x + box.w - pad), clampY(box.y + box.h - pad)],
+    [clampX(box.x + box.w * 0.5), clampY(box.y + pad)],
+    [clampX(box.x + box.w * 0.5), clampY(box.y + box.h - pad)]
   ];
 
   const rs = [], gs = [], bs = [];
   for (const [px, py] of points) {
-    const d = ctx.getImageData(px, py, 1, 1).data;
-    rs.push(d[0]);
-    gs.push(d[1]);
-    bs.push(d[2]);
+    const idx = (py * canvasW + px) * 4;
+    rs.push(pagePixels[idx]);
+    gs.push(pagePixels[idx + 1]);
+    bs.push(pagePixels[idx + 2]);
   }
 
   const bgR = median(rs);
   const bgG = median(gs);
   const bgB = median(bs);
   const bgLuma = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
+  const bgSaturation = Math.max(bgR, bgG, bgB) - Math.min(bgR, bgG, bgB);
 
   let bestDist = 0;
   let fgR = bgLuma < 128 ? 255 : 20;
   let fgG = bgLuma < 128 ? 255 : 24;
   let fgB = bgLuma < 128 ? 255 : 33;
 
-  const sampleW = Math.max(1, Math.min(canvasW - clampX(box.x), Math.round(box.w)));
-  const sampleH = Math.max(1, Math.min(canvasH - clampY(box.y), Math.round(box.h)));
+  const startX = clampX(box.x);
+  const startY = clampY(box.y);
+  const sampleW = Math.max(1, Math.min(canvasW - startX, Math.round(box.w)));
+  const sampleH = Math.max(1, Math.min(canvasH - startY, Math.round(box.h)));
 
   if (sampleW > 2 && sampleH > 2) {
-    const imgData = ctx.getImageData(clampX(box.x), clampY(box.y), sampleW, sampleH).data;
     const stepX = Math.max(1, Math.floor(sampleW / 24));
     const stepY = Math.max(1, Math.floor(sampleH / 12));
-
-    for (let y = 0; y < sampleH; y += stepY) {
-      for (let x = 0; x < sampleW; x += stepX) {
-        const idx = (y * sampleW + x) * 4;
-        const r = imgData[idx];
-        const g = imgData[idx + 1];
-        const b = imgData[idx + 2];
+    for (let dy = 0; dy < sampleH; dy += stepY) {
+      for (let dx = 0; dx < sampleW; dx += stepX) {
+        const idx = ((startY + dy) * canvasW + (startX + dx)) * 4;
+        const r = pagePixels[idx];
+        const g = pagePixels[idx + 1];
+        const b = pagePixels[idx + 2];
         const dist = Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB);
         if (dist > bestDist && dist > 85) {
           bestDist = dist;
@@ -113,13 +250,13 @@ function sampleBoxColors(ctx, canvasW, canvasH, box) {
 
   return {
     bgColor: `rgb(${bgR}, ${bgG}, ${bgB})`,
-    textColor: `rgb(${fgR}, ${fgG}, ${fgB})`
+    textColor: `rgb(${fgR}, ${fgG}, ${fgB})`,
+    bgSaturation
   };
 }
 
 /**
- * Extracts REAL embedded font descriptors (name, bold, italic, serif/sans/mono)
- * from PDF.js's loaded `page.commonObjs` font table instead of opaque `g_d0_f1` IDs.
+ * Extracts REAL embedded font descriptors from PDF.js's `page.commonObjs`.
  */
 function resolveRealFontMeta(page, item, styleObj = {}) {
   let fontObj = null;
@@ -132,11 +269,9 @@ function resolveRealFontMeta(page, item, styleObj = {}) {
   }
 
   const realName = String(fontObj?.name || item.fontName || '');
-  // Strip subset prefix like "ABCDEF+"
   const cleanName = realName.replace(/^[A-Z]{6}\+/, '');
   const styleFamily = String(styleObj?.fontFamily || '');
   const combined = `${cleanName} ${styleFamily}`;
-
   const isSkewed = Array.isArray(item.transform) && Math.abs(item.transform[2]) > 0.08;
 
   const isBold = Boolean(
@@ -152,7 +287,6 @@ function resolveRealFontMeta(page, item, styleObj = {}) {
   );
 
   const isMono = /courier|mono|consolas|cmtt|code|inconsolata|menlo|fixed/i.test(combined);
-
   const explicitlySans =
     /sans-serif/i.test(styleFamily) ||
     /calibri|arial|helvetica|segoe|tahoma|verdana|roboto|inter|carlito|open\s?sans|lato|noto\s?sans|trebuchet|gill|frutiger|myriad|cmss|aptos/i.test(
@@ -166,7 +300,6 @@ function resolveRealFontMeta(page, item, styleObj = {}) {
 
   const isSerif = !isMono && (explicitlySerif || !explicitlySans);
 
-  // Pick a crisp Vietnamese-complete web/system font matching the PDF's real typeface
   let cssFontFamily;
   if (isMono) {
     cssFontFamily = "'JetBrains Mono', Consolas, monospace";
@@ -184,23 +317,22 @@ function resolveRealFontMeta(page, item, styleObj = {}) {
     cssFontFamily = "'Segoe UI', 'Inter', Calibri, Arial, sans-serif";
   }
 
-  return {
-    realFontName: cleanName,
-    isBold,
-    isItalic,
-    isMono,
-    isSerif,
-    cssFontFamily
-  };
+  return { realFontName: cleanName, isBold, isItalic, isMono, isSerif, cssFontFamily };
 }
 
+const BULLET_GLYPH_RE = /^[•●▪▫◦‣⁃■□▸▹►◆◇]$/;
+const BULLET_LINE_RE = /^([•●▪▫◦‣⁃■□▸▹►◆◇]|[-–—*]\s+|\([a-z0-9]+\)\s+)/;
+
 /**
- * Groups PDF.js text items on a page into clean spatial blocks
- * preserving exact Bold/Italic transitions, columns, headings, and affiliations.
+ * Extracts spatial blocks on a PDF page with:
+ * - Image/Figure exclusion
+ * - Canvas pixel border checks (never merges across table columns/rows)
+ * - Strict bullet list separation
+ * - Accurate line-level 1-col / 2-col detection
  */
-function extractSpatialBlocks(page, textContent, viewport, pageNum, canvasCtx) {
-  const pageW = viewport.width;
-  const pageH = viewport.height;
+function extractSpatialBlocks(page, textContent, viewport, pageNum, pagePixels, imageRegions) {
+  const pageW = Math.round(viewport.width);
+  const pageH = Math.round(viewport.height);
   const midX = pageW / 2;
   const styles = textContent.styles || {};
 
@@ -216,11 +348,19 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, canvasCtx) {
 
     if (y < -10 || y > pageH + 10 || x < -10 || x > pageW + 10) continue;
 
+    // Skip text sitting inside embedded figures / screenshots / logos!
+    const cx = x + width * 0.5;
+    const cy = y + height * 0.5;
+    if (isPointInRegions(cx, cy, imageRegions)) continue;
+
     const styleObj = styles[item.fontName] || {};
     const fontMeta = resolveRealFontMeta(page, item, styleObj);
+    const trimmed = item.str.trim();
+    const isBulletGlyph = BULLET_GLYPH_RE.test(trimmed);
 
     rawItems.push({
-      str: item.str,
+      str: isBulletGlyph ? '•' : item.str,
+      isBulletGlyph,
       x,
       y,
       right: x + width,
@@ -232,37 +372,61 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, canvasCtx) {
     });
   }
 
-  // Step 1: Assemble horizontal line segments FIRST (before column detection!)
-  // Two spans merge into the same line if they share baseline & have normal word spacing (not a wide column gutter)
+  // Step 1: Assemble horizontal line segments — STRICTLY blocked by canvas vertical table borders!
   const sorted = [...rawItems].sort((a, b) => a.y - b.y || a.x - b.x);
   const lines = [];
 
   for (const item of sorted) {
     let matchedLine = null;
-    for (let i = lines.length - 1; i >= Math.max(0, lines.length - 16); i--) {
+    for (let i = lines.length - 1; i >= Math.max(0, lines.length - 18); i--) {
       const ln = lines[i];
       const sameBaseline =
-        Math.abs(item.y - ln.y) <= Math.max(4.5, Math.min(item.fontSize, ln.fontSize) * 0.5);
+        Math.abs(item.y - ln.y) <= Math.max(4.5, Math.min(item.fontSize, ln.fontSize) * 0.52);
+      if (!sameBaseline) continue;
+
       const horizGap = item.x - ln.right;
-      // Normal word spacing is <= 1.4x fontSize; a true 2-column gutter is wider (>= 1.8x fontSize / ~24px)
-      const maxGap = Math.max(item.fontSize * 1.5, 19);
-      if (sameBaseline && horizGap >= -item.fontSize * 0.7 && horizGap <= maxGap) {
+      // Allow wider gap right after a standalone bullet glyph (`•   Direct Mapping:`)
+      const maxGap = ln.startsWithBulletGlyphOnly
+        ? Math.max(item.fontSize * 3.4, 38)
+        : Math.max(item.fontSize * 1.35, 16);
+
+      if (horizGap >= -item.fontSize * 0.65 && horizGap <= maxGap) {
+        // CRITICAL: Never merge across a black vertical table gridline!
+        if (
+          horizGap > 2 &&
+          hasVerticalBorderBetween(
+            pagePixels,
+            pageW,
+            pageH,
+            ln.right,
+            item.x,
+            Math.min(ln.y, item.y),
+            Math.max(ln.bottom, item.bottom)
+          )
+        ) {
+          continue;
+        }
         matchedLine = ln;
         break;
       }
     }
 
     if (matchedLine) {
-      // Detect superscript affiliation digits next to words (e.g. "1" + "Faculty" -> "1 Faculty")
       const isSupBoundary =
         /^\d+$/.test(matchedLine.text.trim()) ||
         (matchedLine.fontSize > item.fontSize * 1.25 && /^\d/.test(item.str));
       const needSpace =
+        matchedLine.startsWithBulletGlyphOnly ||
         isSupBoundary ||
         (!matchedLine.text.endsWith(' ') &&
           !matchedLine.text.endsWith('-') &&
           !item.str.startsWith(' ') &&
           item.x - matchedLine.right > item.fontSize * 0.12);
+
+      if (matchedLine.startsWithBulletGlyphOnly) {
+        matchedLine.bulletTextStartX = item.x;
+        matchedLine.startsWithBulletGlyphOnly = false;
+      }
 
       matchedLine.text += (needSpace ? ' ' : '') + item.str;
       matchedLine.right = Math.max(matchedLine.right, item.right);
@@ -275,6 +439,8 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, canvasCtx) {
     } else {
       lines.push({
         text: item.str,
+        startsWithBulletGlyphOnly: item.isBulletGlyph,
+        bulletTextStartX: null,
         x: item.x,
         y: item.y,
         right: item.right,
@@ -293,17 +459,23 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, canvasCtx) {
 
   for (const ln of lines) {
     ln.text = ln.text.replace(/\s+/g, ' ').trim();
-    // Character-weighted average font size (prevents 1 tall glyph from inflating the whole line!)
     ln.fontSize = ln.fontSizeSum / Math.max(1, ln.totalChars);
     ln.width = Math.max(4, ln.right - ln.x);
     ln.height = Math.max(ln.fontSize * 1.15, ln.bottom - ln.y);
     ln.isBold = ln.boldChars / Math.max(1, ln.totalChars) > 0.55;
     ln.isItalic = ln.italicChars / Math.max(1, ln.totalChars) > 0.58;
+    ln.isBulletStart = BULLET_LINE_RE.test(ln.text);
+
+    // Check if this line sits inside a table cell (has a dark vertical border on its left or right)
+    ln.hasLeftBorder = hasVerticalBorderBetween(pagePixels, pageW, pageH, ln.x - 18, ln.x - 1, ln.y, ln.bottom);
+    ln.hasRightBorder = hasVerticalBorderBetween(pagePixels, pageW, pageH, ln.right + 1, ln.right + 28, ln.y, ln.bottom);
+    ln.isTableCellLine = ln.hasLeftBorder || ln.hasRightBorder;
   }
 
-  // Accurate 2-column detection on ASSEMBLED LINES (not raw word spans!)
-  // Single-column papers have lines crossing the center `midX`, whereas true 2-column papers have an empty center gutter.
-  const bodyLines = lines.filter((ln) => ln.y > pageH * 0.14 && ln.y < pageH * 0.88 && ln.text.length > 6);
+  // Accurate 2-column detection on non-table assembled lines
+  const bodyLines = lines.filter(
+    (ln) => !ln.isTableCellLine && ln.y > pageH * 0.14 && ln.y < pageH * 0.88 && ln.text.length > 6
+  );
   const crossingCenter = bodyLines.filter((ln) => ln.x < midX - 18 && ln.right > midX + 18);
   const leftColLines = bodyLines.filter((ln) => ln.right <= midX + 6);
   const rightColLines = bodyLines.filter((ln) => ln.x >= midX - 6);
@@ -312,12 +484,11 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, canvasCtx) {
     rightColLines.length >= 6 &&
     crossingCenter.length < Math.min(leftColLines.length, rightColLines.length) * 0.35;
 
-  // Sort top-to-bottom first so short last lines of full-width paragraphs inherit their parent's zone!
   lines.sort((a, b) => a.y - b.y || a.x - b.x);
 
   for (let i = 0; i < lines.length; i++) {
     const ln = lines[i];
-    if (!isTwoCol) {
+    if (!isTwoCol || ln.isTableCellLine) {
       ln.zone = 0;
       continue;
     }
@@ -325,7 +496,6 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, canvasCtx) {
     if (ln.width > pageW * 0.52 || (ln.x < midX - 18 && ln.right > midX + 18)) {
       ln.zone = ln.y < pageH * 0.45 ? 0 : 3;
     } else {
-      // Check if this short line is actually the trailing last line of a full-width paragraph right above it!
       const above = i > 0 ? lines[i - 1] : null;
       const isTrailingFullWidthLine =
         above &&
@@ -333,81 +503,124 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, canvasCtx) {
         ln.y - above.bottom <= above.fontSize * 1.25 &&
         Math.abs(ln.x - above.x) <= Math.max(36, above.fontSize * 2.5);
 
-      if (isTrailingFullWidthLine) {
-        ln.zone = above.zone;
-      } else if (ln.right < midX + 12) {
-        ln.zone = 1;
-      } else if (ln.x > midX - 12) {
-        ln.zone = 2;
-      } else {
-        ln.zone = ln.y < pageH * 0.45 ? 0 : 3;
-      }
+      if (isTrailingFullWidthLine) ln.zone = above.zone;
+      else if (ln.right < midX + 12) ln.zone = 1;
+      else if (ln.x > midX - 12) ln.zone = 2;
+      else ln.zone = ln.y < pageH * 0.45 ? 0 : 3;
     }
   }
 
   lines.sort((a, b) => a.zone - b.zone || a.y - b.y || a.x - b.x);
 
-  // Step 2: Cluster adjacent lines into continuous flowing paragraphs
-  // Handles first-line indents, mid-sentence continuations, and prevents random awkward line splits!
+  // Step 2: Cluster lines into blocks while STRICTLY respecting:
+  // - Table cell columns & horizontal table row borders
+  // - Bullet list starts (NEVER merge a bullet into the paragraph above or next bullet!)
+  // - Headings & metadata boundaries
   const grouped = [];
+
   for (const ln of lines) {
     if (!ln.text) continue;
-    const prev = grouped[grouped.length - 1];
 
-    const isMetaBoundary =
-      /^(ISSN|DOI|Journal Homepage|Corresponding Author|E-mail|Keywords|JEL|ARTICLE INFO|\|\s*[A-Z]{3,})/i.test(ln.text) ||
-      /^(ISSN|DOI|Journal Homepage|Corresponding Author)/i.test(prev?.text || '') ||
-      (ln.isItalic && /^\d\s+[A-Z]/.test(ln.text));
+    // For table cell lines, look back across recent blocks in the SAME column (since table rows interleave left-to-right!)
+    let candidate = null;
+    if (ln.isTableCellLine) {
+      for (let i = grouped.length - 1; i >= Math.max(0, grouped.length - 10); i--) {
+        const g = grouped[i];
+        if (!g.isTableCellLine) continue;
+        const gapY = ln.y - g.bottom;
+        const alignedCol = Math.abs(ln.x - g.x) <= 18 || Math.abs((ln.x + ln.right) / 2 - (g.x + g.right) / 2) <= 18;
+        if (
+          alignedCol &&
+          gapY >= -g.fontSize * 0.35 &&
+          gapY <= g.fontSize * 1.1 &&
+          g.isBold === ln.isBold &&
+          !hasHorizontalBorderBetween(pagePixels, pageW, pageH, Math.min(g.x, ln.x), Math.max(g.right, ln.right), g.bottom, ln.y)
+        ) {
+          candidate = g;
+          break;
+        }
+      }
+    } else {
+      const prev = grouped[grouped.length - 1];
+      if (prev && !prev.isTableCellLine) {
+        const isMetaBoundary =
+          /^(ISSN|DOI|Journal Homepage|Corresponding Author|E-mail|Keywords|JEL|ARTICLE INFO|\|\s*[A-Z]{3,})/i.test(ln.text) ||
+          /^(ISSN|DOI|Journal Homepage|Corresponding Author)/i.test(prev.text) ||
+          (ln.isItalic && /^\d\s+[A-Z]/.test(ln.text));
 
-    const isNewNumberedHeading =
-      ln.isBold && /^(\d+(\.\d+)*\.?\s+[A-Z]|Table\s+\d|Figure\s+\d|Appendix)/i.test(ln.text);
+        const isNewNumberedHeading =
+          ln.isBold && /^(\d+(\.\d+)*\.?\s+[A-Z]|Table\s+\d|Figure\s+\d|Fig\.\s*\d|Appendix)/i.test(ln.text);
+        const prevIsCaptionOrHeading =
+          prev.isBold && /^(Table\s+\d|Figure\s+\d|Fig\.\s*\d|\d+(\.\d+)*\.?\s+[A-Z])/i.test(prev.text);
 
-    const verticalGap = prev ? ln.y - prev.bottom : 999;
-    const similarFont = prev && Math.abs(prev.fontSize - ln.fontSize) <= Math.max(2.0, prev.fontSize * 0.16);
-    const sameLeftOrIndentedFirstLine =
-      prev &&
-      (Math.abs(ln.x - prev.x) <= Math.max(36, prev.fontSize * 2.6) ||
-        // Classic academic first-line paragraph indent (line 1 starts slightly right of line 2)
-        (prev.lineCount === 1 && prev.x > ln.x && prev.x - ln.x <= prev.fontSize * 5.2) ||
-        Math.abs((ln.x + ln.right) / 2 - (prev.x + prev.right) / 2) <= 26);
+        // CRITICAL: A bullet item ALWAYS starts its own block!
+        const startsNewBullet = ln.isBulletStart;
 
-    // Mid-sentence continuation: previous line did NOT end with period/question/exclamation/colon
-    const midSentenceContinuation =
-      prev &&
-      !prev.isBold &&
-      !ln.isBold &&
-      !/[.?!:]$/.test(prev.text) &&
-      verticalGap <= prev.fontSize * 1.15;
+        const verticalGap = ln.y - prev.bottom;
+        const hasHorizRule =
+          verticalGap > 1 &&
+          hasHorizontalBorderBetween(
+            pagePixels,
+            pageW,
+            pageH,
+            Math.min(prev.x, ln.x),
+            Math.max(prev.right, ln.right),
+            prev.bottom,
+            ln.y
+          );
 
-    const styleMatches =
-      prev &&
-      prev.isBold === ln.isBold &&
-      (prev.isItalic === ln.isItalic || midSentenceContinuation);
+        const similarFont = Math.abs(prev.fontSize - ln.fontSize) <= Math.max(2.0, prev.fontSize * 0.16);
 
-    const canMerge =
-      prev &&
-      !isMetaBoundary &&
-      !isNewNumberedHeading &&
-      prev.zone === ln.zone &&
-      similarFont &&
-      styleMatches &&
-      verticalGap <= prev.fontSize * (midSentenceContinuation ? 1.15 : 0.92) &&
-      verticalGap >= -prev.fontSize * 0.4 &&
-      sameLeftOrIndentedFirstLine &&
-      !(prev.width < pageW * 0.22 && ln.width < pageW * 0.22 && Math.abs(ln.x - prev.x) > 16);
+        // Support hanging indent for continuation lines inside a bullet item (`• Direct Mapping: ... \n   corresponding Pinyin...`)
+        const prevAnchorX = prev.bulletTextStartX || prev.x;
+        const sameLeftOrIndent =
+          Math.abs(ln.x - prevAnchorX) <= Math.max(30, prev.fontSize * 2.2) ||
+          Math.abs(ln.x - prev.x) <= Math.max(32, prev.fontSize * 2.4) ||
+          (prev.lineCount === 1 && !prev.isBulletStart && prev.x > ln.x && prev.x - ln.x <= prev.fontSize * 5.2) ||
+          Math.abs((ln.x + ln.right) / 2 - (prev.x + prev.right) / 2) <= 24;
 
-    if (canMerge) {
-      const joinHyphen = prev.text.endsWith('-') && /^[a-z]/.test(ln.text);
-      prev.text = (joinHyphen ? prev.text.slice(0, -1) + ln.text : `${prev.text} ${ln.text}`).replace(/\s+/g, ' ').trim();
-      prev.x = Math.min(prev.x, ln.x);
-      prev.right = Math.max(prev.right, ln.right);
-      prev.bottom = Math.max(prev.bottom, ln.bottom);
-      prev.width = prev.right - prev.x;
-      prev.height = prev.bottom - prev.y;
-      prev.fontSizeSum = (prev.fontSizeSum || prev.fontSize * prev.totalChars) + ln.fontSizeSum;
-      prev.totalChars += ln.totalChars;
-      prev.fontSize = prev.fontSizeSum / Math.max(1, prev.totalChars);
-      prev.lineCount++;
+        const midSentenceContinuation =
+          !prev.isBold &&
+          !ln.isBold &&
+          !/[.?!:]$/.test(prev.text) &&
+          verticalGap <= prev.fontSize * 1.15;
+
+        const styleMatches =
+          prev.isBold === ln.isBold &&
+          (prev.isItalic === ln.isItalic || midSentenceContinuation);
+
+        if (
+          !startsNewBullet &&
+          !isMetaBoundary &&
+          !isNewNumberedHeading &&
+          !prevIsCaptionOrHeading &&
+          !hasHorizRule &&
+          prev.zone === ln.zone &&
+          similarFont &&
+          styleMatches &&
+          verticalGap <= prev.fontSize * (midSentenceContinuation ? 1.15 : 0.92) &&
+          verticalGap >= -prev.fontSize * 0.4 &&
+          sameLeftOrIndent
+        ) {
+          candidate = prev;
+        }
+      }
+    }
+
+    if (candidate) {
+      const joinHyphen = candidate.text.endsWith('-') && /^[a-z]/.test(ln.text);
+      candidate.text = (joinHyphen ? candidate.text.slice(0, -1) + ln.text : `${candidate.text} ${ln.text}`)
+        .replace(/\s+/g, ' ')
+        .trim();
+      candidate.x = Math.min(candidate.x, ln.x);
+      candidate.right = Math.max(candidate.right, ln.right);
+      candidate.bottom = Math.max(candidate.bottom, ln.bottom);
+      candidate.width = candidate.right - candidate.x;
+      candidate.height = candidate.bottom - candidate.y;
+      candidate.fontSizeSum = (candidate.fontSizeSum || candidate.fontSize * candidate.totalChars) + ln.fontSizeSum;
+      candidate.totalChars += ln.totalChars;
+      candidate.fontSize = candidate.fontSizeSum / Math.max(1, candidate.totalChars);
+      candidate.lineCount++;
     } else {
       grouped.push({
         ...ln,
@@ -416,7 +629,7 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, canvasCtx) {
     }
   }
 
-  // Step 3: Build spatial blocks with true colors, headroom for 1-line headings, and clean semantic tags
+  // Step 3: Build final spatial blocks clamped cleanly inside table borders & skipping diagram artwork
   const blocks = [];
   grouped.forEach((b) => {
     const clean = b.text.trim();
@@ -424,46 +637,52 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, canvasCtx) {
     const letterCount = (clean.match(/[A-Za-zÀ-ỹ\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g) || []).length;
     if (letterCount < 2) return;
 
-    const padX = Math.min(4, b.fontSize * 0.22);
-    const padY = Math.min(3, b.fontSize * 0.16);
+    // Tight padding inside table cells so we NEVER erase vertical/horizontal black borders!
+    const padX = b.isTableCellLine ? 1 : Math.min(3, b.fontSize * 0.18);
+    const padY = b.isTableCellLine ? 1 : Math.min(2.5, b.fontSize * 0.14);
     const boxX = Math.max(0, b.x - padX);
     const boxY = Math.max(0, b.y - padY);
 
-    // Give single-line blocks safe horizontal headroom (up to nearest sibling on the same row or column margin)
-    // so short headings or standalone captions never clip onto a second hidden line
-    let extraW = 0;
-    if (b.lineCount === 1 && b.width < pageW * 0.55) {
+    let boxRight = Math.min(pageW, b.right + padX);
+
+    if (b.isTableCellLine) {
+      // Expand table cell smoothly up to 3px BEFORE the real right black gridline (never touching the gridline!)
+      const rightBorderX = findNearestRightBorderX(pagePixels, pageW, pageH, b.right + 1, b.right + 90, b.y, b.bottom);
+      if (rightBorderX !== null) {
+        boxRight = Math.max(b.right, rightBorderX - 3);
+      }
+    } else if (b.lineCount === 1 && b.width < pageW * 0.55) {
       const colLimit = b.zone === 1 ? midX - 10 : pageW - 24;
-      const maxExpand = b.isBold ? pageW * 0.18 : pageW * 0.12;
-      extraW = Math.min(maxExpand, Math.max(0, colLimit - (b.right + padX)));
+      const rightBorderX = findNearestRightBorderX(pagePixels, pageW, pageH, b.right + 1, colLimit, b.y, b.bottom);
+      const safeLimit = rightBorderX !== null ? rightBorderX - 4 : colLimit;
+      const maxExpand = b.isBold ? pageW * 0.18 : pageW * 0.1;
+      boxRight = Math.min(safeLimit, boxRight + maxExpand);
     }
 
     const box = {
       x: boxX,
       y: boxY,
-      w: Math.min(pageW - boxX, b.width + padX * 2 + extraW),
+      w: Math.max(8, boxRight - boxX),
       h: Math.min(pageH - boxY, b.height + padY * 2)
     };
 
-    const colors = sampleBoxColors(canvasCtx, pageW, pageH, {
-      x: boxX,
-      y: boxY,
-      w: Math.min(pageW - boxX, b.width + padX * 2),
-      h: box.h
-    });
+    const colors = sampleBoxColors(pagePixels, pageW, pageH, box);
+
+    // Skip short text sitting directly on vibrant colored figure/chart artwork (e.g. diagram boxes/flowcharts)
+    if (!b.isTableCellLine && b.lineCount === 1 && clean.length < 36 && colors.bgSaturation > 55 && boxY > pageH * 0.16) {
+      return;
+    }
 
     const centerDelta = Math.abs((b.x + b.right) / 2 - pageW / 2);
     const align =
-      b.zone === 0 && centerDelta < 24 && b.width < pageW * 0.78
+      !b.isTableCellLine && b.zone === 0 && centerDelta < 24 && b.width < pageW * 0.78
         ? 'center'
-        : b.lineCount >= 3 && b.width > pageW * 0.34
+        : !b.isTableCellLine && b.lineCount >= 3 && b.width > pageW * 0.34
           ? 'justify'
           : 'left';
 
     const lettersOnly = clean.replace(/[^A-Za-z]/g, '');
     const isAllCaps = lettersOnly.length >= 4 && lettersOnly === lettersOnly.toUpperCase();
-
-    // Detect non-translatable metadata lines (ISSN, DOI, URL, pure author/email)
     const isIdentifierLine = /^(ISSN:|DOI:|Journal Homepage:|http|www\.)/i.test(clean);
 
     let type = 'paragraph';
@@ -471,10 +690,8 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, canvasCtx) {
       type = 'title';
     } else if (isIdentifierLine) {
       type = 'meta';
-    } else if (b.isBold && b.lineCount <= 2 && clean.length < 130) {
+    } else if (!b.isTableCellLine && b.isBold && b.lineCount <= 2 && clean.length < 130 && !b.isBulletStart) {
       type = 'heading';
-    } else if (b.y > pageH * 0.92) {
-      type = 'meta';
     }
 
     blocks.push({
@@ -498,6 +715,8 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, canvasCtx) {
         isSerif: b.isSerif,
         isMono: b.isMono,
         isAllCaps,
+        isTableCell: b.isTableCellLine,
+        isBullet: b.isBulletStart,
         cssFontFamily: b.cssFontFamily,
         align,
         bgColor: colors.bgColor,
@@ -511,7 +730,7 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, canvasCtx) {
 }
 
 /**
- * Full Visual PDF Extraction Pipeline
+ * Full Visual PDF Extraction Pipeline v3
  */
 export async function extractPdfWithVisualLayout(file, onProgress = null) {
   const pdfjs = await ensurePdfJs();
@@ -536,11 +755,16 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
     canvas.height = Math.round(viewport.height);
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
 
-    // Rendering first ensures PDF.js populates `page.commonObjs` with all real embedded font descriptors!
     await page.render({ canvasContext: ctx, viewport }).promise;
 
-    const textContent = await page.getTextContent();
-    const { blocks, isTwoCol } = extractSpatialBlocks(page, textContent, viewport, p, ctx);
+    // Read full page pixel buffer ONCE per page for ultra-fast border & color analysis!
+    const pagePixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    const [textContent, imageRegions] = await Promise.all([
+      page.getTextContent(),
+      extractImageRegions(page, viewport)
+    ]);
+
+    const { blocks, isTwoCol } = extractSpatialBlocks(page, textContent, viewport, p, pagePixels, imageRegions);
     if (isTwoCol) twoColCount++;
 
     const imageUrl = canvas.toDataURL('image/jpeg', 0.88);
@@ -556,14 +780,14 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
     allBlocks.push(...blocks);
   }
 
-  // Normalize document-wide body paragraph font size so paragraphs NEVER look weirdly big/small next to each other
+  // Normalize document-wide body paragraph font size so paragraphs stay completely uniform
   const bodyFontSamples = allBlocks
-    .filter((b) => b.type === 'paragraph' && (b.pdfLayout?.lineCount || 1) >= 2)
+    .filter((b) => b.type === 'paragraph' && !b.pdfLayout?.isTableCell && (b.pdfLayout?.lineCount || 1) >= 2)
     .map((b) => b.pdfLayout.fontSizePxAtBase);
   if (bodyFontSamples.length >= 3) {
     const canonicalBodyFont = median(bodyFontSamples);
     for (const b of allBlocks) {
-      if (b.type === 'paragraph' && b.pdfLayout) {
+      if (b.type === 'paragraph' && b.pdfLayout && !b.pdfLayout.isTableCell) {
         const diffRatio = Math.abs(b.pdfLayout.fontSizePxAtBase - canonicalBodyFont) / canonicalBodyFont;
         if (diffRatio <= 0.22) {
           b.pdfLayout.fontSizePxAtBase = canonicalBodyFont;
@@ -594,28 +818,24 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
 }
 
 /**
- * Harmonized auto-fit for PDF overlay boxes:
- * - First tightens line-height smoothly (1.22 -> 1.12) while preserving exact uniform font size
- * - Caps font shrinkage at a gentle 85% floor so neighboring paragraphs never look inconsistently huge vs tiny!
+ * Harmonized auto-fit for PDF overlay boxes (gentle line-height first, 84% floor for prose, 76% for tight table cells).
  */
-export function fitOverlayText(el, baseFontSizePx) {
+export function fitOverlayText(el, baseFontSizePx, isTableCell = false) {
   if (!el) return;
   let size = baseFontSizePx;
-  const minSize = Math.max(7.5, baseFontSizePx * 0.84);
+  const minSize = Math.max(7.2, baseFontSizePx * (isTableCell ? 0.76 : 0.85));
   el.style.fontSize = `${size.toFixed(2)}px`;
-  el.style.lineHeight = '1.22';
+  el.style.lineHeight = isTableCell ? '1.16' : '1.22';
 
   if (el.scrollHeight <= el.clientHeight + 2) return;
 
-  // Step 1: tighten line-height gently before shrinking font size
-  for (const lh of ['1.17', '1.13', '1.09']) {
+  for (const lh of isTableCell ? ['1.12', '1.08', '1.04'] : ['1.17', '1.13', '1.09']) {
     el.style.lineHeight = lh;
     if (el.scrollHeight <= el.clientHeight + 2) return;
   }
 
-  // Step 2: subtle harmonized font-size adjustment (never below 84% of sibling paragraphs)
   let guard = 0;
-  while (el.scrollHeight > el.clientHeight + 2 && size > minSize && guard < 12) {
+  while (el.scrollHeight > el.clientHeight + 2 && size > minSize && guard < 14) {
     size -= 0.35;
     el.style.fontSize = `${size.toFixed(2)}px`;
     guard++;
