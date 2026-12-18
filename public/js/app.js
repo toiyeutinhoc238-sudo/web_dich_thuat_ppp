@@ -78,8 +78,6 @@ const els = {
   docMetaChips: $('docMetaChips'),
   modeDocumentBtn: $('modeDocumentBtn'),
   modePasteBtn: $('modePasteBtn'),
-  openUploadBtn: $('openUploadBtn'),
-  openSummaryBtn: $('openSummaryBtn'),
   exportDropdown: $('exportDropdown'),
   exportMenuBtn: $('exportMenuBtn'),
   exportMenu: $('exportMenu'),
@@ -2066,7 +2064,6 @@ function bindEvents() {
   });
 
   // Upload modal & Drag-and-drop (strictly gated by login)
-  els.openUploadBtn.addEventListener('click', () => openUploadModalGuarded());
   els.closeUploadModalBtn.addEventListener('click', () => els.uploadModal.classList.add('hidden'));
   els.uploadModal.addEventListener('click', (e) => {
     if (e.target === els.uploadModal) els.uploadModal.classList.add('hidden');
@@ -2121,7 +2118,6 @@ function bindEvents() {
   });
 
   // AI Summary Drawer
-  els.openSummaryBtn.addEventListener('click', openAiSummary);
   els.closeSummaryDrawerBtn.addEventListener('click', () => els.summaryDrawer.classList.add('hidden'));
   els.copySummaryBtn.addEventListener('click', async () => {
     const s = state.activeDoc?.summary;
