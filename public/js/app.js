@@ -1,7 +1,7 @@
 import { api } from './api.js';
 import { escapeHtml, renderLatex, renderRichAcademicText } from './math-renderer.js';
 import { extractDocxFile } from './doc-extractor.js';
-import { extractPdfWithVisualLayout, fitOverlayText } from './pdf-layout-engine.js';
+import { extractPdfWithVisualLayout } from './pdf-layout-engine.js';
 import { LANGUAGES_19, runQualityAudit } from './rosettex-pipeline.js';
 
 const state = {
@@ -20,8 +20,10 @@ const state = {
   glossaryFilter: '',
   readingSize: 16,
   pdfZoom: 1,
-  pdfViewMode: 'visual', // 'visual' (original PDF canvas + styled overlays) | 'text' (structured paragraphs)
-  pdfVisualCache: new Map(), // docId -> [{ pageNum, width, height, aspectRatio, imageUrl }]
+  pdfFontOverride: null, // null = match PDF's single native font ('sans' | 'serif')
+  pdfViewMode: 'visual', // 'visual' (reflowable A4 paper mirror) | 'text' (structured paragraphs)
+  pdfVisualCache: new Map(), // docId -> [{ pageNum, width, height, aspectRatio, imageUrl, runningHeader, runningFooterPage, isTwoCol }]
+  pdfAssetCache: new Map(), // blockId -> { imageUrl, logoUrl }
   editingBlockId: null,
   selectedPhrase: '',
   aiBlockOriginals: new Map() // blockId -> original AI translation before manual edit
@@ -381,9 +383,44 @@ function renderTableHtml(tbl, highlightGlossary = false) {
   return `<div class="academic-table-wrap"><table class="academic-table"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table></div>`;
 }
 
+function cacheAndStripPdfAssets(blocks) {
+  return (blocks || []).map((b) => {
+    if (b.imageUrl || b.logoUrl) {
+      state.pdfAssetCache.set(b.id, {
+        imageUrl: b.imageUrl || null,
+        logoUrl: b.logoUrl || null
+      });
+      const copy = { ...b };
+      delete copy.imageUrl;
+      delete copy.logoUrl;
+      return copy;
+    }
+    return b;
+  });
+}
+
+function getBlockAsset(block) {
+  const cached = state.pdfAssetCache.get(block.id);
+  return {
+    imageUrl: block.imageUrl || cached?.imageUrl || null,
+    logoUrl: block.logoUrl || cached?.logoUrl || null
+  };
+}
+
 function renderBlockInner(block, side) {
   const value = side === 'source' ? block.source : (block.translated || block.source);
   const isTarget = side === 'target';
+
+  if (block.type === 'figure') {
+    const { imageUrl } = getBlockAsset(block);
+    if (!imageUrl) return `<div style="font-size:12px;color:var(--text-muted);text-align:center;">[Hình minh họa gốc]</div>`;
+    return `<div class="paper-figure-wrap"><img class="paper-figure-img" src="${imageUrl}" alt="Hình minh họa" /></div>`;
+  }
+
+  if (block.type === 'masthead') {
+    const { logoUrl } = getBlockAsset(block);
+    return formatMastheadHtml(value, logoUrl);
+  }
 
   if (block.type === 'math') {
     return `<span class="math-display-label">LaTeX</span>${renderLatex(value, true)}`;
@@ -412,6 +449,16 @@ function renderBlockInner(block, side) {
        </div>`
     : '';
 
+  if (block.type === 'reference' && block.refNumber) {
+    return `${actionsHtml}<strong>${escapeHtml(block.refNumber)}</strong> ${renderRichAcademicText(value, state.glossary, isTarget)}`;
+  }
+  if (block.type === 'bullet') {
+    return `${actionsHtml}• ${formatLeadInRichText(value, state.glossary, isTarget)}`;
+  }
+  if (block.type === 'note-line') {
+    return `${actionsHtml}${formatLeadInRichText(value, state.glossary, isTarget)}`;
+  }
+
   return `${actionsHtml}${renderRichAcademicText(value, state.glossary, isTarget)}`;
 }
 
@@ -428,7 +475,7 @@ function attachBlockInteractions(el, block, side) {
       .forEach((n) => n.classList.remove('paired-hover'));
   });
 
-  if (side !== 'target' || block.type === 'math' || block.type === 'table') return;
+  if (side !== 'target' || block.type === 'math' || block.type === 'table' || block.type === 'figure' || block.type === 'masthead') return;
 
   // Double-click any translated text block to edit inline
   el.addEventListener('dblclick', () => {
@@ -586,8 +633,177 @@ function renderWorkspacePanes() {
 }
 
 /* ==========================================================================
-   TRUE VISUAL PDF RENDERER (Original PDF Canvas + In-Place Styled Overlays)
+   PUBLICATION-GRADE REFLOWABLE A4 PAPER MIRROR RENDERER (v4)
+   - Left pane: Original PDF high-DPI canvas sheets with interactive hover boxes
+   - Right pane: 100% uniform-font, zero-clip, zero-overlap reflowable A4 mirror
+     with cropped original logos/figures, native HTML tables & hanging references
    ========================================================================== */
+function formatLeadInRichText(text, glossary = [], highlightGlossary = true) {
+  const s = String(text || '').trim();
+  // Bold concise lead-in labels before ':' (e.g. "Ánh xạ trực tiếp: ...", "Tài trợ: ...", "Tác giả liên hệ: ...")
+  const colonIdx = s.indexOf(':');
+  if (colonIdx > 1 && colonIdx <= 68 && !/^https?$/i.test(s.slice(0, colonIdx))) {
+    const lead = s.slice(0, colonIdx + 1);
+    const rest = s.slice(colonIdx + 1).trim();
+    if (rest.length > 0 && !lead.includes('://')) {
+      return `<strong>${escapeHtml(lead)}</strong> ${renderRichAcademicText(rest, glossary, highlightGlossary)}`;
+    }
+  }
+  return renderRichAcademicText(s, glossary, highlightGlossary);
+}
+
+function formatAuthorSuperscripts(text) {
+  let html = escapeHtml(String(text || '').trim());
+  // Convert trailing affiliation digits on author names (e.g. "Thai Le Thi Hong 1, Toan Le Minh 1" -> "Thai Le Thi Hong<sup>1</sup>, ...")
+  html = html.replace(/([A-Za-zÀ-ỹ])\s*([1-9](?:,[1-9])*)(?=\s*(?:,|✉|$))/g, '$1<sup>$2</sup>');
+  return html;
+}
+
+function formatAffiliationHtml(text, glossary = [], highlightGlossary = false) {
+  const s = String(text || '').trim();
+  if (/^(Corresponding Author|Tác giả liên hệ)/i.test(s)) {
+    return formatLeadInRichText(s, glossary, highlightGlossary);
+  }
+  const m = s.match(/^(\d+)\s*([\s\S]+)$/);
+  if (m) {
+    return `<sup>${escapeHtml(m[1])}</sup>${renderRichAcademicText(m[2].trim(), glossary, highlightGlossary)}`;
+  }
+  return renderRichAcademicText(s, glossary, highlightGlossary);
+}
+
+function formatMastheadHtml(text, logoUrl) {
+  const lines = String(text || '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const textHtml = lines
+    .map((ln, idx) =>
+      idx === 0
+        ? `<div class="mast-journal-name">${escapeHtml(ln)}</div>`
+        : `<div>${escapeHtml(ln)}</div>`
+    )
+    .join('');
+  const logoHtml = logoUrl
+    ? `<img class="paper-masthead-logo" src="${logoUrl}" alt="Journal Logo" />`
+    : '';
+  return `<div class="paper-masthead"><div class="paper-masthead-text">${textHtml}</div>${logoHtml}</div>`;
+}
+
+function formatSectionTagText(text) {
+  return String(text || '')
+    .replace(/^\|\s*/, '')
+    .trim();
+}
+
+function formatFooterPageLabel(rawFooter, targetLang, fallbackNum, totalPages) {
+  const raw = String(rawFooter || '').trim();
+  if (raw) {
+    if (targetLang === 'vi') {
+      return raw.replace(/^Page\b/i, 'Trang');
+    }
+    return raw;
+  }
+  return `Trang ${fallbackNum} / ${totalPages}`;
+}
+
+function isNumericCell(val) {
+  const s = String(val || '').trim();
+  return /^[-+]?\d+(?:[.,]\d+)?%?(?:\s*[–-]\s*\d+(?:[.,]\d+)?%?)?$/.test(s) || /^n\s*=\s*\d+$/i.test(s);
+}
+
+function renderPaperTableHtml(tbl, glossary = [], highlightGlossary = false) {
+  if (!tbl || !Array.isArray(tbl.headers)) return '';
+  const rows = tbl.rows || [];
+  // Auto-center columns where the majority of body cells are pure numbers / percentages
+  const centeredCols = tbl.headers.map((_, cIdx) => {
+    if (rows.length === 0) return false;
+    const numericCount = rows.filter((r) => isNumericCell(r[cIdx])).length;
+    return numericCount >= Math.ceil(rows.length * 0.65);
+  });
+
+  const ths = tbl.headers
+    .map((h, cIdx) => {
+      const align = centeredCols[cIdx] ? ' style="text-align:center;"' : '';
+      return `<th${align}>${renderRichAcademicText(h, glossary, highlightGlossary)}</th>`;
+    })
+    .join('');
+
+  const trs = rows
+    .map(
+      (row) =>
+        `<tr>${row
+          .map((cell, cIdx) => {
+            const align = centeredCols[cIdx] ? ' style="text-align:center;"' : '';
+            return `<td${align}>${renderRichAcademicText(cell, glossary, highlightGlossary)}</td>`;
+          })
+          .join('')}</tr>`
+    )
+    .join('');
+
+  return `<div class="paper-table-wrap"><table class="paper-table"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table></div>`;
+}
+
+function buildPaperBlockInnerHtml(block, glossary = [], highlightGlossary = true) {
+  const val = block.translated || block.source;
+  const { imageUrl, logoUrl } = getBlockAsset(block);
+
+  if (block.type === 'masthead') {
+    return formatMastheadHtml(val, logoUrl);
+  }
+  if (block.type === 'figure') {
+    if (!imageUrl) return '';
+    return `<div class="paper-figure-wrap"><img class="paper-figure-img" src="${imageUrl}" alt="Hình minh họa gốc" /></div>`;
+  }
+  if (block.type === 'table') {
+    return renderPaperTableHtml(val, glossary, highlightGlossary);
+  }
+  if (block.type === 'math') {
+    return `<div class="math-box">${renderLatex(val, true)}</div>`;
+  }
+  if (block.type === 'section-tag') {
+    return `<div class="paper-section-tag">${escapeHtml(formatSectionTagText(val))}</div>`;
+  }
+  if (block.type === 'title') {
+    return `<h1 class="paper-title">${renderRichAcademicText(val, glossary, highlightGlossary)}</h1>`;
+  }
+  if (block.type === 'authors') {
+    return `<div class="paper-authors">${formatAuthorSuperscripts(val)}</div>`;
+  }
+  if (block.type === 'affiliation') {
+    const isCorr = /^(Corresponding Author|Tác giả liên hệ)/i.test(String(val || '').trim());
+    return `<div class="paper-affiliation ${isCorr ? 'is-corresponding' : ''}">${formatAffiliationHtml(val, glossary, highlightGlossary)}</div>`;
+  }
+  if (block.type === 'info-bar') {
+    return `<div class="paper-info-bar">${renderRichAcademicText(val, glossary, highlightGlossary)}</div>`;
+  }
+  if (block.type === 'heading') {
+    return `<h2 class="paper-heading">${renderRichAcademicText(val, glossary, highlightGlossary)}</h2>`;
+  }
+  if (block.type === 'caption') {
+    return `<div class="paper-caption">${renderRichAcademicText(val, glossary, highlightGlossary)}</div>`;
+  }
+  if (block.type === 'bullet') {
+    return `<div class="paper-bullet"><span class="paper-bullet-dot">•</span><div>${formatLeadInRichText(val, glossary, highlightGlossary)}</div></div>`;
+  }
+  if (block.type === 'note-line') {
+    return `<div class="paper-note-line">${formatLeadInRichText(val, glossary, highlightGlossary)}</div>`;
+  }
+  if (block.type === 'reference') {
+    const numTag = block.refNumber ? escapeHtml(block.refNumber) : '•';
+    return `<div class="paper-ref-row"><span class="paper-ref-num">${numTag}</span><div>${renderRichAcademicText(val, glossary, highlightGlossary)}</div></div>`;
+  }
+  if (block.type === 'copyright') {
+    return `<div class="paper-copyright">${renderRichAcademicText(val, glossary, false)}</div>`;
+  }
+  const indented = block.pdfLayout?.hasIndent ? 'indented' : '';
+  return `<p class="paper-paragraph ${indented}">${renderRichAcademicText(val, glossary, highlightGlossary)}</p>`;
+}
+
+function getPaperMirrorFontClass(doc) {
+  const mode = state.pdfFontOverride || doc?.sourceMeta?.docFontStyle || 'sans';
+  return mode === 'serif' ? 'font-serif' : 'font-sans';
+}
+
 function renderVisualPdfPanes(doc, visualPages) {
   els.sourcePane.classList.add('pdf-visual-mode');
   els.targetPane.classList.add('pdf-visual-mode');
@@ -602,17 +818,17 @@ function renderVisualPdfPanes(doc, visualPages) {
     blocksByPage.get(p).push(b);
   }
 
-  const maxWidthPx = Math.round(760 * state.pdfZoom);
+  const maxWidthPx = Math.round(780 * state.pdfZoom);
+  const fontCls = getPaperMirrorFontClass(doc);
 
   for (const page of visualPages) {
     const pageBlocks = blocksByPage.get(page.pageNum) || [];
 
-    // LEFT: Original PDF visual sheet + transparent hover hitboxes
+    // LEFT: Original PDF visual sheet + transparent interactive hitboxes
     const srcSheet = document.createElement('div');
     srcSheet.className = 'pdf-page-sheet';
     srcSheet.style.maxWidth = `${maxWidthPx}px`;
     srcSheet.style.aspectRatio = `${page.width} / ${page.height}`;
-    srcSheet.dataset.baseW = String(page.width);
 
     const srcImg = document.createElement('img');
     srcImg.className = 'pdf-page-bg';
@@ -622,81 +838,80 @@ function renderVisualPdfPanes(doc, visualPages) {
 
     const srcBadge = document.createElement('span');
     srcBadge.className = 'pdf-page-badge';
-    srcBadge.textContent = `Trang ${page.pageNum} / ${visualPages.length}`;
+    srcBadge.textContent = `Bản gốc · Trang ${page.pageNum} / ${visualPages.length}`;
     srcSheet.appendChild(srcBadge);
 
-    // RIGHT: Exact same PDF visual sheet + in-place translated overlays
-    const trgSheet = document.createElement('div');
-    trgSheet.className = 'pdf-page-sheet';
+    // RIGHT: Publication-Grade Reflowable A4 Paper Mirror Sheet (100% uniform, zero clip)
+    const trgSheet = document.createElement('article');
+    trgSheet.className = `paper-mirror-sheet ${fontCls}`;
     trgSheet.style.maxWidth = `${maxWidthPx}px`;
-    trgSheet.style.aspectRatio = `${page.width} / ${page.height}`;
-    trgSheet.dataset.baseW = String(page.width);
+    trgSheet.style.setProperty('--paper-scale', String(state.pdfZoom));
+    trgSheet.dataset.pageNum = String(page.pageNum);
 
-    const trgImg = document.createElement('img');
-    trgImg.className = 'pdf-page-bg';
-    trgImg.src = page.imageUrl;
-    trgImg.alt = `Trang dịch ${page.pageNum}`;
-    trgImg.addEventListener('load', () => recomputePdfOverlaySizes());
-    trgSheet.appendChild(trgImg);
+    if (page.runningHeader) {
+      const hdr = document.createElement('header');
+      hdr.className = 'paper-running-header';
+      hdr.innerHTML = `<span>${escapeHtml(page.runningHeader)}</span><span>Trang ${page.pageNum}/${visualPages.length}</span>`;
+      trgSheet.appendChild(hdr);
+    }
 
-    const trgBadge = document.createElement('span');
-    trgBadge.className = 'pdf-page-badge';
-    trgBadge.textContent = `Bản dịch · Trang ${page.pageNum} / ${visualPages.length}`;
-    trgSheet.appendChild(trgBadge);
+    const sheetBody = document.createElement('div');
+    sheetBody.className = `paper-sheet-body ${page.isTwoCol ? 'is-two-col' : ''}`;
+    trgSheet.appendChild(sheetBody);
 
     for (const block of pageBlocks) {
       const l = block.pdfLayout;
 
-      // Source transparent hit-box
-      const srcBox = document.createElement('div');
-      srcBox.className = 'pdf-source-box';
-      srcBox.dataset.blockId = block.id;
-      srcBox.title = 'Di chuột để đối chiếu vị trí bản dịch';
-      srcBox.style.left = `${l.xPct}%`;
-      srcBox.style.top = `${l.yPct}%`;
-      srcBox.style.width = `${l.wPct}%`;
-      srcBox.style.height = `${l.hPct}%`;
-      srcBox.addEventListener('mouseenter', () => highlightPdfPair(block.id, true));
-      srcBox.addEventListener('mouseleave', () => highlightPdfPair(block.id, false));
-      srcSheet.appendChild(srcBox);
-
-      // Target styled overlay box preserving original bg, text color, bold, italic, serif & align
-      const trgBox = document.createElement('div');
-      trgBox.className = `pdf-overlay-box ${block.edited ? 'is-edited' : ''} ${state.editingBlockId === block.id ? 'is-editing' : ''}`;
-      trgBox.dataset.blockId = block.id;
-      trgBox.dataset.baseFontPx = String(l.fontSizePxAtBase);
-      trgBox.dataset.basePageW = String(l.basePageW);
-      trgBox.dataset.hPct = String(l.hPct);
-      trgBox.dataset.maxSafeHPct = String(l.maxSafeHPct || l.hPct);
-      trgBox.dataset.isTableCell = l.isTableCell ? '1' : '0';
-      trgBox.style.left = `${l.xPct}%`;
-      trgBox.style.top = `${l.yPct}%`;
-      trgBox.style.width = `${l.wPct}%`;
-      trgBox.style.height = `${l.hPct}%`;
-      trgBox.style.backgroundColor = l.bgColor || '#ffffff';
-      trgBox.style.color = l.textColor || '#161b26';
-      trgBox.style.fontWeight = l.isBold ? '700' : '400';
-      trgBox.style.fontStyle = l.isItalic ? 'italic' : 'normal';
-      trgBox.style.textAlign = l.align || 'left';
-      if (l.firstLineIndentPct && l.firstLineIndentPct > 0.5) {
-        trgBox.style.textIndent = `${Math.min(8, l.firstLineIndentPct).toFixed(2)}%`;
+      // Left PDF transparent hover hit-box
+      if (l && l.wPct > 0 && l.hPct > 0) {
+        const srcBox = document.createElement('div');
+        srcBox.className = 'pdf-source-box';
+        srcBox.dataset.blockId = block.id;
+        srcBox.title = 'Di chuột để đối chiếu vị trí bản dịch · Nhấp để cuộn tới';
+        srcBox.style.left = `${l.xPct}%`;
+        srcBox.style.top = `${l.yPct}%`;
+        srcBox.style.width = `${l.wPct}%`;
+        srcBox.style.height = `${l.hPct}%`;
+        srcBox.addEventListener('mouseenter', () => highlightPdfPair(block.id, true));
+        srcBox.addEventListener('mouseleave', () => highlightPdfPair(block.id, false));
+        srcBox.addEventListener('click', () => {
+          const trgEl = els.targetPane.querySelector(`.paper-block[data-block-id="${block.id}"]`);
+          if (trgEl) trgEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        });
+        srcSheet.appendChild(srcBox);
       }
-      trgBox.style.fontFamily =
-        l.cssFontFamily ||
-        (l.isMono
-          ? 'var(--font-mono)'
-          : l.isSerif
-            ? 'var(--font-reading-serif)'
-            : 'var(--font-reading-sans)');
 
-      const textVal = block.translated || block.source;
+      // Skip empty figures (e.g. if session reloaded without image cache)
+      if (block.type === 'figure' && !getBlockAsset(block).imageUrl) continue;
 
-      if (state.editingBlockId === block.id) {
+      // Right reflowable semantic block
+      const isEditableType =
+        block.type !== 'figure' &&
+        block.type !== 'masthead' &&
+        block.type !== 'table' &&
+        block.type !== 'math';
+
+      const blkEl = document.createElement('div');
+      blkEl.className = `paper-block ${block.edited ? 'is-edited' : ''} ${state.editingBlockId === block.id ? 'is-editing' : ''}`;
+      blkEl.dataset.blockId = block.id;
+
+      if (isEditableType && state.editingBlockId === block.id) {
+        const textVal = String(block.translated || block.source || '');
         const ta = document.createElement('textarea');
-        ta.className = 'pdf-overlay-editor';
+        ta.className = 'paper-inline-editor';
         ta.value = textVal;
-        trgBox.appendChild(ta);
-        setTimeout(() => ta.focus(), 0);
+        blkEl.appendChild(ta);
+
+        const hint = document.createElement('div');
+        hint.className = 'paper-inline-hint';
+        hint.innerHTML = `<span>Ctrl+Enter để lưu · Esc để hủy</span>`;
+        blkEl.appendChild(hint);
+
+        setTimeout(() => {
+          ta.focus();
+          ta.style.height = `${Math.max(78, ta.scrollHeight + 4)}px`;
+        }, 0);
+
         const finishEdit = async (commit) => {
           if (commit) {
             const v = ta.value.trim();
@@ -704,12 +919,13 @@ function renderVisualPdfPanes(doc, visualPages) {
               block.translated = v;
               block.edited = true;
               await persistActiveDocument();
-              showToast('Đã lưu chỉnh sửa trên trang PDF');
+              showToast('Đã lưu chỉnh sửa bản dịch');
             }
           }
           state.editingBlockId = null;
           renderWorkspacePanes();
         };
+
         ta.addEventListener('keydown', (e) => {
           if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
             e.preventDefault();
@@ -720,56 +936,47 @@ function renderVisualPdfPanes(doc, visualPages) {
         });
         ta.addEventListener('blur', () => finishEdit(true));
       } else {
-        trgBox.innerHTML = renderRichAcademicText(textVal, state.glossary, true);
-        trgBox.title = 'Nhấp đúp để chỉnh sửa trực tiếp trên trang PDF · Bôi đen từ để tra cứu';
-        trgBox.addEventListener('mouseenter', () => highlightPdfPair(block.id, true));
-        trgBox.addEventListener('mouseleave', () => highlightPdfPair(block.id, false));
-        trgBox.addEventListener('dblclick', (e) => {
-          e.stopPropagation();
-          state.editingBlockId = block.id;
-          renderWorkspacePanes();
-        });
+        blkEl.innerHTML = buildPaperBlockInnerHtml(block, state.glossary, true);
+        if (isEditableType) {
+          blkEl.title = 'Nhấp đúp để chỉnh sửa trực tiếp · Bôi đen từ để tra cứu thuật ngữ';
+          blkEl.addEventListener('dblclick', (e) => {
+            e.stopPropagation();
+            if (!state.aiBlockOriginals.has(block.id)) {
+              state.aiBlockOriginals.set(block.id, block.translated);
+            }
+            state.editingBlockId = block.id;
+            renderWorkspacePanes();
+          });
+        }
+        blkEl.addEventListener('mouseenter', () => highlightPdfPair(block.id, true));
+        blkEl.addEventListener('mouseleave', () => highlightPdfPair(block.id, false));
       }
 
-      trgSheet.appendChild(trgBox);
+      sheetBody.appendChild(blkEl);
     }
+
+    const ftr = document.createElement('footer');
+    ftr.className = 'paper-running-footer';
+    const footerPageText = formatFooterPageLabel(
+      page.runningFooterPage,
+      doc.targetLang || 'vi',
+      page.pageNum,
+      visualPages.length
+    );
+    ftr.innerHTML = `<span>PPP Translate · Bản dịch chuẩn xuất bản</span><span>${escapeHtml(footerPageText)}</span>`;
+    trgSheet.appendChild(ftr);
 
     els.sourcePane.appendChild(srcSheet);
     els.targetPane.appendChild(trgSheet);
-  }
-
-  // Fit overlay font sizes immediately, after fonts load, and once layout settles
-  requestAnimationFrame(() => recomputePdfOverlaySizes());
-  setTimeout(() => recomputePdfOverlaySizes(), 180);
-  if (document.fonts?.ready) {
-    document.fonts.ready.then(() => recomputePdfOverlaySizes());
   }
 }
 
 function highlightPdfPair(blockId, active) {
   document
-    .querySelectorAll(`.pdf-source-box[data-block-id="${blockId}"], .pdf-overlay-box[data-block-id="${blockId}"]`)
+    .querySelectorAll(
+      `.pdf-source-box[data-block-id="${blockId}"], .paper-block[data-block-id="${blockId}"]`
+    )
     .forEach((el) => el.classList.toggle('paired-hover', active));
-}
-
-function recomputePdfOverlaySizes() {
-  els.targetPane.querySelectorAll('.pdf-page-sheet').forEach((sheet) => {
-    const renderedW = sheet.clientWidth;
-    const renderedH = sheet.clientHeight;
-    if (!renderedW || !renderedH) return;
-    sheet.querySelectorAll('.pdf-overlay-box').forEach((box) => {
-      if (box.classList.contains('is-editing')) return;
-      const baseFont = parseFloat(box.dataset.baseFontPx || '14');
-      const baseW = parseFloat(box.dataset.basePageW || '1000');
-      const hPct = parseFloat(box.dataset.hPct || '0');
-      const maxSafeHPct = parseFloat(box.dataset.maxSafeHPct || String(hPct));
-      const isTableCell = box.dataset.isTableCell === '1';
-      const scaledFont = Math.max(7, baseFont * (renderedW / baseW) * 0.96);
-      const baseHPx = hPct ? (hPct / 100) * renderedH : null;
-      const maxSafeHPx = maxSafeHPct ? (maxSafeHPct / 100) * renderedH : baseHPx;
-      fitOverlayText(box, scaledFont, isTableCell, maxSafeHPx, baseHPx);
-    });
-  });
 }
 
 /* ==========================================================================
@@ -828,9 +1035,7 @@ function setupSplitResizer() {
     isDragging = false;
     els.splitResizer.classList.remove('dragging');
     document.body.style.cursor = '';
-    recomputePdfOverlaySizes();
   });
-  window.addEventListener('resize', () => recomputePdfOverlaySizes());
 }
 
 /* ==========================================================================
@@ -1072,15 +1277,27 @@ async function translateBlocksProgressively(blocks, options, onProgress = null) 
     }
   }
 
-  // Targeted second pass for any long prose blocks that remained untranslated (e.g. due to transient 429)
+  // Targeted second pass for any untranslated text or table blocks (e.g. due to transient 429)
   const isPureId = (s) => /^(ISSN:|DOI:|Journal Homepage:|https?:\/\/|www\.|E-?mail:)/i.test(String(s || '').trim());
+  const isSkippedType = (b) =>
+    b.type === 'math' ||
+    b.type === 'figure' ||
+    b.type === 'masthead' ||
+    b.type === 'authors' ||
+    (b.type === 'meta' && isPureId(b.source));
+
   const missedIndices = [];
   out.forEach((b, idx) => {
+    if (isSkippedType(b)) return;
+    if (b.type === 'table' && b.source && typeof b.source === 'object') {
+      const srcSig = JSON.stringify(b.source);
+      const trgSig = JSON.stringify(b.translated || {});
+      if (!b.translated || trgSig === srcSig) missedIndices.push(idx);
+      return;
+    }
     if (
-      b.type !== 'math' &&
-      !(b.type === 'meta' && isPureId(b.source)) &&
       typeof b.source === 'string' &&
-      b.source.trim().length > 18 &&
+      b.source.trim().length > 14 &&
       (!b.translated || b.translated.trim() === b.source.trim())
     ) {
       missedIndices.push(idx);
@@ -1186,13 +1403,15 @@ async function handleFileUpload(file) {
         if (isPdf) {
           try {
             const pdfData = await extractPdfWithVisualLayout(file, (p, total) => {
-              els.loaderSubtitle.textContent = `Đang render nguyên bản & đo tọa độ văn bản trang ${p}/${total}...`;
+              els.loaderSubtitle.textContent = `Đang trích xuất bố cục, hình ảnh & bảng biểu trang ${p}/${total}...`;
             });
             extractedVisualPages = pdfData.visualPages;
+            // Cache cropped PNG figures/logos in memory so API translation & MongoDB payloads stay fast & lean
+            const leanBlocks = cacheAndStripPdfAssets(pdfData.blocks);
 
-            els.loaderSubtitle.textContent = `Đang biên dịch toàn bộ ${pdfData.blocks.length} vùng văn bản giữ nguyên Style PDF gốc...`;
+            els.loaderSubtitle.textContent = `Đang biên dịch toàn bộ ${leanBlocks.length} khối học thuật giữ nguyên bố cục chuẩn xuất bản...`;
             const translatedBlocks = await translateBlocksProgressively(
-              pdfData.blocks,
+              leanBlocks,
               {
                 sourceLang: els.sourceLangSelect.value,
                 targetLang: els.targetLangSelect.value,
@@ -1394,17 +1613,18 @@ function triggerDownload(filename, content, mime) {
 }
 
 function exportLayoutPreservedPdf(doc, twoColumn = false) {
+  const fontCls = getPaperMirrorFontClass(doc);
+  const fontFamilyCss =
+    fontCls === 'font-serif'
+      ? '"Source Serif 4", "Times New Roman", Georgia, serif'
+      : '"Inter", "Segoe UI", Arial, sans-serif';
+
   const htmlBlocks = (doc.blocks || [])
     .map((b) => {
-      const val = b.translated || b.source;
-      if (b.type === 'title') return `<h1 class="span-all">${escapeHtml(val)}</h1>`;
-      if (b.type === 'meta') return `<p class="meta span-all">${escapeHtml(val)}</p>`;
-      if (b.type === 'heading') return `<h2>${escapeHtml(val)}</h2>`;
-      if (b.type === 'math') return `<div class="math-box">${renderLatex(val, true)}</div>`;
-      if (b.type === 'table') return `<div class="${twoColumn ? 'span-all' : ''}">${renderTableHtml(val, false)}</div>`;
-      if (b.type === 'footnote') return `<div class="footnote span-all">${renderRichAcademicText(val)}</div>`;
-      return `<p>${renderRichAcademicText(val)}</p>`;
+      if (b.type === 'figure' && !getBlockAsset(b).imageUrl) return '';
+      return buildPaperBlockInnerHtml(b, state.glossary, false);
     })
+    .filter(Boolean)
     .join('\n');
 
   const win = window.open('', '_blank', 'width=960,height=800');
@@ -1418,29 +1638,46 @@ function exportLayoutPreservedPdf(doc, twoColumn = false) {
   <head>
     <meta charset="utf-8" />
     <title>${escapeHtml(doc.title)} — PPP Translate ${twoColumn ? '2-Column Paper' : 'PDF'}</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:ital,wght@0,400;0,600;0,700;1,400&family=Source+Serif+4:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
     <style>
-      @page { margin: ${twoColumn ? '1.6cm' : '2.2cm'}; size: A4; }
-      body { font-family: Georgia, "Times New Roman", serif; color: #161B26; line-height: ${twoColumn ? '1.48' : '1.65'}; font-size: ${twoColumn ? '9.8pt' : '11.5pt'}; max-width: ${twoColumn ? '860px' : '740px'}; margin: 0 auto; padding: 20px; }
+      @page { margin: ${twoColumn ? '15mm' : '18mm'}; size: A4; }
+      * { box-sizing: border-box; font-family: ${fontFamilyCss} !important; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+      body { color: #141821; line-height: ${twoColumn ? '1.5' : '1.6'}; font-size: ${twoColumn ? '9.6pt' : '10.4pt'}; max-width: 820px; margin: 0 auto; padding: 14px; background: #fff; }
       .paper-body { ${twoColumn ? 'column-count: 2; column-gap: 22px;' : ''} }
-      .span-all { column-span: all; }
-      h1 { font-size: ${twoColumn ? '16pt' : '19pt'}; color: #1E3A8A; margin: 0 0 6px; line-height: 1.25; text-align: ${twoColumn ? 'center' : 'left'}; }
-      h2 { font-size: ${twoColumn ? '11pt' : '13.5pt'}; color: #1E3A8A; margin: 14px 0 6px; border-bottom: 1px solid #E2E8F0; padding-bottom: 3px; break-after: avoid; }
-      p { text-align: justify; margin: 0 0 9px; }
-      .meta { font-family: system-ui, sans-serif; font-size: 9pt; color: #525C70; margin-bottom: 16px; text-align: ${twoColumn ? 'center' : 'left'}; }
-      .math-box { background: #F8FAFC; border-left: 2.5px solid #2E51A2; padding: 9px 12px; margin: 10px 0; text-align: center; break-inside: avoid; }
-      .academic-table { width: 100%; border-collapse: collapse; margin: 12px 0; font-family: system-ui, sans-serif; font-size: 9pt; break-inside: avoid; }
-      .academic-table th, .academic-table td { border: 1px solid #CBD5E1; padding: 5px 7px; }
-      .academic-table th { background: #EEF2FF; color: #1E3A8A; text-align: left; }
-      .cite-pill { color: #2E51A2; font-weight: 600; font-size: 0.9em; }
-      .footnote { font-size: 8.5pt; color: #475569; border-top: 1px dashed #CBD5E1; padding-top: 8px; margin-top: 16px; }
-      .math-frac { display: inline-flex; flex-direction: column; align-items: center; vertical-align: middle; margin: 0 3px; }
-      .math-frac .num { border-bottom: 1px solid #111; padding: 0 3px; }
+      .paper-masthead, .paper-title, .paper-authors, .paper-affiliation, .paper-table-wrap, .paper-figure-wrap, .paper-copyright { ${twoColumn ? 'column-span: all;' : ''} }
+      .paper-masthead { display: flex; justify-content: space-between; align-items: center; gap: 16px; border-bottom: 1.5px solid #cbd5e1; padding-bottom: 10px; margin-bottom: 14px; font-size: 0.85em; }
+      .mast-journal-name { font-weight: 700; font-size: 1.06em; }
+      .paper-masthead-logo { max-height: 52px; max-width: 160px; object-fit: contain; }
+      .paper-section-tag { font-size: 0.86em; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; border-left: 3px solid #1d3e8a; padding-left: 8px; margin: 12px 0 5px; }
+      .paper-title { font-size: 1.38em; font-weight: 700; line-height: 1.3; margin: 6px 0 9px; color: #0f172a; }
+      .paper-authors { font-weight: 700; margin: 2px 0 6px; }
+      .paper-authors sup, .paper-affiliation sup { font-size: 0.72em; vertical-align: super; }
+      .paper-affiliation { font-size: 0.86em; font-style: italic; color: #334155; margin: 1px 0 2px; }
+      .paper-affiliation.is-corresponding { font-style: normal; margin: 5px 0 9px; color: #1e293b; }
+      .paper-info-bar { font-size: 0.84em; color: #334155; background: #f8fafc; border-top: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; padding: 6px 9px; margin: 6px 0 12px; }
+      .paper-heading { font-size: 1.08em; font-weight: 700; color: #0f172a; margin: 13px 0 5px; break-after: avoid; }
+      .paper-paragraph { text-align: justify; margin: 0 0 7px; }
+      .paper-paragraph.indented { text-indent: 2em; }
+      .paper-bullet { display: grid; grid-template-columns: 14px 1fr; gap: 6px; padding-left: 16px; margin: 4px 0 6px; text-align: justify; }
+      .paper-figure-wrap { margin: 12px 0 5px; text-align: center; break-inside: avoid; }
+      .paper-figure-img { max-width: 94%; max-height: 115mm; width: auto; height: auto; }
+      .paper-caption { font-size: 0.91em; font-weight: 700; text-align: center; margin: 4px 0 10px; }
+      .paper-table-wrap { margin: 8px 0 14px; break-inside: avoid; }
+      .paper-table { width: 100%; border-collapse: collapse; font-size: 0.89em; line-height: 1.44; }
+      .paper-table th, .paper-table td { border: 1px solid #334155; padding: 5px 8px; text-align: left; vertical-align: top; }
+      .paper-table thead th { background: #f1f5f9; font-weight: 700; }
+      .paper-note-line { font-size: 0.94em; margin: 4px 0; text-align: justify; }
+      .paper-ref-row { display: grid; grid-template-columns: 34px 1fr; gap: 8px; font-size: 0.9em; line-height: 1.48; text-align: justify; margin: 3px 0 5px; break-inside: avoid; }
+      .paper-ref-num { font-weight: 600; }
+      .paper-copyright { font-size: 0.78em; color: #475569; border-top: 1px solid #cbd5e1; padding-top: 8px; margin-top: 14px; }
+      .math-box { background: #f8fafc; border-left: 2.5px solid #1d3e8a; padding: 8px 12px; margin: 9px 0; text-align: center; break-inside: avoid; }
+      .cite-pill { color: #1d3e8a; font-weight: 600; }
     </style>
   </head>
   <body>
     <div class="paper-body">${htmlBlocks}</div>
-    <script>window.onload = () => setTimeout(() => window.print(), 350);</script>
+    <script>window.onload = () => setTimeout(() => window.print(), 450);</script>
   </body>
   </html>`);
   win.document.close();
@@ -1453,6 +1690,12 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
     return;
   }
 
+  const fontCls = getPaperMirrorFontClass(doc);
+  const fontFamilyCss =
+    fontCls === 'font-serif'
+      ? '"Source Serif 4", "Times New Roman", Georgia, serif'
+      : '"Inter", "Segoe UI", Arial, sans-serif';
+
   const blocksByPage = new Map();
   for (const b of doc.blocks || []) {
     const p = b.pdfLayout?.page;
@@ -1462,23 +1705,28 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
   }
 
   const sheetsHtml = visualPages
-    .map((page) => {
-      const overlays = (blocksByPage.get(page.pageNum) || [])
-        .map((b) => {
-          const l = b.pdfLayout;
-          const fontFam =
-            l.cssFontFamily ||
-            (l.isMono
-              ? '"JetBrains Mono", monospace'
-              : l.isSerif
-                ? '"Source Serif 4", Georgia, "Times New Roman", serif'
-                : 'Calibri, "Segoe UI", Inter, Arial, sans-serif');
-          const text = renderRichAcademicText(b.translated || b.source, state.glossary, false);
-          const indentCss = l.firstLineIndentPct && l.firstLineIndentPct > 0.5 ? `text-indent:${Math.min(8, l.firstLineIndentPct).toFixed(2)}%;` : '';
-          return `<div class="ov" data-bf="${l.fontSizePxAtBase}" data-bw="${l.basePageW}" data-hp="${l.hPct}" data-mhp="${l.maxSafeHPct || l.hPct}" data-tc="${l.isTableCell ? 1 : 0}" style="left:${l.xPct}%;top:${l.yPct}%;width:${l.wPct}%;height:${l.hPct}%;background:${l.bgColor};color:${l.textColor};font-weight:${l.isBold ? 700 : 400};font-style:${l.isItalic ? 'italic' : 'normal'};text-align:${l.align};${indentCss}font-family:${fontFam};">${text}</div>`;
-        })
-        .join('');
-      return `<div class="sheet"><img src="${page.imageUrl}" />${overlays}</div>`;
+    .map((page, idx) => {
+      const pBlocks = blocksByPage.get(page.pageNum) || [];
+      const bodyHtml = pBlocks
+        .map((b) => buildPaperBlockInnerHtml(b, state.glossary, false))
+        .filter(Boolean)
+        .join('\n');
+      const headerHtml = page.runningHeader
+        ? `<div class="running-hdr"><span>${escapeHtml(page.runningHeader)}</span><span>Trang ${page.pageNum}/${visualPages.length}</span></div>`
+        : '';
+      const footerLabel = formatFooterPageLabel(
+        page.runningFooterPage,
+        doc.targetLang || 'vi',
+        page.pageNum,
+        visualPages.length
+      );
+      const breakCls = idx < visualPages.length - 1 ? 'sheet-break' : '';
+      return `
+        <section class="print-sheet ${breakCls}">
+          ${headerHtml}
+          <div class="sheet-body ${page.isTwoCol ? 'two-col' : ''}">${bodyHtml}</div>
+          <div class="running-ftr"><span>PPP Translate · Bản dịch học thuật chuẩn xuất bản</span><span>${escapeHtml(footerLabel)}</span></div>
+        </section>`;
     })
     .join('\n');
 
@@ -1486,55 +1734,75 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
   <html lang="vi">
   <head>
     <meta charset="utf-8" />
-    <title>${escapeHtml(doc.title)} — Bản dịch giữ nguyên Style PDF</title>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Source+Serif+4:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet" />
+    <title>${escapeHtml(doc.title)} — Bản dịch chuẩn xuất bản (PPP Translate)</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:ital,wght@0,400;0,600;0,700;1,400&family=Source+Serif+4:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
     <style>
-      @page { margin: 0; size: A4; }
-      * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
-      body { margin: 0; padding: 0; background: #e5e7eb; }
-      .sheet { position: relative; width: 210mm; margin: 0 auto 8px; background: #fff; page-break-after: always; overflow: hidden; }
-      .sheet img { display: block; width: 100%; height: auto; }
-      .ov { position: absolute; overflow: hidden; line-height: 1.22; word-break: normal; overflow-wrap: break-word; hyphens: none; padding: 0 1px; }
-      @media print { body { background: #fff; } .sheet { margin: 0; } }
+      @page { size: A4; margin: 14mm 16mm; }
+      * { box-sizing: border-box; font-family: ${fontFamilyCss} !important; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+      body { margin: 0; padding: 0; background: #e5e7eb; color: #141821; font-size: 10.2pt; line-height: 1.56; }
+      .print-sheet {
+        width: 210mm;
+        min-height: 268mm;
+        margin: 12px auto;
+        padding: 14mm 16mm;
+        background: #ffffff;
+        box-shadow: 0 6px 24px rgba(15,23,42,0.14);
+        display: flex;
+        flex-direction: column;
+      }
+      .sheet-body { flex: 1; }
+      .sheet-body.two-col { column-count: 2; column-gap: 18px; }
+      .sheet-body.two-col .paper-masthead,
+      .sheet-body.two-col .paper-title,
+      .sheet-body.two-col .paper-authors,
+      .sheet-body.two-col .paper-affiliation,
+      .sheet-body.two-col .paper-table-wrap,
+      .sheet-body.two-col .paper-figure-wrap,
+      .sheet-body.two-col .paper-copyright { column-span: all; }
+      .running-hdr { font-size: 8.2pt; color: #5b6475; border-bottom: 1px solid #e2e8f0; padding-bottom: 5px; margin-bottom: 12px; display: flex; justify-content: space-between; }
+      .running-ftr { margin-top: 14px; padding-top: 8px; border-top: 1px solid #eef2f7; font-size: 8.2pt; color: #64748b; display: flex; justify-content: space-between; }
+      .paper-masthead { display: flex; justify-content: space-between; align-items: center; gap: 16px; border-bottom: 1.5px solid #cbd5e1; padding-bottom: 10px; margin-bottom: 12px; font-size: 8.8pt; line-height: 1.44; }
+      .mast-journal-name { font-weight: 700; font-size: 9.8pt; color: #0f172a; }
+      .paper-masthead-logo { max-height: 48px; max-width: 155px; object-fit: contain; }
+      .paper-section-tag { font-size: 8.8pt; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: #1e293b; border-left: 3px solid #1d3e8a; padding-left: 8px; margin: 11px 0 5px; }
+      .paper-title { font-size: 14pt; font-weight: 700; line-height: 1.3; margin: 5px 0 8px; color: #0f172a; }
+      .paper-authors { font-size: 10pt; font-weight: 700; margin: 2px 0 5px; }
+      .paper-authors sup, .paper-affiliation sup { font-size: 7pt; vertical-align: super; }
+      .paper-affiliation { font-size: 8.8pt; font-style: italic; color: #334155; margin: 1px 0 2px; line-height: 1.42; }
+      .paper-affiliation.is-corresponding { font-style: normal; margin: 4px 0 8px; color: #1e293b; }
+      .paper-info-bar { font-size: 8.6pt; color: #334155; background: #f8fafc; border-top: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; padding: 5px 9px; margin: 5px 0 11px; }
+      .paper-heading { font-size: 11pt; font-weight: 700; color: #0f172a; margin: 12px 0 5px; break-after: avoid; }
+      .paper-paragraph { font-size: 10.2pt; line-height: 1.56; text-align: justify; margin: 0 0 6px; }
+      .paper-paragraph.indented { text-indent: 2em; }
+      .paper-bullet { display: grid; grid-template-columns: 14px 1fr; gap: 5px; padding-left: 14px; margin: 3px 0 6px; font-size: 10.2pt; line-height: 1.54; text-align: justify; }
+      .paper-figure-wrap { margin: 10px 0 4px; text-align: center; break-inside: avoid; }
+      .paper-figure-img { max-width: 94%; max-height: 112mm; width: auto; height: auto; border: 1px solid #e2e8f0; border-radius: 3px; }
+      .paper-caption { font-size: 9.2pt; font-weight: 700; text-align: center; margin: 4px 0 10px; color: #1e293b; }
+      .paper-table-wrap { margin: 8px 0 12px; break-inside: avoid; }
+      .paper-table { width: 100%; border-collapse: collapse; font-size: 9pt; line-height: 1.42; }
+      .paper-table th, .paper-table td { border: 1px solid #334155; padding: 5px 7px; text-align: left; vertical-align: top; }
+      .paper-table thead th { background: #f1f5f9; font-weight: 700; color: #0f172a; }
+      .paper-table tbody tr:nth-child(even) { background: #fafbfc; }
+      .paper-note-line { font-size: 9.6pt; line-height: 1.5; text-align: justify; margin: 4px 0; }
+      .paper-ref-row { display: grid; grid-template-columns: 32px 1fr; gap: 7px; font-size: 9.1pt; line-height: 1.48; text-align: justify; margin: 3px 0 5px; break-inside: avoid; }
+      .paper-ref-num { font-weight: 600; color: #0f172a; }
+      .paper-copyright { font-size: 8pt; color: #475569; border-top: 1px solid #cbd5e1; padding-top: 7px; margin-top: 12px; text-align: justify; }
+      .math-box { background: #f8fafc; border-left: 2.5px solid #1d3e8a; padding: 8px 10px; margin: 8px 0; text-align: center; break-inside: avoid; }
+      .cite-pill { color: #1d3e8a; font-weight: 600; }
+      @media print {
+        body { background: #ffffff; }
+        .print-sheet { width: auto; min-height: auto; margin: 0; padding: 0; box-shadow: none; }
+        .sheet-break { page-break-after: always; break-after: page; }
+      }
     </style>
   </head>
   <body>
     ${sheetsHtml}
     <script>
       window.onload = () => {
-        document.querySelectorAll('.sheet').forEach((sheet) => {
-          const w = sheet.clientWidth;
-          const h = sheet.clientHeight;
-          sheet.querySelectorAll('.ov').forEach((el) => {
-            const baseF = parseFloat(el.dataset.bf || '14');
-            const baseW = parseFloat(el.dataset.bw || '1000');
-            const hp = parseFloat(el.dataset.hp || '0');
-            const mhp = parseFloat(el.dataset.mhp || String(hp));
-            const tc = el.dataset.tc === '1';
-            let sz = Math.max(7, baseF * (w / baseW) * 0.96);
-            const hardMin = 5.4;
-            const maxH = (mhp / 100) * h;
-            el.style.paddingBottom = '2px';
-            el.style.fontSize = sz.toFixed(2) + 'px';
-            el.style.lineHeight = tc ? '1.16' : '1.22';
-            if (el.scrollHeight > el.clientHeight && maxH > el.clientHeight + 0.5) {
-              el.style.height = Math.min(el.scrollHeight + 2, maxH).toFixed(1) + 'px';
-            }
-            if (el.scrollHeight > el.clientHeight) {
-              for (const lh of tc ? ['1.12', '1.08', '1.04'] : ['1.17', '1.13', '1.09', '1.05']) {
-                el.style.lineHeight = lh;
-                if (el.scrollHeight <= el.clientHeight) break;
-              }
-            }
-            let g = 0;
-            while (el.scrollHeight > el.clientHeight && sz > hardMin && g < 45) {
-              sz -= 0.25;
-              el.style.fontSize = sz.toFixed(2) + 'px';
-              g++;
-            }
-          });
-        });
-        setTimeout(() => window.print(), 350);
+        const ready = document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve();
+        ready.then(() => setTimeout(() => window.print(), 350));
       };
     </script>
   </body>
@@ -1673,8 +1941,19 @@ function bindEvents() {
     showToast(next === 'dark' ? 'Đã bật Chế độ Tối (Dark Mode)' : 'Đã bật Chế độ Sáng (Light Mode)');
   });
 
-  // Reading typography toggles (Serif / Sans + Size)
+  // Reading typography toggles (Serif / Sans + Size) — also switches unified font on PDF Mirror!
   els.toggleFontBtn.addEventListener('click', () => {
+    if (state.pdfVisualCache.has(state.activeDoc?.id) && state.pdfViewMode === 'visual') {
+      const cur = state.pdfFontOverride || state.activeDoc?.sourceMeta?.docFontStyle || 'sans';
+      state.pdfFontOverride = cur === 'serif' ? 'sans' : 'serif';
+      renderWorkspacePanes();
+      showToast(
+        state.pdfFontOverride === 'serif'
+          ? 'Đã đồng bộ 1 font Serif học thuật cho toàn bộ bài dịch'
+          : 'Đã đồng bộ 1 font Sans-serif hiện đại cho toàn bộ bài dịch'
+      );
+      return;
+    }
     const next = document.documentElement.getAttribute('data-font') === 'serif' ? 'sans' : 'serif';
     document.documentElement.setAttribute('data-font', next);
     showToast(next === 'serif' ? 'Phông chữ đọc học thuật: Serif' : 'Phông chữ hiện đại: Sans-serif');
@@ -2053,6 +2332,7 @@ function bindAuthEvents() {
       }
       state.user = null;
       state.pdfVisualCache.clear();
+      state.pdfAssetCache.clear();
       await reloadWorkspaceState();
       showToast('Đã đăng xuất tài khoản Google');
     } catch (err) {

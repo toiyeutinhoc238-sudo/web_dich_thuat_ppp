@@ -310,7 +310,15 @@ export function runQualityAudit(doc, glossary = []) {
   let passedChecks = 0;
 
   blocks.forEach((block, index) => {
-    if (block.type === 'meta' || block.type === 'table') return;
+    if (
+      block.type === 'meta' ||
+      block.type === 'table' ||
+      block.type === 'figure' ||
+      block.type === 'masthead' ||
+      block.type === 'authors'
+    ) {
+      return;
+    }
     const src = String(block.source || '');
     const trg = String(block.translated || '');
     if (!src.trim()) return;

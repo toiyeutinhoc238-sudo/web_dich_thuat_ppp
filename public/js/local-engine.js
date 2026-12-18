@@ -401,21 +401,47 @@ export const localEngine = {
     if (forceRetranslateFromSource !== false && typeof fetch === 'function') {
       const queue = [];
       blocks.forEach((b, idx) => {
-        if (b.type === 'math' || (b.type === 'meta' && isPureIdentifierText(b.source)) || typeof b.source !== 'string' || !b.source.trim()) return;
-        queue.push({ idx, block: b });
+        if (b.type === 'math' || b.type === 'figure' || b.type === 'masthead' || b.type === 'authors') return;
+        if (b.type === 'meta' && isPureIdentifierText(b.source)) return;
+        if (typeof b.source === 'string' && b.source.trim()) {
+          queue.push({ idx, kind: 'text', block: b, text: normalizeFlowingProse(b.source) });
+        } else if (b.type === 'table' && b.source && Array.isArray(b.source.headers)) {
+          b.source.headers.forEach((c, ci) => {
+            if (c && /[A-Za-zÀ-ỹ]/.test(c)) queue.push({ idx, kind: 'th', ci, block: b, text: c });
+          });
+          (b.source.rows || []).forEach((row, ri) => {
+            (row || []).forEach((c, ci) => {
+              if (c && /[A-Za-zÀ-ỹ]{2,}/.test(c) && !/^HSK\s*\d/i.test(c.trim())) {
+                queue.push({ idx, kind: 'td', ri, ci, block: b, text: c });
+              }
+            });
+          });
+        }
       });
 
       const translatedMap = new Map();
+      const tableMap = new Map();
       let cursor = 0;
       let okCount = 0;
 
       const worker = async () => {
         while (cursor < queue.length) {
           const item = queue[cursor++];
-          let out = await translateSingleBrowserFree(normalizeFlowingProse(item.block.source), sourceLang, targetLang);
+          let out = await translateSingleBrowserFree(item.text, sourceLang, targetLang);
           if (out) {
-            if (item.block.pdfLayout?.isAllCaps) out = out.toUpperCase();
-            translatedMap.set(item.idx, out);
+            if (item.kind === 'text') {
+              if (item.block.pdfLayout?.isAllCaps) out = out.toUpperCase();
+              translatedMap.set(item.idx, out);
+            } else {
+              if (!tableMap.has(item.idx)) {
+                tableMap.set(item.idx, {
+                  headers: [...item.block.source.headers],
+                  rows: (item.block.source.rows || []).map((r) => [...r])
+                });
+              }
+              if (item.kind === 'th') tableMap.get(item.idx).headers[item.ci] = out;
+              else tableMap.get(item.idx).rows[item.ri][item.ci] = out;
+            }
             okCount++;
           }
         }
@@ -425,11 +451,13 @@ export const localEngine = {
 
       if (okCount > 0) {
         const outFree = blocks.map((b, idx) =>
-          b.type === 'math' || (b.type === 'meta' && isPureIdentifierText(b.source))
+          b.type === 'math' || b.type === 'figure' || b.type === 'masthead' || b.type === 'authors'
             ? { ...b, translated: b.source, edited: false }
             : translatedMap.has(idx)
               ? { ...b, translated: translatedMap.get(idx), edited: false }
-              : { ...b, translated: b.translated || b.source, edited: false }
+              : tableMap.has(idx)
+                ? { ...b, translated: tableMap.get(idx), edited: false }
+                : { ...b, translated: b.translated || b.source, edited: false }
         );
         return { blocks: outFree, engine: 'browser-neural-fallback' };
       }

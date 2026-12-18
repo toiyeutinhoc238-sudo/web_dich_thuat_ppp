@@ -155,7 +155,13 @@ export async function testGeminiConnection(apiKey, model) {
 
 export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', targetLang = 'vi', domain = 'cs-ai', tone = 'formal', glossary = [] }) {
   const isPureId = (s) => /^(ISSN:|DOI:|Journal Homepage:|https?:\/\/|www\.|E-?mail:)/i.test(String(s || '').trim());
-  const translatable = blocks.filter((b) => b.type !== 'math' && !(b.type === 'meta' && isPureId(b.source)));
+  const isSkipped = (b) =>
+    b.type === 'math' ||
+    b.type === 'figure' ||
+    b.type === 'masthead' ||
+    b.type === 'authors' ||
+    (b.type === 'meta' && isPureId(b.source));
+  const translatable = blocks.filter((b) => !isSkipped(b));
   if (translatable.length === 0) return blocks;
 
   const glossaryRules = (glossary || [])
@@ -238,7 +244,7 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
   }
 
   return blocks.map((b) => {
-    if (b.type === 'math' || (b.type === 'meta' && isPureId(b.source))) {
+    if (isSkipped(b)) {
       return { ...b, translated: b.source, edited: false };
     }
     return {

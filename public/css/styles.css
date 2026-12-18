@@ -1485,7 +1485,9 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   outline: none;
 }
 
-.doc-block.audit-flash, .pdf-overlay-box.audit-flash { animation: auditPulse 1.5s ease; }
+.doc-block.audit-flash,
+.pdf-overlay-box.audit-flash,
+.paper-block.audit-flash { animation: auditPulse 1.5s ease; }
 @keyframes auditPulse {
   0%, 100% { box-shadow: none; }
   30% { box-shadow: 0 0 0 3px var(--warn); background: var(--warn-soft); }
@@ -1615,6 +1617,380 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   color: inherit;
   background: inherit;
   padding: 2px 3px;
+}
+
+/* ==========================================================================
+   PUBLICATION-GRADE REFLOWABLE A4 PAPER MIRROR (v4 — 100% Uniform, Zero Clip)
+   ========================================================================== */
+.paper-mirror-sheet {
+  position: relative;
+  width: 100%;
+  max-width: 780px;
+  min-height: 980px;
+  background: #ffffff;
+  color: #141821;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  border-radius: 6px;
+  box-shadow: 0 2px 4px rgba(15, 23, 42, 0.06), 0 14px 32px -8px rgba(15, 23, 42, 0.18);
+  padding: 40px 48px 54px;
+  font-size: calc(13.5px * var(--paper-scale, 1));
+  line-height: 1.62;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  overflow: visible;
+  user-select: text;
+  -webkit-font-smoothing: antialiased;
+}
+.paper-mirror-sheet.font-sans {
+  font-family: 'Inter', 'Segoe UI', Arial, sans-serif;
+}
+.paper-mirror-sheet.font-serif {
+  font-family: 'Source Serif 4', 'Times New Roman', Georgia, serif;
+}
+.paper-mirror-sheet * {
+  font-family: inherit;
+}
+
+/* Force clean subtle citation & glossary styling inside paper mirror so font stays 100% uniform */
+.paper-mirror-sheet .cite-pill {
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: 600;
+  color: #1d3e8a;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+}
+.paper-mirror-sheet .gloss-term {
+  background: rgba(29, 62, 138, 0.06);
+  border-bottom: 1px dashed rgba(29, 62, 138, 0.35);
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+.paper-running-header {
+  font-size: 0.78em;
+  color: #5b6475;
+  padding-bottom: 8px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid #e2e8f0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.paper-sheet-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+.paper-sheet-body.is-two-col {
+  display: block;
+  column-count: 2;
+  column-gap: 24px;
+}
+.paper-sheet-body.is-two-col .paper-masthead,
+.paper-sheet-body.is-two-col .paper-title,
+.paper-sheet-body.is-two-col .paper-authors,
+.paper-sheet-body.is-two-col .paper-affiliation,
+.paper-sheet-body.is-two-col .paper-table-wrap,
+.paper-sheet-body.is-two-col .paper-figure-wrap,
+.paper-sheet-body.is-two-col .paper-copyright {
+  column-span: all;
+}
+
+/* Interactive paper block container (zero clipping, gentle hover pairing) */
+.paper-block {
+  position: relative;
+  border-radius: 4px;
+  padding: 2px 5px;
+  margin-left: -5px;
+  margin-right: -5px;
+  overflow: visible;
+  word-break: normal;
+  overflow-wrap: break-word;
+  hyphens: none;
+  transition: background 0.14s ease, box-shadow 0.14s ease;
+}
+.paper-block.paired-hover,
+.paper-block:hover {
+  background: rgba(29, 62, 138, 0.065);
+}
+.paper-block.is-edited {
+  background: rgba(217, 119, 6, 0.055);
+  box-shadow: inset 2.5px 0 0 #d97706;
+}
+.paper-block.is-editing {
+  background: #f8fafc;
+  box-shadow: 0 0 0 2px rgba(29, 62, 138, 0.32);
+  padding: 6px;
+}
+
+/* Journal Masthead (Top of Page 1 with original cropped logo) */
+.paper-masthead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 0 0 12px;
+  margin: 0 0 16px;
+  border-bottom: 1.5px solid #cbd5e1;
+}
+.paper-masthead-text {
+  font-size: 0.84em;
+  line-height: 1.48;
+  color: #1e293b;
+}
+.paper-masthead-text .mast-journal-name {
+  font-weight: 700;
+  font-size: 1.08em;
+  color: #0f172a;
+}
+.paper-masthead-logo {
+  flex-shrink: 0;
+  max-height: 58px;
+  max-width: 170px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  display: block;
+}
+
+/* Authentic Journal Section Bar (| BÀI BÁO NGHIÊN CỨU, | TÓM TẮT, | TỪ KHÓA) */
+.paper-section-tag {
+  font-size: 0.86em;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #1e293b;
+  border-left: 3px solid #1d3e8a;
+  padding: 1px 0 1px 9px;
+  margin: 14px 0 6px;
+  line-height: 1.35;
+}
+
+/* Paper Title, Authors & Affiliations */
+.paper-title {
+  font-size: 1.34em;
+  font-weight: 700;
+  line-height: 1.32;
+  color: #0f172a;
+  margin: 6px 0 10px;
+  text-align: left;
+}
+.paper-authors {
+  font-size: 0.98em;
+  font-weight: 700;
+  line-height: 1.48;
+  color: #141821;
+  margin: 2px 0 6px;
+}
+.paper-authors sup,
+.paper-affiliation sup {
+  font-size: 0.72em;
+  line-height: 0;
+  vertical-align: super;
+  margin: 0 1px;
+}
+.paper-affiliation {
+  font-size: 0.86em;
+  font-style: italic;
+  line-height: 1.46;
+  color: #334155;
+  margin: 1px 0 3px;
+}
+.paper-affiliation.is-corresponding {
+  font-style: normal;
+  margin-top: 5px;
+  margin-bottom: 10px;
+  color: #1e293b;
+}
+
+/* Horizontal Info Metadata Bar (ACCEPTED · PUBLISHED · DOI) */
+.paper-info-bar {
+  font-size: 0.84em;
+  line-height: 1.5;
+  color: #334155;
+  padding: 7px 10px;
+  margin: 6px 0 14px;
+  background: #f8fafc;
+  border-top: 1px solid #cbd5e1;
+  border-bottom: 1px solid #cbd5e1;
+  border-radius: 3px;
+}
+
+/* Numbered Section & Subsection Headings */
+.paper-heading {
+  font-size: 1.07em;
+  font-weight: 700;
+  line-height: 1.38;
+  color: #0f172a;
+  margin: 15px 0 6px;
+  text-align: left;
+}
+
+/* Uniform Body Paragraphs (100% consistent size, natural justified flow) */
+.paper-paragraph {
+  font-size: 1em;
+  line-height: 1.62;
+  color: #141821;
+  text-align: justify;
+  margin: 0 0 8px;
+}
+.paper-paragraph.indented {
+  text-indent: 2.1em;
+}
+
+/* Hanging-Indent Bullet List Items with Bold Lead-in */
+.paper-bullet {
+  display: grid;
+  grid-template-columns: 16px 1fr;
+  gap: 6px;
+  font-size: 1em;
+  line-height: 1.6;
+  color: #141821;
+  text-align: justify;
+  padding-left: 18px;
+  margin: 4px 0 7px;
+}
+.paper-bullet-dot {
+  font-weight: 700;
+  color: #1e293b;
+  line-height: 1.6;
+  user-select: none;
+}
+
+/* High-DPI Cropped Original Figures & Captions */
+.paper-figure-wrap {
+  margin: 14px 0 6px;
+  text-align: center;
+  break-inside: avoid;
+}
+.paper-figure-img {
+  display: block;
+  max-width: 96%;
+  max-height: 460px;
+  width: auto;
+  height: auto;
+  margin: 0 auto;
+  border-radius: 4px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+}
+.paper-caption {
+  font-size: 0.91em;
+  font-weight: 700;
+  line-height: 1.45;
+  color: #1e293b;
+  text-align: center;
+  margin: 5px 0 12px;
+}
+
+/* Crisp Native Reconstructed Academic Tables (Zero overlap, zero clipping!) */
+.paper-table-wrap {
+  margin: 10px 0 16px;
+  width: 100%;
+  overflow-x: auto;
+  break-inside: avoid;
+}
+.paper-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: auto;
+  font-size: 0.89em;
+  line-height: 1.48;
+  color: #141821;
+  background: #ffffff;
+}
+.paper-table th,
+.paper-table td {
+  border: 1px solid #334155;
+  padding: 7px 9px;
+  text-align: left;
+  vertical-align: top;
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+.paper-table thead th {
+  background: #f1f5f9;
+  font-weight: 700;
+  color: #0f172a;
+}
+.paper-table tbody tr:nth-child(even) {
+  background: #fafbfc;
+}
+
+/* Metadata Note Lines (Funding:, Conflicts of Interest:, Publisher's Note:) */
+.paper-note-line {
+  font-size: 0.94em;
+  line-height: 1.56;
+  color: #1e293b;
+  text-align: justify;
+  margin: 5px 0;
+}
+
+/* References ([1]..[19]) — 2-Column Hanging Grid */
+.paper-ref-row {
+  display: grid;
+  grid-template-columns: 38px 1fr;
+  gap: 8px;
+  font-size: 0.91em;
+  line-height: 1.54;
+  color: #1e293b;
+  text-align: justify;
+  margin: 4px 0 6px;
+}
+.paper-ref-num {
+  font-weight: 600;
+  color: #0f172a;
+  white-space: nowrap;
+}
+
+/* Copyright Notice & Running Footer */
+.paper-copyright {
+  font-size: 0.78em;
+  line-height: 1.48;
+  color: #475569;
+  border-top: 1px solid #cbd5e1;
+  padding-top: 10px;
+  margin-top: 18px;
+  text-align: justify;
+}
+.paper-running-footer {
+  margin-top: auto;
+  padding-top: 14px;
+  border-top: 1px solid #eef2f7;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.78em;
+  color: #64748b;
+}
+
+/* Inline Editor inside Paper Mirror */
+.paper-inline-editor {
+  width: 100%;
+  min-height: 78px;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  background: #ffffff;
+  color: #141821;
+  font: inherit;
+  line-height: inherit;
+  padding: 6px 8px;
+  outline: none;
+  resize: vertical;
+}
+.paper-inline-hint {
+  font-size: 11px;
+  color: #64748b;
+  margin-top: 4px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
 }
 
 /* ==========================================================================
