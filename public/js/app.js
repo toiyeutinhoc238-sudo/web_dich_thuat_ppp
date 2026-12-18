@@ -639,7 +639,35 @@ async function attachOriginalPdfToExistingDoc(doc, file) {
   }
 }
 
+function updateCloseDocButtonState() {
+  if (!els.closeSidebarBtn) return;
+  const hasOpenWork = Boolean(state.activeDoc || state.inputMode === 'paste');
+  els.closeSidebarBtn.classList.toggle('is-idle', !hasOpenWork && window.innerWidth > 960);
+  els.closeSidebarBtn.title = hasOpenWork
+    ? 'Đóng tài liệu đang mở (ẩn về màn hình chính, không xóa file)'
+    : 'Chưa có tài liệu nào đang mở';
+}
+
+function closeActiveDocument() {
+  if (!state.activeDoc && state.inputMode !== 'paste') return;
+  state.activeDoc = null;
+  state.editingBlockId = null;
+  state.inputMode = 'document';
+  els.modeDocumentBtn.classList.add('active');
+  els.modePasteBtn.classList.remove('active');
+  els.sourcePane.classList.remove('hidden');
+  els.pasteEditorPane.classList.add('hidden');
+  els.summaryDrawer?.classList.add('hidden');
+  els.glossaryDrawer?.classList.add('hidden');
+  els.auditDrawer?.classList.add('hidden');
+  els.selectionPopover?.classList.add('hidden');
+  renderHistory();
+  renderWorkspacePanes();
+  showToast('Đã đóng tài liệu đang mở (file vẫn được lưu trong Lịch sử bản dịch)');
+}
+
 function renderWorkspacePanes() {
+  updateCloseDocButtonState();
   const doc = state.activeDoc;
   if (!doc && state.inputMode !== 'paste') {
     els.docTitleInput.value = '';
@@ -2087,7 +2115,13 @@ function bindEvents() {
       els.appShell.classList.toggle('sidebar-collapsed');
     }
   });
-  els.closeSidebarBtn.addEventListener('click', () => els.appShell.classList.remove('sidebar-mobile-open'));
+  els.closeSidebarBtn.addEventListener('click', () => {
+    if (window.innerWidth <= 960 && els.appShell.classList.contains('sidebar-mobile-open')) {
+      els.appShell.classList.remove('sidebar-mobile-open');
+      return;
+    }
+    closeActiveDocument();
+  });
   els.sidebarBackdrop.addEventListener('click', () => els.appShell.classList.remove('sidebar-mobile-open'));
 
   // Search history

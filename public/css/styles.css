@@ -231,7 +231,17 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   letter-spacing: 0.01em;
 }
 
-.sidebar-close-mobile { display: none; }
+.sidebar-close-doc {
+  transition: opacity 0.16s ease, background 0.16s ease, color 0.16s ease;
+}
+.sidebar-close-doc.is-idle {
+  opacity: 0.34;
+  cursor: default;
+}
+.sidebar-close-doc.is-idle:hover {
+  background: transparent;
+  color: var(--text-secondary);
+}
 
 .sidebar-actions {
   padding: 4px 14px 12px;
@@ -2746,7 +2756,6 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
     backdrop-filter: blur(4px);
     z-index: 25;
   }
-  .sidebar-close-mobile { display: inline-flex; }
   .mobile-pane-tabs { display: flex; }
   .split-resizer { display: none; }
   .workspace { gap: 10px; padding: 10px; }
