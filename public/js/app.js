@@ -54,8 +54,6 @@ const els = {
   folderList: $('folderList'),
   historyList: $('historyList'),
   docCountPill: $('docCountPill'),
-  sidebarGlossaryBtn: $('sidebarGlossaryBtn'),
-  sidebarGlossaryCount: $('sidebarGlossaryCount'),
   authSignedOutBox: $('authSignedOutBox'),
   authSignedInBox: $('authSignedInBox'),
   googleSignInSlot: $('googleSignInSlot'),
@@ -71,8 +69,6 @@ const els = {
   authExpiredBanner: $('authExpiredBanner'),
   authGateGoogleSlot: $('authGateGoogleSlot'),
   closeAuthGateBtn: $('closeAuthGateBtn'),
-  engineStatusBadge: $('engineStatusBadge'),
-  engineStatusText: $('engineStatusText'),
 
   docTitleInput: $('docTitleInput'),
   docMetaChips: $('docMetaChips'),
@@ -1243,9 +1239,6 @@ function setupSplitResizer() {
    GLOSSARY MANAGER & CONTEXTUAL TERM LOOKUP POPOVER
    ========================================================================== */
 function renderGlossary() {
-  const count = state.glossary.length;
-  els.sidebarGlossaryCount.textContent = String(count);
-
   const q = state.glossaryFilter.trim().toLowerCase();
   const list = state.glossary.filter(
     (g) =>
@@ -2328,12 +2321,6 @@ function bindEvents() {
   });
 
   // Glossary Drawer
-  const openGlossary = () => {
-    if (!requireAuth('quản lý Từ điển thuật ngữ (Glossary)')) return;
-    els.summaryDrawer.classList.add('hidden');
-    els.glossaryDrawer.classList.remove('hidden');
-  };
-  els.sidebarGlossaryBtn.addEventListener('click', openGlossary);
   els.closeGlossaryDrawerBtn.addEventListener('click', () => els.glossaryDrawer.classList.add('hidden'));
 
   els.glossaryModeSelect.addEventListener('change', () => {
