@@ -139,19 +139,20 @@ async function handleApi(req, res, pathname) {
     );
   }
 
-  // POST /api/auth/google -> verify Google ID token & set signed 24h HttpOnly session cookie
+  // POST /api/auth/google -> verify Google ID token & set signed 24h persistent cookie + return signed sessionToken
   if (method === 'POST' && pathname === '/api/auth/google') {
     const body = await readRequestBody(req);
     const verifiedUser = await verifyGoogleIdToken(body.credential);
     await upsertUserProfile(verifiedUser).catch(() => {});
-    const { cookie, expiresAt } = buildSessionCookie(verifiedUser, isHttpsRequest(req));
+    const { cookie, expiresAt, token } = buildSessionCookie(verifiedUser, isHttpsRequest(req));
     return sendJson(
       res,
       200,
       {
         user: verifiedUser,
         sessionExpiresAt: expiresAt,
-        sessionTtlMs: SESSION_TTL_MS
+        sessionTtlMs: SESSION_TTL_MS,
+        sessionToken: token
       },
       { 'Set-Cookie': cookie }
     );

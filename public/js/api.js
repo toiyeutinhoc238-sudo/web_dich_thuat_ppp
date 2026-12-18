@@ -1,14 +1,46 @@
 import { localEngine } from './local-engine.js';
 import { hasConfiguredApiKey } from './gemini-client.js';
 
-let useLocalFallback =
+const SESSION_TOKEN_KEY = 'ppp_session_token_v1';
+
+const isStaticHosting =
   typeof window !== 'undefined' &&
   (window.location.hostname.endsWith('github.io') || window.location.protocol === 'file:');
 
+let useLocalFallback = isStaticHosting;
+
+export function getSavedSessionToken() {
+  try {
+    return (localStorage.getItem(SESSION_TOKEN_KEY) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function saveSessionToken(token) {
+  try {
+    const clean = String(token || '').trim();
+    if (clean) localStorage.setItem(SESSION_TOKEN_KEY, clean);
+    else localStorage.removeItem(SESSION_TOKEN_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export function clearSavedSessionToken() {
+  try {
+    localStorage.removeItem(SESSION_TOKEN_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 async function requestJson(url, options = {}) {
+  const token = getSavedSessionToken();
+  const authHeader = token ? { Authorization: `Bearer ${token}` } : {};
   const res = await fetch(url, {
     credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+    headers: { 'Content-Type': 'application/json', ...authHeader, ...(options.headers || {}) },
     ...options
   });
   if (!res.ok) {
@@ -19,6 +51,9 @@ async function requestJson(url, options = {}) {
     err.sessionExpired = Boolean(data.sessionExpired);
     err.isHttpError = true;
     if (res.status === 401 && typeof window !== 'undefined') {
+      if (err.sessionExpired || err.code === 'SESSION_EXPIRED') {
+        clearSavedSessionToken();
+      }
       window.dispatchEvent(
         new CustomEvent('ppp:auth-required', {
           detail: {
@@ -30,7 +65,11 @@ async function requestJson(url, options = {}) {
     }
     throw err;
   }
-  return res.json();
+  const data = await res.json();
+  if (url === '/api/state' && !data.user && data.sessionExpired) {
+    clearSavedSessionToken();
+  }
+  return data;
 }
 
 async function withFallback(serverCall, localCall) {
@@ -44,6 +83,11 @@ async function withFallback(serverCall, localCall) {
     if (err?.isHttpError || err?.status) {
       throw err;
     }
+    // On real backend origins (Render / localhost), retry once instead of dropping to empty local mode
+    if (!isStaticHosting) {
+      await new Promise((r) => setTimeout(r, 900));
+      return await serverCall();
+    }
     useLocalFallback = true;
     return localCall();
   }
@@ -52,17 +96,22 @@ async function withFallback(serverCall, localCall) {
 export const api = {
   getState: () => withFallback(() => requestJson('/api/state'), () => localEngine.getState()),
 
-  loginWithGoogle: (credential) =>
-    withFallback(
+  loginWithGoogle: async (credential) => {
+    const res = await withFallback(
       () => requestJson('/api/auth/google', { method: 'POST', body: JSON.stringify({ credential }) }),
       () => localEngine.loginWithGoogle(credential)
-    ),
+    );
+    if (res?.sessionToken) saveSessionToken(res.sessionToken);
+    return res;
+  },
 
-  logout: () =>
-    withFallback(
+  logout: async () => {
+    clearSavedSessionToken();
+    return withFallback(
       () => requestJson('/api/auth/logout', { method: 'POST' }),
       () => localEngine.logout()
-    ),
+    );
+  },
 
   createFolder: (name) =>
     withFallback(

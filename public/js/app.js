@@ -1,4 +1,4 @@
-import { api } from './api.js';
+import { api, clearSavedSessionToken } from './api.js';
 import { escapeHtml, renderLatex, renderRichAcademicText } from './math-renderer.js';
 import { extractDocxFile } from './doc-extractor.js';
 import { extractPdfWithVisualLayout } from './pdf-layout-engine.js';
@@ -2386,6 +2386,7 @@ async function handleSessionExpired(customMessage = '') {
 
   try {
     localStorage.removeItem(SESSION_EXP_STORAGE_KEY);
+    clearSavedSessionToken();
   } catch {
     // ignore
   }
