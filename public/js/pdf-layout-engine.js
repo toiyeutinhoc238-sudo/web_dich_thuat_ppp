@@ -275,7 +275,7 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, canvasCtx) {
       matchedLine.right = Math.max(matchedLine.right, item.right);
       matchedLine.bottom = Math.max(matchedLine.bottom, item.bottom);
       matchedLine.y = Math.min(matchedLine.y, item.y);
-      matchedLine.fontSize = Math.max(matchedLine.fontSize, item.fontSize);
+      matchedLine.fontSizeSum += item.fontSize * item.str.length;
       matchedLine.boldChars += item.isBold ? item.str.length : 0;
       matchedLine.italicChars += item.isItalic ? item.str.length : 0;
       matchedLine.totalChars += item.str.length;
@@ -287,6 +287,7 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, canvasCtx) {
         right: item.right,
         bottom: item.bottom,
         fontSize: item.fontSize,
+        fontSizeSum: item.fontSize * item.str.length,
         isSerif: item.isSerif,
         isMono: item.isMono,
         cssFontFamily: item.cssFontFamily,
@@ -299,10 +300,12 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, canvasCtx) {
 
   for (const ln of lines) {
     ln.text = ln.text.replace(/\s+/g, ' ').trim();
+    // Character-weighted average font size (prevents 1 tall glyph from inflating the whole line!)
+    ln.fontSize = ln.fontSizeSum / Math.max(1, ln.totalChars);
     ln.width = Math.max(4, ln.right - ln.x);
     ln.height = Math.max(ln.fontSize * 1.15, ln.bottom - ln.y);
-    ln.isBold = ln.boldChars / Math.max(1, ln.totalChars) > 0.48;
-    ln.isItalic = ln.italicChars / Math.max(1, ln.totalChars) > 0.48;
+    ln.isBold = ln.boldChars / Math.max(1, ln.totalChars) > 0.55;
+    ln.isItalic = ln.italicChars / Math.max(1, ln.totalChars) > 0.58;
 
     if (!isTwoCol) {
       ln.zone = 0;
@@ -319,39 +322,66 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, canvasCtx) {
 
   lines.sort((a, b) => a.zone - b.zone || a.y - b.y || a.x - b.x);
 
-  // Step 2: Cluster adjacent lines into spatial blocks (respecting Bold & Italic boundaries!)
+  // Step 2: Cluster adjacent lines into continuous flowing paragraphs
+  // Handles first-line indents, mid-sentence continuations, and prevents random awkward line splits!
   const grouped = [];
   for (const ln of lines) {
     if (!ln.text) continue;
     const prev = grouped[grouped.length - 1];
 
-    // Never merge distinct numbered affiliations or metadata lines (ISSN / DOI / Homepage / Corresponding Author)
     const isMetaBoundary =
       /^(ISSN|DOI|Journal Homepage|Corresponding Author|E-mail|Keywords|JEL|ARTICLE INFO|\|\s*[A-Z]{3,})/i.test(ln.text) ||
       /^(ISSN|DOI|Journal Homepage|Corresponding Author)/i.test(prev?.text || '') ||
       (ln.isItalic && /^\d\s+[A-Z]/.test(ln.text));
 
+    const isNewNumberedHeading =
+      ln.isBold && /^(\d+(\.\d+)*\.?\s+[A-Z]|Table\s+\d|Figure\s+\d|Appendix)/i.test(ln.text);
+
+    const verticalGap = prev ? ln.y - prev.bottom : 999;
+    const similarFont = prev && Math.abs(prev.fontSize - ln.fontSize) <= Math.max(2.0, prev.fontSize * 0.16);
+    const sameLeftOrIndentedFirstLine =
+      prev &&
+      (Math.abs(ln.x - prev.x) <= Math.max(36, prev.fontSize * 2.6) ||
+        // Classic academic first-line paragraph indent (line 1 starts slightly right of line 2)
+        (prev.lineCount === 1 && prev.x > ln.x && prev.x - ln.x <= prev.fontSize * 5.2) ||
+        Math.abs((ln.x + ln.right) / 2 - (prev.x + prev.right) / 2) <= 26);
+
+    // Mid-sentence continuation: previous line did NOT end with period/question/exclamation/colon
+    const midSentenceContinuation =
+      prev &&
+      !prev.isBold &&
+      !ln.isBold &&
+      !/[.?!:]$/.test(prev.text) &&
+      verticalGap <= prev.fontSize * 1.15;
+
+    const styleMatches =
+      prev &&
+      prev.isBold === ln.isBold &&
+      (prev.isItalic === ln.isItalic || midSentenceContinuation);
+
     const canMerge =
       prev &&
       !isMetaBoundary &&
+      !isNewNumberedHeading &&
       prev.zone === ln.zone &&
-      prev.isBold === ln.isBold &&
-      prev.isItalic === ln.isItalic &&
-      Math.abs(prev.fontSize - ln.fontSize) <= Math.max(1.6, prev.fontSize * 0.13) &&
-      ln.y - prev.bottom <= prev.fontSize * 0.85 &&
-      ln.y - prev.bottom >= -prev.fontSize * 0.35 &&
-      (Math.abs(ln.x - prev.x) <= Math.max(34, prev.fontSize * 2.5) ||
-        Math.abs((ln.x + ln.right) / 2 - (prev.x + prev.right) / 2) <= 26) &&
+      similarFont &&
+      styleMatches &&
+      verticalGap <= prev.fontSize * (midSentenceContinuation ? 1.15 : 0.92) &&
+      verticalGap >= -prev.fontSize * 0.4 &&
+      sameLeftOrIndentedFirstLine &&
       !(prev.width < pageW * 0.22 && ln.width < pageW * 0.22 && Math.abs(ln.x - prev.x) > 16);
 
     if (canMerge) {
       const joinHyphen = prev.text.endsWith('-') && /^[a-z]/.test(ln.text);
-      prev.text = joinHyphen ? prev.text.slice(0, -1) + ln.text : `${prev.text} ${ln.text}`;
+      prev.text = (joinHyphen ? prev.text.slice(0, -1) + ln.text : `${prev.text} ${ln.text}`).replace(/\s+/g, ' ').trim();
       prev.x = Math.min(prev.x, ln.x);
       prev.right = Math.max(prev.right, ln.right);
       prev.bottom = Math.max(prev.bottom, ln.bottom);
       prev.width = prev.right - prev.x;
       prev.height = prev.bottom - prev.y;
+      prev.fontSizeSum = (prev.fontSizeSum || prev.fontSize * prev.totalChars) + ln.fontSizeSum;
+      prev.totalChars += ln.totalChars;
+      prev.fontSize = prev.fontSizeSum / Math.max(1, prev.totalChars);
       prev.lineCount++;
     } else {
       grouped.push({
@@ -500,6 +530,22 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
     allBlocks.push(...blocks);
   }
 
+  // Normalize document-wide body paragraph font size so paragraphs NEVER look weirdly big/small next to each other
+  const bodyFontSamples = allBlocks
+    .filter((b) => b.type === 'paragraph' && (b.pdfLayout?.lineCount || 1) >= 2)
+    .map((b) => b.pdfLayout.fontSizePxAtBase);
+  if (bodyFontSamples.length >= 3) {
+    const canonicalBodyFont = median(bodyFontSamples);
+    for (const b of allBlocks) {
+      if (b.type === 'paragraph' && b.pdfLayout) {
+        const diffRatio = Math.abs(b.pdfLayout.fontSizePxAtBase - canonicalBodyFont) / canonicalBodyFont;
+        if (diffRatio <= 0.22) {
+          b.pdfLayout.fontSizePxAtBase = canonicalBodyFont;
+        }
+      }
+    }
+  }
+
   const titleBlk = allBlocks.find((b) => b.type === 'title');
   const title =
     titleBlk?.source ||
@@ -522,23 +568,30 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
 }
 
 /**
- * Auto-fits translated text inside a spatial PDF overlay box so Vietnamese
- * never overflows adjacent columns or covers borders/figures.
+ * Harmonized auto-fit for PDF overlay boxes:
+ * - First tightens line-height smoothly (1.22 -> 1.12) while preserving exact uniform font size
+ * - Caps font shrinkage at a gentle 85% floor so neighboring paragraphs never look inconsistently huge vs tiny!
  */
 export function fitOverlayText(el, baseFontSizePx) {
   if (!el) return;
   let size = baseFontSizePx;
-  const minSize = Math.max(6.5, baseFontSizePx * 0.68);
-  el.style.fontSize = `${size}px`;
-  el.style.lineHeight = '1.2';
+  const minSize = Math.max(7.5, baseFontSizePx * 0.84);
+  el.style.fontSize = `${size.toFixed(2)}px`;
+  el.style.lineHeight = '1.22';
 
+  if (el.scrollHeight <= el.clientHeight + 2) return;
+
+  // Step 1: tighten line-height gently before shrinking font size
+  for (const lh of ['1.17', '1.13', '1.09']) {
+    el.style.lineHeight = lh;
+    if (el.scrollHeight <= el.clientHeight + 2) return;
+  }
+
+  // Step 2: subtle harmonized font-size adjustment (never below 84% of sibling paragraphs)
   let guard = 0;
-  while (el.scrollHeight > el.clientHeight + 2 && size > minSize && guard < 18) {
-    size -= 0.45;
-    el.style.fontSize = `${size}px`;
-    if (size < baseFontSizePx * 0.86) {
-      el.style.lineHeight = '1.14';
-    }
+  while (el.scrollHeight > el.clientHeight + 2 && size > minSize && guard < 12) {
+    size -= 0.35;
+    el.style.fontSize = `${size.toFixed(2)}px`;
     guard++;
   }
 }

@@ -1127,7 +1127,9 @@ button, input, select, textarea {
 
 .doc-block.block-paragraph {
   text-align: justify;
-  hyphens: auto;
+  hyphens: none;
+  word-break: normal;
+  overflow-wrap: break-word;
 }
 
 .doc-block.block-math {
@@ -1401,8 +1403,38 @@ button, input, select, textarea {
   border-radius: 1.5px;
   z-index: 4;
   transition: box-shadow 0.14s ease, border-color 0.14s ease;
-  word-break: break-word;
-  hyphens: auto;
+  word-break: normal;
+  overflow-wrap: break-word;
+  hyphens: none;
+}
+
+/* Clean Empty Workspace State (zero fake data) */
+.empty-workspace-card {
+  max-width: 440px;
+  margin: 56px auto;
+  text-align: center;
+  padding: 28px 24px;
+  border: 1.5px dashed var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface-subtle);
+  font-family: var(--font-ui);
+}
+.empty-workspace-card h3 {
+  margin: 12px 0 6px;
+  font-size: 16px;
+  color: var(--text-primary);
+}
+.empty-workspace-card p {
+  margin: 0 0 18px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.55;
+}
+.empty-workspace-actions {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 .pdf-overlay-box.paired-hover,
 .pdf-overlay-box:hover {

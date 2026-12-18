@@ -12,23 +12,6 @@ import { extractDocxFile } from './doc-extractor.js';
 import { extractPdfWithVisualLayout, fitOverlayText } from './pdf-layout-engine.js';
 import { LANGUAGES_19, runQualityAudit } from './rosettex-pipeline.js';
 
-const SAMPLE_PASTE_PAPER = `# Retrieval-Augmented Generation for Knowledge-Intensive Academic QA
-
-## Abstract
-Large language models encode substantial factual knowledge in their parameters, yet still suffer from hallucination on specialized scientific queries [1]. We propose a hybrid Attention Mechanism coupled with non-parametric dense retrieval to ground every generated claim in verifiable peer-reviewed citations [2, 3].
-
-## 2. Probabilistic Formulation
-Given a query $x$ and top-$K$ retrieved passages $z_1, \\dots, z_K$, the marginal probability of generating target sequence $y$ is defined as:
-
-$$p_{\\mathrm{RAG}}(y \\mid x) = \\sum_{i=1}^{K} p_\\eta(z_i \\mid x) \\prod_{t=1}^{N} p_\\theta\\left(y_t \\mid x, z_i, y_{1:t-1}\\right)$$
-
-| Model | Citation Precision | Hallucination Rate | Latency (ms) |
-| --- | --- | --- | --- |
-| Closed-Book Transformer | 61.4% | 24.8% | 190 |
-| Proposed Academic RAG | 93.7% | 4.2% | 265 |
-
-[1] Ablation Study confirms that dense passage re-ranking contributes +9.2% citation recall.`;
-
 const state = {
   folders: [],
   documents: [],
@@ -116,7 +99,6 @@ const els = {
   pasteEditorPane: $('pasteEditorPane'),
   pasteTextarea: $('pasteTextarea'),
   pasteWordCount: $('pasteWordCount'),
-  loadSamplePasteBtn: $('loadSamplePasteBtn'),
   clearPasteBtn: $('clearPasteBtn'),
   parseAndTranslatePasteBtn: $('parseAndTranslatePasteBtn'),
 
@@ -521,8 +503,34 @@ async function commitInlineEdit(block) {
 function renderWorkspacePanes() {
   const doc = state.activeDoc;
   if (!doc) {
-    els.sourcePane.innerHTML = `<p style="color:var(--text-muted);text-align:center;margin-top:48px;">Chọn một tài liệu từ lịch sử, tải lên file PDF/DOCX, hoặc chuyển sang chế độ Dán văn bản.</p>`;
-    els.targetPane.innerHTML = '';
+    els.docTitleInput.value = '';
+    els.docMetaChips.innerHTML = `<span class="meta-chip">Sẵn sàng nhận PDF · .TEX · DOCX · Markdown</span>`;
+    els.sourceStats.textContent = '0 từ · 0 ký tự';
+    els.pdfViewSwitch.classList.add('hidden');
+    els.sourcePane.classList.remove('pdf-visual-mode');
+    els.targetPane.classList.remove('pdf-visual-mode');
+    els.sourcePane.innerHTML = `
+      <div class="empty-workspace-card">
+        <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="1.6">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+          <polyline points="14 2 14 8 20 8" /><path d="M12 18v-6" /><path d="m9 15 3-3 3 3" />
+        </svg>
+        <h3>Bắt đầu dịch tài liệu học thuật</h3>
+        <p>Kéo thả trực tiếp file <strong>PDF (giữ nguyên style gốc)</strong>, mã nguồn <strong>LaTeX (.tex)</strong>, <strong>DOCX</strong>, <strong>Markdown</strong>, hoặc dán liên kết arXiv / DOI vào đây.</p>
+        <div class="empty-workspace-actions">
+          <button class="btn-primary" id="emptyUploadBtn">Tải file / Dán link</button>
+          <button class="btn-outline" id="emptyPasteBtn">Dán văn bản trực tiếp</button>
+        </div>
+      </div>
+    `;
+    els.targetPane.innerHTML = `
+      <div class="empty-workspace-card">
+        <h3>Bản dịch học thuật song ngữ</h3>
+        <p>Bản dịch giữ nguyên bố cục, kiểu chữ, bảng biểu, trích dẫn và công thức LaTeX sẽ hiển thị đối chiếu song song tại đây sau khi bạn tải tài liệu lên.</p>
+      </div>
+    `;
+    els.sourcePane.querySelector('#emptyUploadBtn')?.addEventListener('click', () => els.uploadModal.classList.remove('hidden'));
+    els.sourcePane.querySelector('#emptyPasteBtn')?.addEventListener('click', () => setInputMode('paste'));
     return;
   }
 
@@ -1476,7 +1484,7 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
       body { margin: 0; padding: 0; background: #e5e7eb; }
       .sheet { position: relative; width: 210mm; margin: 0 auto 8px; background: #fff; page-break-after: always; overflow: hidden; }
       .sheet img { display: block; width: 100%; height: auto; }
-      .ov { position: absolute; overflow: hidden; line-height: 1.22; word-break: break-word; padding: 0 1px; }
+      .ov { position: absolute; overflow: hidden; line-height: 1.22; word-break: normal; overflow-wrap: break-word; hyphens: none; padding: 0 1px; }
       @media print { body { background: #fff; } .sheet { margin: 0; } }
     </style>
   </head>
@@ -1489,14 +1497,20 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
           sheet.querySelectorAll('.ov').forEach((el) => {
             const baseF = parseFloat(el.dataset.bf || '14');
             const baseW = parseFloat(el.dataset.bw || '1000');
-            let sz = Math.max(6.5, baseF * (w / baseW) * 0.96);
-            const minSz = Math.max(6, sz * 0.66);
-            el.style.fontSize = sz + 'px';
+            let sz = Math.max(7.5, baseF * (w / baseW) * 0.96);
+            const minSz = Math.max(7.5, sz * 0.84);
+            el.style.fontSize = sz.toFixed(2) + 'px';
+            el.style.lineHeight = '1.22';
+            if (el.scrollHeight > el.clientHeight + 2) {
+              for (const lh of ['1.17', '1.13', '1.09']) {
+                el.style.lineHeight = lh;
+                if (el.scrollHeight <= el.clientHeight + 2) break;
+              }
+            }
             let g = 0;
-            while (el.scrollHeight > el.clientHeight + 2 && sz > minSz && g < 18) {
-              sz -= 0.5;
-              el.style.fontSize = sz + 'px';
-              el.style.lineHeight = '1.14';
+            while (el.scrollHeight > el.clientHeight + 2 && sz > minSz && g < 12) {
+              sz -= 0.35;
+              el.style.fontSize = sz.toFixed(2) + 'px';
               g++;
             }
           });
@@ -1614,10 +1628,6 @@ function bindEvents() {
     els.sourceStats.textContent = label;
   };
   els.pasteTextarea.addEventListener('input', updatePasteStats);
-  els.loadSamplePasteBtn.addEventListener('click', () => {
-    els.pasteTextarea.value = SAMPLE_PASTE_PAPER;
-    updatePasteStats();
-  });
   els.clearPasteBtn.addEventListener('click', () => {
     els.pasteTextarea.value = '';
     updatePasteStats();
@@ -1775,12 +1785,6 @@ function bindEvents() {
   els.urlImportForm.addEventListener('submit', (e) => {
     e.preventDefault();
     handleUrlImport(els.paperUrlInput.value);
-  });
-  document.querySelectorAll('.quick-chip[data-url]').forEach((chip) => {
-    chip.addEventListener('click', () => {
-      els.paperUrlInput.value = chip.dataset.url;
-      handleUrlImport(chip.dataset.url);
-    });
   });
 
   // AI Summary Drawer

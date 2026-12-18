@@ -189,7 +189,7 @@ async function handleApi(req, res, pathname) {
     const doc = {
       id,
       title: (body.title || 'Tài liệu học thuật chưa đặt tên').trim(),
-      folderId: body.folderId && body.folderId !== 'all' ? body.folderId : 'cs-ai',
+      folderId: body.folderId || 'all',
       sourceType: body.sourceType || 'text',
       sourceMeta: body.sourceMeta || { fileName: 'Paste Text', pages: 1, layout: 'single-column', citationId: 'Direct Input' },
       sourceLang: body.sourceLang || 'auto',
@@ -223,14 +223,14 @@ async function handleApi(req, res, pathname) {
   // POST /api/summarize -> AI Summary extraction
   if (method === 'POST' && pathname === '/api/summarize') {
     const body = await readRequestBody(req);
-    const summary = generateAcademicSummary(body.document || {});
+    const summary = await generateAcademicSummary(body.document || {});
     return sendJson(res, 200, { summary });
   }
 
   // POST /api/explain-term -> Explain highlighted term
   if (method === 'POST' && pathname === '/api/explain-term') {
     const body = await readRequestBody(req);
-    const info = explainAcademicTerm(body.phrase || '', body.domain || 'cs-ai');
+    const info = await explainAcademicTerm(body.phrase || '', body.domain || 'cs-ai');
     return sendJson(res, 200, info);
   }
 

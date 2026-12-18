@@ -95,7 +95,8 @@
           <span>Từ điển thuật ngữ</span>
           <span class="badge-soft" id="sidebarGlossaryCount">0</span>
         </button>
-        <button class="engine-status engine-status-btn" id="engineStatusBadge" title="Nhấp để cài đặt Google AI Studio / Gemini API Key">
+        <button class="engine-status engine-status-btn" id="engineStatusBadge"
+          title="Nhấp để cài đặt Google AI Studio / Gemini API Key">
           <span class="status-dot" id="engineStatusDot"></span>
           <span id="engineStatusText">Cài đặt Gemini AI Key</span>
         </button>
@@ -117,12 +118,10 @@
           </button>
 
           <div class="doc-title-wrap">
-            <input type="text" id="docTitleInput" class="doc-title-input" value="Attention Is All You Need"
+            <input type="text" id="docTitleInput" class="doc-title-input" value="" placeholder="Chưa có tài liệu nào được mở..."
               aria-label="Tiêu đề tài liệu" />
             <div class="doc-meta-chips" id="docMetaChips">
-              <span class="meta-chip accent">PDF 2 cột</span>
-              <span class="meta-chip">15 trang</span>
-              <span class="meta-chip">LaTeX · Bảo toàn bố cục</span>
+              <span class="meta-chip">Sẵn sàng nhận PDF · .TEX · DOCX · Markdown</span>
             </div>
           </div>
         </div>
@@ -215,7 +214,8 @@
           </div>
 
           <!-- Gemini AI API Key Settings Button -->
-          <button class="btn-outline btn-api-key" id="openApiSettingsBtn" title="Kết nối Google AI Studio API Key (lưu an toàn trên trình duyệt)">
+          <button class="btn-outline btn-api-key" id="openApiSettingsBtn"
+            title="Kết nối Google AI Studio API Key (lưu an toàn trên trình duyệt)">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="7.5" cy="15.5" r="5.5" />
               <path d="m21 2-9.6 9.6" />
@@ -313,10 +313,11 @@
               <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
             </svg>
             <span>Glossary</span>
-            <span class="badge-soft" id="toolbarGlossaryCount">7</span>
+            <span class="badge-soft" id="toolbarGlossaryCount">0</span>
           </button>
 
-          <button class="btn-audit" id="openAuditBtn" title="Kiểm tra tự động LaTeX, số liệu, Glossary & tràn bố cục (kiểu rosettex check)">
+          <button class="btn-audit" id="openAuditBtn"
+            title="Kiểm tra tự động LaTeX, số liệu, Glossary & tràn bố cục (kiểu rosettex check)">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
               <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
               <polyline points="22 4 12 14.01 9 11.01" />
@@ -405,8 +406,10 @@
             </div>
             <div class="pane-tools">
               <div class="pdf-view-switch hidden" id="pdfViewSwitch" role="group" aria-label="Chế độ hiển thị PDF">
-                <button class="pdf-view-btn active" id="pdfVisualModeBtn" data-pdf-view="visual" title="Hiển thị trang PDF gốc giữ nguyên 100% ảnh, logo, màu sắc & bố cục">Giữ Style PDF gốc</button>
-                <button class="pdf-view-btn" id="pdfTextModeBtn" data-pdf-view="text" title="Chuyển sang dạng đoạn văn đối chiếu để đọc & kiểm tra ScholarCheck">Dạng đoạn văn</button>
+                <button class="pdf-view-btn active" id="pdfVisualModeBtn" data-pdf-view="visual"
+                  title="Hiển thị trang PDF gốc giữ nguyên 100% ảnh, logo, màu sắc & bố cục">Giữ Style PDF gốc</button>
+                <button class="pdf-view-btn" id="pdfTextModeBtn" data-pdf-view="text"
+                  title="Chuyển sang dạng đoạn văn đối chiếu để đọc & kiểm tra ScholarCheck">Dạng đoạn văn</button>
               </div>
               <span class="word-counter" id="sourceStats">0 từ · 0 ký tự</span>
               <div class="font-size-stepper" title="Cỡ chữ đọc / Thu phóng PDF">
@@ -425,7 +428,6 @@
               <span>Dán đoạn văn, Abstract, Markdown hoặc công thức LaTeX (<code>$...$</code>,
                 <code>$$...$$</code>)</span>
               <div class="paste-quick-actions">
-                <button class="link-btn" id="loadSamplePasteBtn">Dán mẫu Abstract có LaTeX</button>
                 <button class="link-btn" id="clearPasteBtn">Xóa trắng</button>
               </div>
             </div>
@@ -477,7 +479,7 @@
     <div class="popover-header">
       <div>
         <span class="popover-eyebrow" id="popoverDomain">Thuật ngữ chuyên ngành</span>
-        <h4 id="popoverTermTitle">Attention Mechanism</h4>
+        <h4 id="popoverTermTitle">Thuật ngữ</h4>
       </div>
       <button class="icon-btn-xs" id="closePopoverBtn" aria-label="Đóng">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -546,13 +548,6 @@
           </div>
           <button type="submit" class="btn-primary">Tải & Dịch</button>
         </form>
-
-        <div class="quick-links">
-          <span>Thử nhanh:</span>
-          <button type="button" class="quick-chip" data-url="https://arxiv.org/abs/2401.04088">arXiv:2401.04088
-            (MoE)</button>
-          <button type="button" class="quick-chip" data-url="10.1093/ectj/utx004">DOI: Double ML</button>
-        </div>
       </div>
     </div>
   </div>
@@ -661,13 +656,10 @@
       <form class="modal-body api-settings-form" id="apiSettingsForm">
         <div class="form-row">
           <label for="geminiApiKeyInput">Google AI Studio / Gemini API Key</label>
-          <input
-            type="password"
-            id="geminiApiKeyInput"
-            placeholder="Dán khóa API (AIza... hoặc AQ....)"
-            autocomplete="off"
-          />
-          <span class="field-hint">Hỗ trợ tự động cả khóa AI Studio (<code>AIza...</code>) và Vertex Express (<code>AQ....</code>).</span>
+          <input type="password" id="geminiApiKeyInput" placeholder="Dán khóa API (AIza... hoặc AQ....)"
+            autocomplete="off" />
+          <span class="field-hint">Hỗ trợ tự động cả khóa AI Studio (<code>AIza...</code>) và Vertex Express
+            (<code>AQ....</code>).</span>
         </div>
 
         <div class="form-row">
