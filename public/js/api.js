@@ -2,6 +2,71 @@ import { localEngine } from './local-engine.js';
 import { hasConfiguredApiKey } from './gemini-client.js';
 
 const SESSION_TOKEN_KEY = 'ppp_session_token_v1';
+const PDF_IDB_NAME = 'ppp_pdf_files_v1';
+const PDF_IDB_STORE = 'pdfs';
+
+function openPdfDb() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      resolve(null);
+      return;
+    }
+    const req = indexedDB.open(PDF_IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(PDF_IDB_STORE)) {
+        db.createObjectStore(PDF_IDB_STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function savePdfLocal(docId, arrayBuffer) {
+  try {
+    const db = await openPdfDb();
+    if (!db || !docId || !arrayBuffer) return;
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(PDF_IDB_STORE, 'readwrite');
+      tx.objectStore(PDF_IDB_STORE).put(arrayBuffer.slice(0), String(docId));
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // ignore IndexedDB quota/private-mode errors
+  }
+}
+
+async function getPdfLocal(docId) {
+  try {
+    const db = await openPdfDb();
+    if (!db || !docId) return null;
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(PDF_IDB_STORE, 'readonly');
+      const req = tx.objectStore(PDF_IDB_STORE).get(String(docId));
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function deletePdfLocal(docId) {
+  try {
+    const db = await openPdfDb();
+    if (!db || !docId) return;
+    await new Promise((resolve) => {
+      const tx = db.transaction(PDF_IDB_STORE, 'readwrite');
+      tx.objectStore(PDF_IDB_STORE).delete(String(docId));
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // ignore
+  }
+}
 
 const isStaticHosting =
   typeof window !== 'undefined' &&
@@ -125,11 +190,58 @@ export const api = {
       () => localEngine.saveDocument(doc)
     ),
 
-  deleteDocument: (id) =>
-    withFallback(
+  deleteDocument: async (id) => {
+    await deletePdfLocal(id);
+    return withFallback(
       () => requestJson(`/api/documents/${encodeURIComponent(id)}`, { method: 'DELETE' }),
       () => localEngine.deleteDocument(id)
-    ),
+    );
+  },
+
+  uploadDocumentPdf: async (docId, arrayBuffer) => {
+    if (!docId || !arrayBuffer) return { saved: false };
+    await savePdfLocal(docId, arrayBuffer);
+    if (useLocalFallback) return { saved: true, engine: 'indexeddb' };
+    try {
+      const token = getSavedSessionToken();
+      const authHeader = token ? { Authorization: `Bearer ${token}` } : {};
+      const res = await fetch(`/api/documents/${encodeURIComponent(docId)}/pdf`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/pdf', ...authHeader },
+        body: arrayBuffer
+      });
+      if (!res.ok) return { saved: true, engine: 'indexeddb' };
+      return res.json();
+    } catch {
+      return { saved: true, engine: 'indexeddb' };
+    }
+  },
+
+  fetchDocumentPdf: async (docId) => {
+    if (!docId) return null;
+    const localBuf = await getPdfLocal(docId);
+    if (localBuf && localBuf.byteLength > 0) return localBuf;
+    if (useLocalFallback) return null;
+    try {
+      const token = getSavedSessionToken();
+      const authHeader = token ? { Authorization: `Bearer ${token}` } : {};
+      const res = await fetch(`/api/documents/${encodeURIComponent(docId)}/pdf`, {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: authHeader
+      });
+      if (!res.ok) return null;
+      const buf = await res.arrayBuffer();
+      if (buf && buf.byteLength > 0) {
+        await savePdfLocal(docId, buf);
+        return buf;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  },
 
   addGlossaryTerm: (entry) =>
     withFallback(

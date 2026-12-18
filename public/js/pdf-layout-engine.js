@@ -384,10 +384,12 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
 
   // Separate Page 1 header logo (top 16%, e.g., red JWEEP logo) from body figures/charts
   let headerLogoUrl = null;
+  let headerLogoBox = null;
   const bodyFigureRegions = [];
   for (const reg of imageRegions) {
     if (pageNum === 1 && reg.y < pageH * 0.16 && reg.bottom < pageH * 0.22 && reg.w < pageW * 0.45) {
       headerLogoUrl = cropCanvasRegion(canvas, reg.x, reg.y, reg.w, reg.h, 4);
+      headerLogoBox = { x: reg.x, y: reg.y, w: reg.w, h: reg.h };
     } else {
       bodyFigureRegions.push(reg);
     }
@@ -415,6 +417,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         const logoBox = findVectorArtworkBounds(pagePixels, pageW, pageH, 16, pageH * 0.125, pageW * 0.64, pageW - 14);
         if (logoBox) {
           headerLogoUrl = cropCanvasRegion(canvas, logoBox.x, logoBox.y, logoBox.w, logoBox.h, 6);
+          headerLogoBox = { x: logoBox.x, y: logoBox.y, w: logoBox.w, h: logoBox.h };
         }
       }
       continue;
@@ -931,6 +934,14 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       source: mastText,
       translated: mastText,
       logoUrl: headerLogoUrl,
+      logoBoxPct: headerLogoBox
+        ? {
+            xPct: (headerLogoBox.x / pageW) * 100,
+            yPct: (headerLogoBox.y / pageH) * 100,
+            wPct: (headerLogoBox.w / pageW) * 100,
+            hPct: (headerLogoBox.h / pageH) * 100
+          }
+        : undefined,
       bbox: { x: 40, y: 25, w: pageW - 80, h: pageH * 0.1 }
     });
   }
@@ -1074,7 +1085,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       isItalic: Boolean(it.isItalic),
       hasIndent: Boolean(it.hasIndent),
       isAllCaps: it.type === 'section-tag',
-      isTwoColPage: isTwoCol
+      isTwoColPage: isTwoCol,
+      ...(it.logoBoxPct ? { logoBoxPct: it.logoBoxPct } : {})
     }
   }));
 
@@ -1099,7 +1111,8 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
   if (!pdfjs) throw new Error('Không thể tải thư viện PDF.js.');
 
   const arrayBuffer = await file.arrayBuffer();
-  const pdf = await pdfjs.getDocument({ data: arrayBuffer }).promise;
+  // Clone bytes before passing to PDF.js worker so the original arrayBuffer remains intact for cloud/IndexedDB storage!
+  const pdf = await pdfjs.getDocument({ data: new Uint8Array(arrayBuffer.slice(0)) }).promise;
   const maxPages = Math.min(pdf.numPages, 40);
   const RENDER_SCALE = pdf.numPages > 15 ? 1.5 : 1.75;
 
@@ -1178,11 +1191,113 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
       layout: twoColCount >= 1 ? '2-column' : 'single-column',
       docFontStyle,
       citationId: `PDF Chuẩn Xuất Bản (${pdf.numPages} trang)`,
-      hasVisualPdf: true
+      hasVisualPdf: true,
+      hasOriginalPdf: true,
+      pagesMeta: pages.map((pg) => ({
+        pageNum: pg.pageNum,
+        runningHeader: pg.runningHeader || '',
+        runningFooterPage: pg.runningFooterPage || `Trang ${pg.pageNum}`,
+        isTwoCol: Boolean(pg.isTwoCol)
+      }))
     },
+    pdfBytes: arrayBuffer,
     visualPages: pages,
     blocks: allBlocks
   };
+}
+
+/**
+ * Fast Visual Rehydration from persisted Original PDF binary (MongoDB Atlas / IndexedDB):
+ * - Re-renders every exact original PDF page for the Left Pane
+ * - Re-crops every figure & journal logo for the Right A4 Mirror Pane directly from saved coordinates!
+ */
+export async function renderOriginalPdfVisualsFromBuffer(arrayBuffer, doc, onProgress = null) {
+  const pdfjs = await ensurePdfJs();
+  if (!pdfjs) throw new Error('Không thể tải thư viện PDF.js.');
+
+  const pdf = await pdfjs.getDocument({ data: new Uint8Array(arrayBuffer.slice(0)) }).promise;
+  const maxPages = Math.min(pdf.numPages, 40);
+  const RENDER_SCALE = pdf.numPages > 15 ? 1.5 : 1.75;
+
+  const savedPagesMeta = new Map(
+    (doc?.sourceMeta?.pagesMeta || []).map((pm) => [pm.pageNum, pm])
+  );
+  const blocksByPage = new Map();
+  for (const b of doc?.blocks || []) {
+    const p = b.pdfLayout?.page;
+    if (!p) continue;
+    if (!blocksByPage.has(p)) blocksByPage.set(p, []);
+    blocksByPage.get(p).push(b);
+  }
+
+  const visualPages = [];
+  const assetsMap = new Map();
+
+  for (let p = 1; p <= maxPages; p++) {
+    if (onProgress) onProgress(p, maxPages);
+    const page = await pdf.getPage(p);
+    const viewport = page.getViewport({ scale: RENDER_SCALE });
+
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(viewport.width);
+    canvas.height = Math.round(viewport.height);
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    await page.render({ canvasContext: ctx, viewport }).promise;
+
+    const pBlocks = blocksByPage.get(p) || [];
+    for (const blk of pBlocks) {
+      const l = blk.pdfLayout;
+      if (!l) continue;
+      if (blk.type === 'figure' && l.wPct > 0 && l.hPct > 0) {
+        const fx = (l.xPct / 100) * canvas.width;
+        const fy = (l.yPct / 100) * canvas.height;
+        const fw = (l.wPct / 100) * canvas.width;
+        const fh = (l.hPct / 100) * canvas.height;
+        const cropped = cropCanvasRegion(canvas, fx, fy, fw, fh, 1);
+        if (cropped) assetsMap.set(blk.id, { imageUrl: cropped, logoUrl: null });
+      } else if (blk.type === 'masthead' && p === 1) {
+        let logoUrl = null;
+        if (l.logoBoxPct) {
+          const lx = (l.logoBoxPct.xPct / 100) * canvas.width;
+          const ly = (l.logoBoxPct.yPct / 100) * canvas.height;
+          const lw = (l.logoBoxPct.wPct / 100) * canvas.width;
+          const lh = (l.logoBoxPct.hPct / 100) * canvas.height;
+          logoUrl = cropCanvasRegion(canvas, lx, ly, lw, lh, 4);
+        } else {
+          // Fallback for pre-update saved PDFs: detect logo cleanly in top-right quadrant of Page 1
+          const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+          const logoBox = findVectorArtworkBounds(
+            pixels,
+            canvas.width,
+            canvas.height,
+            14,
+            canvas.height * 0.14,
+            canvas.width * 0.64,
+            canvas.width - 14
+          );
+          if (logoBox) {
+            logoUrl = cropCanvasRegion(canvas, logoBox.x, logoBox.y, logoBox.w, logoBox.h, 5);
+          }
+        }
+        if (logoUrl) assetsMap.set(blk.id, { imageUrl: null, logoUrl });
+      }
+    }
+
+    const meta = savedPagesMeta.get(p);
+    const anyTwoCol = pBlocks.some((b) => b.pdfLayout?.isTwoColPage);
+    visualPages.push({
+      pageNum: p,
+      width: canvas.width,
+      height: canvas.height,
+      aspectRatio: canvas.width / canvas.height,
+      imageUrl: canvas.toDataURL('image/jpeg', 0.88),
+      runningHeader: meta?.runningHeader || '',
+      runningFooterPage: meta?.runningFooterPage || `Trang ${p}`,
+      isTwoCol: meta ? Boolean(meta.isTwoCol) : anyTwoCol
+    });
+  }
+
+  return { visualPages, assetsMap };
 }
 
 export function fitOverlayText() {

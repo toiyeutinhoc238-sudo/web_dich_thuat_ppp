@@ -1566,6 +1566,54 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   flex-shrink: 0;
   user-select: text;
 }
+.pdf-restore-card {
+  width: 100%;
+  margin: 28px auto;
+  padding: 36px 28px;
+  background: var(--bg-surface);
+  border: 1.5px dashed var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+.pdf-restore-card h4 {
+  font-family: var(--font-display);
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.pdf-restore-card p {
+  margin: 0 0 6px;
+  max-width: 440px;
+  font-size: 13px;
+  line-height: 1.58;
+  color: var(--text-secondary);
+}
+.pdf-restore-icon {
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+}
+.pdf-restore-spinner {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 3px solid var(--border);
+  border-top-color: var(--accent);
+  animation: spinLoader 0.75s linear infinite;
+}
+@keyframes spinLoader {
+  to { transform: rotate(360deg); }
+}
 .pdf-page-sheet img.pdf-page-bg {
   display: block;
   width: 100%;

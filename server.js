@@ -21,6 +21,8 @@ const {
   deleteGlossaryTerm,
   saveDocument,
   deleteDocument,
+  saveDocumentPdf,
+  getDocumentPdf,
   upsertUserProfile,
   getStorageStatus
 } = require('./lib/store');
@@ -89,6 +91,24 @@ function readRequestBody(req, maxBytes = 15 * 1024 * 1024) {
         reject(new Error('Invalid JSON payload'));
       }
     });
+    req.on('error', reject);
+  });
+}
+
+function readRawBody(req, maxBytes = 13 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > maxBytes) {
+        reject(new Error('File PDF vượt quá giới hạn 13 MB'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
 }
@@ -315,6 +335,30 @@ async function handleApi(req, res, pathname) {
 
     const saved = await saveDocument(doc, userId);
     return sendJson(res, 200, saved);
+  }
+
+  // GET / POST /api/documents/:id/pdf -> persist & serve original PDF binary so Left Pane ALWAYS shows original PDF!
+  const pdfRouteMatch = pathname.match(/^\/api\/documents\/([^/]+)\/pdf$/);
+  if (pdfRouteMatch) {
+    const docId = decodeURIComponent(pdfRouteMatch[1]);
+    if (method === 'POST') {
+      const pdfBuf = await readRawBody(req, 13 * 1024 * 1024);
+      const saved = await saveDocumentPdf(docId, pdfBuf, userId);
+      return sendJson(res, 200, { ok: true, docId, ...saved });
+    }
+    if (method === 'GET') {
+      const pdfBuf = await getDocumentPdf(docId, userId);
+      if (!pdfBuf) {
+        return sendJson(res, 404, { error: 'Chưa có file PDF gốc lưu cho tài liệu này.' });
+      }
+      res.writeHead(200, {
+        'Content-Type': 'application/pdf',
+        'Content-Length': pdfBuf.length,
+        'Cache-Control': 'private, max-age=86400'
+      });
+      res.end(pdfBuf);
+      return;
+    }
   }
 
   // DELETE /api/documents/:id

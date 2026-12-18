@@ -1,7 +1,7 @@
 import { api, clearSavedSessionToken } from './api.js';
 import { escapeHtml, renderLatex, renderRichAcademicText } from './math-renderer.js';
 import { extractDocxFile } from './doc-extractor.js';
-import { extractPdfWithVisualLayout } from './pdf-layout-engine.js';
+import { extractPdfWithVisualLayout, renderOriginalPdfVisualsFromBuffer } from './pdf-layout-engine.js';
 import { LANGUAGES_19, runQualityAudit } from './rosettex-pipeline.js';
 import { buildDomainOptgroupsHtml, getDomainLabel } from './domains.js';
 
@@ -32,6 +32,8 @@ const state = {
   pdfViewMode: 'visual', // 'visual' (reflowable A4 paper mirror) | 'text' (structured paragraphs)
   pdfVisualCache: new Map(), // docId -> [{ pageNum, width, height, aspectRatio, imageUrl, runningHeader, runningFooterPage, isTwoCol }]
   pdfAssetCache: new Map(), // blockId -> { imageUrl, logoUrl }
+  pdfLoadingDocs: new Set(), // docIds currently restoring original PDF binary from IndexedDB/MongoDB
+  pdfMissingDocs: new Set(), // older docIds saved before binary PDF storage was enabled
   editingBlockId: null,
   selectedPhrase: '',
   aiBlockOriginals: new Map() // blockId -> original AI translation before manual edit
@@ -563,6 +565,84 @@ async function commitInlineEdit(block) {
   showToast('Đã lưu chỉnh sửa vào lịch sử');
 }
 
+function isPdfDoc(doc) {
+  if (!doc) return false;
+  return Boolean(
+    doc.sourceType === 'pdf' ||
+      doc.sourceType === 'pdf-2col' ||
+      doc.sourceMeta?.hasVisualPdf ||
+      doc.sourceMeta?.hasOriginalPdf ||
+      (doc.blocks || []).some((b) => b.pdfLayout?.page)
+  );
+}
+
+function buildFallbackPageMetaList(doc) {
+  const saved = doc?.sourceMeta?.pagesMeta;
+  if (Array.isArray(saved) && saved.length > 0) return saved;
+  const pageNums = [...new Set((doc?.blocks || []).map((b) => b.pdfLayout?.page).filter(Boolean))].sort((a, b) => a - b);
+  return pageNums.map((p) => ({
+    pageNum: p,
+    runningHeader: '',
+    runningFooterPage: `Trang ${p}`,
+    isTwoCol: (doc?.blocks || []).some((b) => b.pdfLayout?.page === p && b.pdfLayout?.isTwoColPage)
+  }));
+}
+
+async function ensureOriginalPdfLoaded(doc) {
+  if (!doc?.id || !isPdfDoc(doc)) return;
+  if (state.pdfVisualCache.has(doc.id) || state.pdfLoadingDocs.has(doc.id) || state.pdfMissingDocs.has(doc.id)) {
+    return;
+  }
+
+  state.pdfLoadingDocs.add(doc.id);
+  if (state.activeDoc?.id === doc.id) renderWorkspacePanes();
+
+  try {
+    const buf = await api.fetchDocumentPdf(doc.id);
+    if (!buf || buf.byteLength === 0) {
+      state.pdfMissingDocs.add(doc.id);
+      return;
+    }
+    const { visualPages, assetsMap } = await renderOriginalPdfVisualsFromBuffer(buf, doc);
+    state.pdfVisualCache.set(doc.id, visualPages);
+    assetsMap.forEach((asset, blockId) => state.pdfAssetCache.set(blockId, asset));
+    state.pdfMissingDocs.delete(doc.id);
+  } catch (err) {
+    console.warn('Could not restore original PDF binary:', err);
+    state.pdfMissingDocs.add(doc.id);
+  } finally {
+    state.pdfLoadingDocs.delete(doc.id);
+    if (state.activeDoc?.id === doc.id) renderWorkspacePanes();
+  }
+}
+
+async function attachOriginalPdfToExistingDoc(doc, file) {
+  if (!doc?.id || !file) return;
+  if (!/\.pdf$/i.test(file.name)) {
+    showToast('Vui lòng chọn đúng file PDF gốc (.pdf)');
+    return;
+  }
+  state.pdfLoadingDocs.add(doc.id);
+  state.pdfMissingDocs.delete(doc.id);
+  renderWorkspacePanes();
+  try {
+    const buf = await file.arrayBuffer();
+    const { visualPages, assetsMap } = await renderOriginalPdfVisualsFromBuffer(buf, doc);
+    state.pdfVisualCache.set(doc.id, visualPages);
+    assetsMap.forEach((asset, blockId) => state.pdfAssetCache.set(blockId, asset));
+    await api.uploadDocumentPdf(doc.id, buf);
+    doc.sourceMeta = { ...(doc.sourceMeta || {}), hasOriginalPdf: true, hasVisualPdf: true };
+    await persistActiveDocument();
+    showToast(`Đã gắn & lưu nguyên bản file PDF gốc "${file.name}" lên hệ thống`);
+  } catch (err) {
+    state.pdfMissingDocs.add(doc.id);
+    showToast(`Không thể đọc file PDF gốc: ${err.message}`);
+  } finally {
+    state.pdfLoadingDocs.delete(doc.id);
+    if (state.activeDoc?.id === doc.id) renderWorkspacePanes();
+  }
+}
+
 function renderWorkspacePanes() {
   const doc = state.activeDoc;
   if (!doc && state.inputMode !== 'paste') {
@@ -605,15 +685,25 @@ function renderWorkspacePanes() {
   const { words, chars } = countWordsAndChars(getAllSourceText(doc));
   els.sourceStats.textContent = `${words.toLocaleString('vi-VN')} từ · ${chars.toLocaleString('vi-VN')} ký tự`;
 
-  // Check if this document has original high-DPI PDF visual pages cached
+  // Check if this document is a PDF — Left Pane ALWAYS preserves the original PDF file!
+  const pdfDoc = isPdfDoc(doc);
   const visualPages = state.pdfVisualCache.get(doc.id);
   const hasVisual = Boolean(visualPages && visualPages.length > 0);
   els.pdfViewSwitch.classList.toggle('hidden', !hasVisual);
   els.pdfVisualModeBtn.classList.toggle('active', state.pdfViewMode === 'visual');
   els.pdfTextModeBtn.classList.toggle('active', state.pdfViewMode === 'text');
 
-  if (hasVisual && state.pdfViewMode === 'visual') {
-    renderVisualPdfPanes(doc, visualPages);
+  if (pdfDoc && state.pdfViewMode === 'visual') {
+    if (hasVisual) {
+      renderVisualPdfPanes(doc, visualPages);
+      refreshQualityAuditBadge();
+      return;
+    }
+    // Kick off automatic restoration from IndexedDB / MongoDB Atlas pdf_files
+    if (!state.pdfLoadingDocs.has(doc.id) && !state.pdfMissingDocs.has(doc.id)) {
+      ensureOriginalPdfLoaded(doc);
+    }
+    renderPdfRehydratingPanes(doc);
     refreshQualityAuditBadge();
     return;
   }
@@ -814,6 +904,105 @@ function buildPaperBlockInnerHtml(block, glossary = [], highlightGlossary = true
 function getPaperMirrorFontClass(doc) {
   const mode = state.pdfFontOverride || doc?.sourceMeta?.docFontStyle || 'sans';
   return mode === 'serif' ? 'font-serif' : 'font-sans';
+}
+
+function renderPdfRehydratingPanes(doc) {
+  els.sourcePane.classList.add('pdf-visual-mode');
+  els.targetPane.classList.add('pdf-visual-mode');
+  els.sourcePane.innerHTML = '';
+  els.targetPane.innerHTML = '';
+
+  const isLoading = state.pdfLoadingDocs.has(doc.id);
+  const maxWidthPx = Math.round(780 * state.pdfZoom);
+  const fontCls = getPaperMirrorFontClass(doc);
+
+  // LEFT PANE: NEVER convert original PDF into plain text blocks — show loading or 1-click reattach card!
+  const leftCard = document.createElement('div');
+  leftCard.className = 'pdf-restore-card';
+  leftCard.style.maxWidth = `${maxWidthPx}px`;
+
+  if (isLoading) {
+    leftCard.innerHTML = `
+      <div class="pdf-restore-spinner"></div>
+      <h4>Đang khôi phục nguyên bản file PDF gốc...</h4>
+      <p>Hệ thống đang tải lại các trang PDF gốc (${doc.sourceMeta?.pages || ''} trang) để đối chiếu song song 1:1 với bản dịch bên phải.</p>
+    `;
+  } else {
+    leftCard.innerHTML = `
+      <div class="pdf-restore-icon">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+          <polyline points="14 2 14 8 20 8" />
+          <path d="M12 18v-6" />
+          <path d="m9 15 3-3 3 3" />
+        </svg>
+      </div>
+      <h4>Khôi phục file PDF gốc cho tài liệu này</h4>
+      <p>Bản dịch này được lưu từ phiên trước khi bật lưu trữ file PDF gốc lên đám mây. Chọn lại file <strong>${escapeHtml(doc.sourceMeta?.fileName || 'PDF gốc')}</strong> một lần để hiển thị nguyên bản bên trái và lưu vĩnh viễn lên MongoDB (không cần dịch lại).</p>
+      <input type="file" id="reattachPdfInput" accept=".pdf" hidden />
+      <button type="button" class="btn-primary" id="reattachPdfBtn">Chọn file PDF gốc để hiển thị nguyên bản</button>
+    `;
+    const btn = leftCard.querySelector('#reattachPdfBtn');
+    const inp = leftCard.querySelector('#reattachPdfInput');
+    btn?.addEventListener('click', () => inp?.click());
+    inp?.addEventListener('change', (e) => {
+      if (e.target.files?.[0]) attachOriginalPdfToExistingDoc(doc, e.target.files[0]);
+      e.target.value = '';
+    });
+  }
+  els.sourcePane.appendChild(leftCard);
+
+  // RIGHT PANE: Immediately render the clean Publication-Grade A4 Paper Mirror Sheets!
+  const pageList = buildFallbackPageMetaList(doc);
+  const blocksByPage = new Map();
+  for (const b of doc.blocks || []) {
+    const p = b.pdfLayout?.page || 1;
+    if (!blocksByPage.has(p)) blocksByPage.set(p, []);
+    blocksByPage.get(p).push(b);
+  }
+  const pagesToDraw = pageList.length > 0 ? pageList : [{ pageNum: 1, runningHeader: '', runningFooterPage: 'Trang 1', isTwoCol: false }];
+
+  for (const page of pagesToDraw) {
+    const pageBlocks = blocksByPage.get(page.pageNum) || [];
+    const trgSheet = document.createElement('article');
+    trgSheet.className = `paper-mirror-sheet ${fontCls}`;
+    trgSheet.style.maxWidth = `${maxWidthPx}px`;
+    trgSheet.style.setProperty('--paper-scale', String(state.pdfZoom));
+    trgSheet.dataset.pageNum = String(page.pageNum);
+
+    if (page.runningHeader) {
+      const hdr = document.createElement('header');
+      hdr.className = 'paper-running-header';
+      hdr.innerHTML = `<span>${escapeHtml(page.runningHeader)}</span><span>Trang ${page.pageNum}/${pagesToDraw.length}</span>`;
+      trgSheet.appendChild(hdr);
+    }
+
+    const sheetBody = document.createElement('div');
+    sheetBody.className = `paper-sheet-body ${page.isTwoCol ? 'is-two-col' : ''}`;
+    trgSheet.appendChild(sheetBody);
+
+    for (const block of pageBlocks) {
+      if (block.type === 'figure' && !getBlockAsset(block).imageUrl) continue;
+      const blkEl = document.createElement('div');
+      blkEl.className = `paper-block ${block.edited ? 'is-edited' : ''}`;
+      blkEl.dataset.blockId = block.id;
+      blkEl.innerHTML = buildPaperBlockInnerHtml(block, state.glossary, true);
+      sheetBody.appendChild(blkEl);
+    }
+
+    const ftr = document.createElement('footer');
+    ftr.className = 'paper-running-footer';
+    const footerPageText = formatFooterPageLabel(
+      page.runningFooterPage,
+      doc.targetLang || 'vi',
+      page.pageNum,
+      pagesToDraw.length
+    );
+    ftr.innerHTML = `<span>PPP Translate · Bản dịch chuẩn xuất bản</span><span>${escapeHtml(footerPageText)}</span>`;
+    trgSheet.appendChild(ftr);
+
+    els.targetPane.appendChild(trgSheet);
+  }
 }
 
 function renderVisualPdfPanes(doc, visualPages) {
@@ -1411,6 +1600,7 @@ async function handleFileUpload(file) {
 
   try {
     let extractedVisualPages = null;
+    let extractedPdfBytes = null;
 
     const parsedDoc = await runHeavyLoader(
       `Đang phân tích file "${file.name}"...`,
@@ -1422,6 +1612,7 @@ async function handleFileUpload(file) {
               els.loaderSubtitle.textContent = `Đang trích xuất bố cục, hình ảnh & bảng biểu trang ${p}/${total}...`;
             });
             extractedVisualPages = pdfData.visualPages;
+            extractedPdfBytes = pdfData.pdfBytes;
             // Cache cropped PNG figures/logos in memory so API translation & MongoDB payloads stay fast & lean
             const leanBlocks = cacheAndStripPdfAssets(pdfData.blocks);
 
@@ -1512,7 +1703,12 @@ async function handleFileUpload(file) {
     await persistActiveDocument();
     if (extractedVisualPages && state.activeDoc?.id) {
       state.pdfVisualCache.set(state.activeDoc.id, extractedVisualPages);
+      state.pdfMissingDocs.delete(state.activeDoc.id);
       state.pdfViewMode = 'visual';
+      if (extractedPdfBytes) {
+        // Persist original PDF binary to IndexedDB + MongoDB Atlas so Left Pane ALWAYS shows original PDF!
+        api.uploadDocumentPdf(state.activeDoc.id, extractedPdfBytes).catch(() => {});
+      }
     }
     renderWorkspacePanes();
     showToast(
@@ -1872,9 +2068,11 @@ function selectDocument(doc) {
   state.activeDoc = doc;
   state.editingBlockId = null;
   state.aiBlockOriginals.clear();
+  if (isPdfDoc(doc)) state.pdfViewMode = 'visual';
   setInputMode('document');
   renderHistory();
   renderWorkspacePanes();
+  if (isPdfDoc(doc)) ensureOriginalPdfLoaded(doc);
 }
 
 function renderAll() {
@@ -2406,6 +2604,8 @@ async function handleSessionExpired(customMessage = '') {
   state.folders = [{ id: 'all', name: 'Tất cả tài liệu', icon: 'layers', system: true }];
   state.pdfVisualCache.clear();
   state.pdfAssetCache.clear();
+  state.pdfLoadingDocs.clear();
+  state.pdfMissingDocs.clear();
   state.editingBlockId = null;
   state.inputMode = 'document';
 
@@ -2664,7 +2864,13 @@ async function reloadWorkspaceState() {
   setSaveStatus('saved');
   updateApiKeyUi(Boolean(data.liveLlmConfigured));
   renderAuthUi();
+  if (state.activeDoc && isPdfDoc(state.activeDoc)) {
+    state.pdfViewMode = 'visual';
+  }
   renderAll();
+  if (state.activeDoc && isPdfDoc(state.activeDoc)) {
+    ensureOriginalPdfLoaded(state.activeDoc);
+  }
 
   if (hadPreviouslyExpiredSession) {
     openAuthGateModal(
