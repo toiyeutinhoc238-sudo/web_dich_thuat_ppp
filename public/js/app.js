@@ -678,6 +678,9 @@ function renderVisualPdfPanes(doc, visualPages) {
       trgBox.style.fontWeight = l.isBold ? '700' : '400';
       trgBox.style.fontStyle = l.isItalic ? 'italic' : 'normal';
       trgBox.style.textAlign = l.align || 'left';
+      if (l.firstLineIndentPct && l.firstLineIndentPct > 0.5) {
+        trgBox.style.textIndent = `${Math.min(8, l.firstLineIndentPct).toFixed(2)}%`;
+      }
       trgBox.style.fontFamily =
         l.cssFontFamily ||
         (l.isMono
@@ -1471,7 +1474,8 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
                 ? '"Source Serif 4", Georgia, "Times New Roman", serif'
                 : 'Calibri, "Segoe UI", Inter, Arial, sans-serif');
           const text = renderRichAcademicText(b.translated || b.source, state.glossary, false);
-          return `<div class="ov" data-bf="${l.fontSizePxAtBase}" data-bw="${l.basePageW}" data-hp="${l.hPct}" data-mhp="${l.maxSafeHPct || l.hPct}" data-tc="${l.isTableCell ? 1 : 0}" style="left:${l.xPct}%;top:${l.yPct}%;width:${l.wPct}%;height:${l.hPct}%;background:${l.bgColor};color:${l.textColor};font-weight:${l.isBold ? 700 : 400};font-style:${l.isItalic ? 'italic' : 'normal'};text-align:${l.align};font-family:${fontFam};">${text}</div>`;
+          const indentCss = l.firstLineIndentPct && l.firstLineIndentPct > 0.5 ? `text-indent:${Math.min(8, l.firstLineIndentPct).toFixed(2)}%;` : '';
+          return `<div class="ov" data-bf="${l.fontSizePxAtBase}" data-bw="${l.basePageW}" data-hp="${l.hPct}" data-mhp="${l.maxSafeHPct || l.hPct}" data-tc="${l.isTableCell ? 1 : 0}" style="left:${l.xPct}%;top:${l.yPct}%;width:${l.wPct}%;height:${l.hPct}%;background:${l.bgColor};color:${l.textColor};font-weight:${l.isBold ? 700 : 400};font-style:${l.isItalic ? 'italic' : 'normal'};text-align:${l.align};${indentCss}font-family:${fontFam};">${text}</div>`;
         })
         .join('');
       return `<div class="sheet"><img src="${page.imageUrl}" />${overlays}</div>`;

@@ -70,6 +70,13 @@ async function extractImageRegions(page, viewport) {
         stack.push([...ctm]);
       } else if (fn === OPS.restore) {
         if (stack.length > 0) ctm = stack.pop();
+      } else if (fn === OPS.paintFormXObjectBegin) {
+        stack.push([...ctm]);
+        if (Array.isArray(args?.[0]) && args[0].length === 6) {
+          ctm = Util.transform(ctm, args[0]);
+        }
+      } else if (fn === OPS.paintFormXObjectEnd) {
+        if (stack.length > 0) ctm = stack.pop();
       } else if (fn === OPS.transform && Array.isArray(args)) {
         ctm = Util.transform(ctm, args);
       } else if (
@@ -366,8 +373,9 @@ function resolveRealFontMeta(page, item, styleObj = {}) {
 
 const BULLET_GLYPH_RE = /^[•●▪▫◦‣⁃■□▸▹►◆◇]$/;
 const BULLET_LINE_RE = /^([•●▪▫◦‣⁃■□▸▹►◆◇]|[-–—*]\s+|\([a-z0-9]+\)\s+)/;
+const REF_TAG_ONLY_RE = /^\[\d{1,3}\]$/;
 const REF_HEADING_RE = /^(\d+(\.\d+)*\.?\s*)?(References|Bibliography|Works\s+Cited|Reference\s+List|Tài\s+liệu\s+tham\s+khảo)\s*$/i;
-const REF_START_RE = /^(\[\d+\]\s+|\d+\.\s+[A-ZÀ-Ỹ]|[A-ZÀ-Ỹ][A-Za-zÀ-ỹ'’\-]+,\s+[A-Z]\.)/;
+const REF_START_RE = /^(\[\d{1,3}\]\s+|\d{1,3}\.\s+[A-ZÀ-Ỹ]|[A-ZÀ-Ỹ][A-Za-zÀ-ỹ'’\-]+,\s+[A-Z]\.)/;
 
 /**
  * Extracts spatial blocks on a PDF page with:
@@ -401,12 +409,16 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, pagePixels, 
 
     const styleObj = styles[item.fontName] || {};
     const fontMeta = resolveRealFontMeta(page, item, styleObj);
-    const trimmed = item.str.trim();
+    // Clean PDF soft-hyphens and replacement glyphs (e.g., Whack\uFFFDa-Mole -> Whack-a-Mole)
+    const sanitizedStr = item.str.replace(/[\u00AD\u200B\uFEFF]/g, '').replace(/\uFFFD/g, '-');
+    const trimmed = sanitizedStr.trim();
     const isBulletGlyph = BULLET_GLYPH_RE.test(trimmed);
+    const isRefTagOnly = REF_TAG_ONLY_RE.test(trimmed);
 
     rawItems.push({
-      str: isBulletGlyph ? '•' : item.str,
+      str: isBulletGlyph ? '•' : sanitizedStr,
       isBulletGlyph,
+      isRefTagOnly,
       x,
       y,
       right: x + width,
@@ -431,13 +443,14 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, pagePixels, 
       if (!sameBaseline) continue;
 
       const horizGap = item.x - ln.right;
-      // Allow wider gap right after a standalone bullet glyph (`•   Direct Mapping:`)
-      const maxGap = ln.startsWithBulletGlyphOnly
-        ? Math.max(item.fontSize * 3.4, 38)
-        : Math.max(item.fontSize * 1.35, 16);
+      // Allow tab-stop gap after a standalone bullet (`•   Text`) OR numbered reference tag (`[1]   Author...`)!
+      const maxGap = ln.startsWithRefTagOnly
+        ? Math.max(item.fontSize * 4.5, 56)
+        : ln.startsWithBulletGlyphOnly
+          ? Math.max(item.fontSize * 3.4, 42)
+          : Math.max(item.fontSize * 1.35, 16);
 
       if (horizGap >= -item.fontSize * 0.65 && horizGap <= maxGap) {
-        // CRITICAL: Never merge across a black vertical table gridline!
         if (
           horizGap > 2 &&
           hasVerticalBorderBetween(
@@ -463,6 +476,7 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, pagePixels, 
         (matchedLine.fontSize > item.fontSize * 1.25 && /^\d/.test(item.str));
       const needSpace =
         matchedLine.startsWithBulletGlyphOnly ||
+        matchedLine.startsWithRefTagOnly ||
         isSupBoundary ||
         (!matchedLine.text.endsWith(' ') &&
           !matchedLine.text.endsWith('-') &&
@@ -472,6 +486,10 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, pagePixels, 
       if (matchedLine.startsWithBulletGlyphOnly) {
         matchedLine.bulletTextStartX = item.x;
         matchedLine.startsWithBulletGlyphOnly = false;
+      }
+      if (matchedLine.startsWithRefTagOnly) {
+        matchedLine.refTextStartX = item.x;
+        matchedLine.startsWithRefTagOnly = false;
       }
 
       matchedLine.text += (needSpace ? ' ' : '') + item.str;
@@ -486,7 +504,9 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, pagePixels, 
       lines.push({
         text: item.str,
         startsWithBulletGlyphOnly: item.isBulletGlyph,
+        startsWithRefTagOnly: item.isRefTagOnly,
         bulletTextStartX: null,
+        refTextStartX: null,
         x: item.x,
         y: item.y,
         right: item.right,
@@ -595,12 +615,18 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, pagePixels, 
         }
       }
     } else if (inReferences) {
-      // Dedicated References Mode: cleanly separate each individual reference entry (APA hanging indent or numbered [1])
+      // Dedicated References Mode: cleanly separate each individual reference entry ([1]..[19] or APA hanging indent)
       const prev = grouped[grouped.length - 1];
-      if (prev && !prev.isTableCellLine && !prev.isRefHeading) {
+      const isRunningHeaderOrFooter =
+        ln.y < pageH * 0.08 || ln.y > pageH * 0.91 || /^Page\s*\|\s*\d+/i.test(ln.text);
+      if (prev && !prev.isTableCellLine && !prev.isRefHeading && !isRunningHeaderOrFooter && prev.y >= pageH * 0.08) {
         const verticalGap = ln.y - prev.bottom;
-        const isHangingIndentCont = ln.x > prev.firstLineX + Math.max(8, prev.fontSize * 0.65);
-        const startsNewRefByPattern = REF_START_RE.test(ln.text) && !isHangingIndentCont;
+        const startsNumberedTag = /^\[\d{1,3}\]\s+/.test(ln.text);
+        const isHangingIndentCont =
+          !startsNumberedTag &&
+          (ln.x > prev.firstLineX + Math.max(8, prev.fontSize * 0.65) ||
+            (prev.refTextStartX && Math.abs(ln.x - prev.refTextStartX) <= 14));
+        const startsNewRefByPattern = startsNumberedTag || (REF_START_RE.test(ln.text) && !isHangingIndentCont);
         const returnedToLeftMarginAfterHanging =
           prev.hadHangingCont && Math.abs(ln.x - prev.firstLineX) <= 10;
         const largeRefGap = verticalGap > prev.fontSize * 0.72;
@@ -621,9 +647,12 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, pagePixels, 
       const prev = grouped[grouped.length - 1];
       if (prev && !prev.isTableCellLine) {
         const isMetaBoundary =
-          /^(ISSN|DOI|Journal Homepage|Corresponding Author|E-mail|Keywords|JEL|ARTICLE INFO|\|\s*[A-Z]{3,})/i.test(ln.text) ||
-          /^(ISSN|DOI|Journal Homepage|Corresponding Author)/i.test(prev.text) ||
-          (ln.isItalic && /^\d\s+[A-Z]/.test(ln.text));
+          /^(ISSN|DOI|Journal Homepage|Corresponding Author|E-mail|Keywords|JEL|ARTICLE INFO|Funding:|Conflicts of Interest:|Publisher’s Note:|Publisher's Note:|Copyright:|Page\s*\||\|\s*[A-Z]{3,})/i.test(ln.text) ||
+          /^(ISSN|DOI|Journal Homepage|Corresponding Author|Funding:|Conflicts of Interest:|Page\s*\|)/i.test(prev.text) ||
+          (ln.isItalic && /^\d\s+[A-Z]/.test(ln.text)) ||
+          ln.y < pageH * 0.08 ||
+          prev.y < pageH * 0.08 ||
+          ln.y > pageH * 0.91;
 
         const isNewNumberedHeading =
           ln.isBold && /^(\d+(\.\d+)*\.?\s+[A-Z]|Table\s+\d|Figure\s+\d|Fig\.\s*\d|Appendix)/i.test(ln.text);
@@ -632,6 +661,15 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, pagePixels, 
 
         // CRITICAL: A bullet item ALWAYS starts its own block!
         const startsNewBullet = ln.isBulletStart;
+
+        // CRITICAL: Detect indented first line of a BRAND NEW paragraph (e.g. Page 2 paragraphs with 0.5in indent & zero vertical gap!)
+        const prevBodyLeft = prev.bodyLeftX ?? prev.x;
+        const startsNewIndentedParagraph =
+          !prev.isBulletStart &&
+          !ln.isBulletStart &&
+          ln.x > prevBodyLeft + Math.max(15, prev.fontSize * 0.95) &&
+          // Don't mistake a centered title/caption for an indented new paragraph
+          Math.abs((ln.x + ln.right) / 2 - pageW / 2) > 26;
 
         const verticalGap = ln.y - prev.bottom;
         const hasHorizRule =
@@ -648,11 +686,11 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, pagePixels, 
 
         const similarFont = Math.abs(prev.fontSize - ln.fontSize) <= Math.max(2.0, prev.fontSize * 0.16);
 
-        const prevAnchorX = prev.bulletTextStartX || prev.x;
+        const prevAnchorX = prev.bulletTextStartX || prevBodyLeft;
         const sameLeftOrIndent =
-          Math.abs(ln.x - prevAnchorX) <= Math.max(30, prev.fontSize * 2.2) ||
-          Math.abs(ln.x - prev.x) <= Math.max(32, prev.fontSize * 2.4) ||
-          (prev.lineCount === 1 && !prev.isBulletStart && prev.x > ln.x && prev.x - ln.x <= prev.fontSize * 5.2) ||
+          Math.abs(ln.x - prevAnchorX) <= Math.max(24, prev.fontSize * 1.6) ||
+          // Line 2 returning to left margin right after an indented first line!
+          (prev.lineCount === 1 && !prev.isBulletStart && prev.x > ln.x && prev.x - ln.x <= prev.fontSize * 5.5) ||
           Math.abs((ln.x + ln.right) / 2 - (prev.x + prev.right) / 2) <= 24;
 
         const midSentenceContinuation =
@@ -667,6 +705,7 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, pagePixels, 
 
         if (
           !startsNewBullet &&
+          !startsNewIndentedParagraph &&
           !isMetaBoundary &&
           !isNewNumberedHeading &&
           !prevIsCaptionOrHeading &&
@@ -684,6 +723,10 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, pagePixels, 
     }
 
     if (candidate) {
+      if (candidate.lineCount === 1 && !candidate.isBulletStart && candidate.x > ln.x + 12) {
+        candidate.firstLineIndentPx = candidate.x - ln.x;
+        candidate.bodyLeftX = ln.x;
+      }
       const joinHyphen = candidate.text.endsWith('-') && /^[a-z]/.test(ln.text);
       candidate.text = (joinHyphen ? candidate.text.slice(0, -1) + ln.text : `${candidate.text} ${ln.text}`)
         .replace(/\s+/g, ' ')
@@ -698,10 +741,13 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, pagePixels, 
       candidate.fontSize = candidate.fontSizeSum / Math.max(1, candidate.totalChars);
       candidate.lineCount++;
     } else {
+      const isHeaderOrFooter = ln.y < pageH * 0.08 || ln.y > pageH * 0.91 || /^Page\s*\|\s*\d+/i.test(ln.text);
       grouped.push({
         ...ln,
         firstLineX: ln.x,
-        isRefEntry: inReferences && !ln.isTableCellLine,
+        bodyLeftX: ln.x,
+        firstLineIndentPx: 0,
+        isRefEntry: inReferences && !ln.isTableCellLine && !isHeaderOrFooter,
         hadHangingCont: false,
         lineCount: 1
       });
@@ -762,14 +808,20 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, pagePixels, 
 
     const colors = sampleBoxColors(pagePixels, pageW, pageH, box);
 
-    // Skip short text sitting directly on vibrant colored figure/chart artwork (e.g. diagram boxes/flowcharts)
-    if (!b.isTableCellLine && b.lineCount === 1 && clean.length < 36 && colors.bgSaturation > 55 && boxY > pageH * 0.16) {
+    // Skip text sitting inside colored vector diagram/flowchart boxes (e.g. light-blue Figure 1 flowchart nodes!)
+    if (
+      !b.isTableCellLine &&
+      !b.isRefEntry &&
+      colors.bgSaturation >= 18 &&
+      b.width < pageW * 0.65 &&
+      boxY > pageH * 0.14
+    ) {
       return;
     }
 
     const centerDelta = Math.abs((b.x + b.right) / 2 - pageW / 2);
     const align =
-      !b.isTableCellLine && b.zone === 0 && centerDelta < 24 && b.width < pageW * 0.78
+      !b.isTableCellLine && !b.isRefEntry && b.zone === 0 && centerDelta < 24 && b.width < pageW * 0.78
         ? 'center'
         : !b.isTableCellLine && b.lineCount >= 3 && b.width > pageW * 0.34
           ? 'justify'
@@ -777,7 +829,8 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, pagePixels, 
 
     const lettersOnly = clean.replace(/[^A-Za-z]/g, '');
     const isAllCaps = lettersOnly.length >= 4 && lettersOnly === lettersOnly.toUpperCase();
-    const isIdentifierLine = !b.isRefEntry && /^(ISSN:|DOI:|Journal Homepage:|http|www\.)/i.test(clean);
+    const isIdentifierLine =
+      !b.isRefEntry && /^(ISSN:|DOI:|Journal Homepage:|http|www\.|Page\s*\|\s*\d+|JWEEP\s+\d)/i.test(clean);
 
     let type = 'paragraph';
     if (pageNum === 1 && b.fontSize >= 17 && b.y < pageH * 0.38 && b.isBold) {
@@ -815,6 +868,7 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, pagePixels, 
         isTableCell: b.isTableCellLine,
         isBullet: b.isBulletStart,
         isReference: Boolean(b.isRefEntry),
+        firstLineIndentPct: b.firstLineIndentPx ? (b.firstLineIndentPx / pageW) * 100 : 0,
         cssFontFamily: b.cssFontFamily,
         align,
         bgColor: colors.bgColor,
