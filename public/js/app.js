@@ -611,6 +611,7 @@ function renderVisualPdfPanes(doc, visualPages) {
     const srcSheet = document.createElement('div');
     srcSheet.className = 'pdf-page-sheet';
     srcSheet.style.maxWidth = `${maxWidthPx}px`;
+    srcSheet.style.aspectRatio = `${page.width} / ${page.height}`;
     srcSheet.dataset.baseW = String(page.width);
 
     const srcImg = document.createElement('img');
@@ -628,12 +629,14 @@ function renderVisualPdfPanes(doc, visualPages) {
     const trgSheet = document.createElement('div');
     trgSheet.className = 'pdf-page-sheet';
     trgSheet.style.maxWidth = `${maxWidthPx}px`;
+    trgSheet.style.aspectRatio = `${page.width} / ${page.height}`;
     trgSheet.dataset.baseW = String(page.width);
 
     const trgImg = document.createElement('img');
     trgImg.className = 'pdf-page-bg';
     trgImg.src = page.imageUrl;
     trgImg.alt = `Trang dịch ${page.pageNum}`;
+    trgImg.addEventListener('load', () => recomputePdfOverlaySizes());
     trgSheet.appendChild(trgImg);
 
     const trgBadge = document.createElement('span');
@@ -732,8 +735,12 @@ function renderVisualPdfPanes(doc, visualPages) {
     els.targetPane.appendChild(trgSheet);
   }
 
-  // Fit overlay font sizes after DOM lays out sheet widths
+  // Fit overlay font sizes immediately, after fonts load, and once layout settles
   requestAnimationFrame(() => recomputePdfOverlaySizes());
+  setTimeout(() => recomputePdfOverlaySizes(), 180);
+  if (document.fonts?.ready) {
+    document.fonts.ready.then(() => recomputePdfOverlaySizes());
+  }
 }
 
 function highlightPdfPair(blockId, active) {
@@ -1463,7 +1470,7 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
               : l.isSerif
                 ? '"Source Serif 4", Georgia, "Times New Roman", serif'
                 : 'Calibri, "Segoe UI", Inter, Arial, sans-serif');
-          const text = escapeHtml(b.translated || b.source);
+          const text = renderRichAcademicText(b.translated || b.source, state.glossary, false);
           return `<div class="ov" data-bf="${l.fontSizePxAtBase}" data-bw="${l.basePageW}" data-hp="${l.hPct}" data-mhp="${l.maxSafeHPct || l.hPct}" data-tc="${l.isTableCell ? 1 : 0}" style="left:${l.xPct}%;top:${l.yPct}%;width:${l.wPct}%;height:${l.hPct}%;background:${l.bgColor};color:${l.textColor};font-weight:${l.isBold ? 700 : 400};font-style:${l.isItalic ? 'italic' : 'normal'};text-align:${l.align};font-family:${fontFam};">${text}</div>`;
         })
         .join('');
@@ -1501,22 +1508,23 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
             const mhp = parseFloat(el.dataset.mhp || String(hp));
             const tc = el.dataset.tc === '1';
             let sz = Math.max(7, baseF * (w / baseW) * 0.96);
-            const hardMin = Math.max(6.2, sz * 0.62);
+            const hardMin = 5.4;
             const maxH = (mhp / 100) * h;
+            el.style.paddingBottom = '2px';
             el.style.fontSize = sz.toFixed(2) + 'px';
-            el.style.lineHeight = tc ? '1.18' : '1.22';
-            if (el.scrollHeight > el.clientHeight + 1 && maxH > el.clientHeight) {
+            el.style.lineHeight = tc ? '1.16' : '1.22';
+            if (el.scrollHeight > el.clientHeight && maxH > el.clientHeight + 0.5) {
               el.style.height = Math.min(el.scrollHeight + 2, maxH).toFixed(1) + 'px';
             }
-            if (el.scrollHeight > el.clientHeight + 1) {
-              for (const lh of tc ? ['1.13', '1.08', '1.04'] : ['1.17', '1.13', '1.09', '1.05']) {
+            if (el.scrollHeight > el.clientHeight) {
+              for (const lh of tc ? ['1.12', '1.08', '1.04'] : ['1.17', '1.13', '1.09', '1.05']) {
                 el.style.lineHeight = lh;
-                if (el.scrollHeight <= el.clientHeight + 1) break;
+                if (el.scrollHeight <= el.clientHeight) break;
               }
             }
             let g = 0;
-            while (el.scrollHeight > el.clientHeight + 1 && sz > hardMin && g < 24) {
-              sz -= 0.3;
+            while (el.scrollHeight > el.clientHeight && sz > hardMin && g < 45) {
+              sz -= 0.25;
               el.style.fontSize = sz.toFixed(2) + 'px';
               g++;
             }

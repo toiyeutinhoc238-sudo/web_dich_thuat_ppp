@@ -189,7 +189,7 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
       '',
       'STRICT ISOLATION & LAYOUT RULES:',
       '1. Every token wrapped in ⟦...⟧ (such as ⟦MATH_1⟧, ⟦DMATH_2⟧, ⟦CITE_3⟧, ⟦REF_4⟧, ⟦URL_5⟧) is a protected placeholder. Keep EVERY ⟦...⟧ token 100% verbatim in the exact grammatical position.',
-      '2. Preserve all numeric figures, decimals, percentages, and units accurately.',
+      '2. NEVER add new LaTeX $...$ or \\% around plain numbers, percentages, means, or sample sizes (write 88.2%, 4.35, n = 68 in plain text unless the input already had $...$).',
       '3. For blocks with type "table", keep the exact JSON shape {"headers": [...], "rows": [[...]]}, translating labels while keeping numbers/units intact.',
       '4. Strictly obey the user Glossary below:',
       glossaryRules || '(No custom glossary rules)',
@@ -222,8 +222,15 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
             ? restoreAcademicPlaceholders(item.translated, map)
             : item.translated;
         const origBlk = rawChunk.find((b) => b.id === item.id);
-        if (typeof restored === 'string' && origBlk?.pdfLayout?.isAllCaps) {
-          restored = restored.toUpperCase();
+        if (typeof restored === 'string') {
+          if (typeof origBlk?.source === 'string' && !origBlk.source.includes('$')) {
+            restored = restored.replace(/\$([^$\n]{1,35})\$/g, (_, inner) =>
+              inner.replace(/\{,\}/g, ',').replace(/\\%/g, '%').replace(/\\mathrm\{([^}]+)\}/g, '$1').trim()
+            );
+          }
+          if (origBlk?.pdfLayout?.isAllCaps) {
+            restored = restored.toUpperCase();
+          }
         }
         translatedMap.set(item.id, restored);
       }
