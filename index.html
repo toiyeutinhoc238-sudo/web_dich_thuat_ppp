@@ -3,9 +3,16 @@
 
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#F3F2EE" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#0A0D14" media="(prefers-color-scheme: dark)" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="format-detection" content="telephone=no" />
   <title>PPP Translate — Studio Dịch Thuật Tài Liệu Học Thuật Đa Ngôn Ngữ</title>
   <link rel="icon" type="image/jpeg" href="./public/assets/logo-3d-mark.jpg" />
+  <link rel="apple-touch-icon" href="./public/assets/logo-3d-mark.jpg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
@@ -139,14 +146,14 @@
         <div class="header-right">
           <!-- Input mode toggle -->
           <div class="segmented-control" role="tablist" aria-label="Chế độ nhập liệu">
-            <button class="seg-btn active" id="modeDocumentBtn" data-mode="document" role="tab">
+            <button class="seg-btn active" id="modeDocumentBtn" data-mode="document" role="tab" title="Tài liệu / Link" aria-label="Tài liệu hoặc Link">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
                 <path d="M14 2v6h6" />
               </svg>
               <span>Tài liệu / Link</span>
             </button>
-            <button class="seg-btn" id="modePasteBtn" data-mode="paste" role="tab">
+            <button class="seg-btn" id="modePasteBtn" data-mode="paste" role="tab" title="Dán văn bản" aria-label="Dán văn bản trực tiếp">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
                 <rect x="8" y="2" width="8" height="4" rx="1" />
@@ -157,7 +164,7 @@
 
           <!-- Export Dropdown -->
           <div class="dropdown" id="exportDropdown">
-            <button class="btn-outline" id="exportMenuBtn">
+            <button class="btn-outline" id="exportMenuBtn" title="Xuất file bản dịch" aria-label="Xuất file bản dịch">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
                 <polyline points="7 10 12 15 17 10" />

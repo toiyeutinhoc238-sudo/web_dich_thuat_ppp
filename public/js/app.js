@@ -666,8 +666,38 @@ function closeActiveDocument() {
   showToast('Đã đóng tài liệu đang mở (file vẫn được lưu trong Lịch sử bản dịch)');
 }
 
+function setMobilePaneView(pane) {
+  if (!els.mobilePaneTabs || !els.workspace) return;
+  els.mobilePaneTabs.querySelectorAll('.pane-tab').forEach((t) => {
+    t.classList.toggle('active', t.dataset.pane === pane);
+  });
+  els.workspace.classList.remove('mobile-show-source', 'mobile-show-target');
+  if (pane === 'source') els.workspace.classList.add('mobile-show-source');
+  if (pane === 'target') els.workspace.classList.add('mobile-show-target');
+}
+
+function syncMobilePaneVisibility() {
+  const isWelcome = !state.activeDoc && state.inputMode !== 'paste';
+  els.mobilePaneTabs?.classList.toggle('hidden-on-welcome', isWelcome);
+
+  if (window.innerWidth <= 720 && !isWelcome) {
+    if (state.inputMode === 'paste') {
+      setMobilePaneView('source');
+    } else if (
+      !els.workspace.classList.contains('mobile-show-source') &&
+      !els.workspace.classList.contains('mobile-show-target')
+    ) {
+      // On narrow phones default to full-screen Translated pane so user doesn't get cramped stacked panes
+      setMobilePaneView('target');
+    }
+  } else if (window.innerWidth > 960) {
+    els.workspace.classList.remove('mobile-show-source', 'mobile-show-target');
+  }
+}
+
 function renderWorkspacePanes() {
   updateCloseDocButtonState();
+  syncMobilePaneVisibility();
   const doc = state.activeDoc;
   if (!doc && state.inputMode !== 'paste') {
     els.docTitleInput.value = '';
@@ -2388,16 +2418,21 @@ function bindEvents() {
     await translateActiveDocument(false);
   });
 
-  // Mobile/Tablet Pane Tabs
+  // Mobile/Tablet Pane Tabs + Orientation/Resize sync (iOS, Android, iPadOS)
   els.mobilePaneTabs.querySelectorAll('.pane-tab').forEach((tab) => {
     tab.addEventListener('click', () => {
-      els.mobilePaneTabs.querySelectorAll('.pane-tab').forEach((t) => t.classList.remove('active'));
-      tab.classList.add('active');
-      const pane = tab.dataset.pane;
-      els.workspace.classList.remove('mobile-show-source', 'mobile-show-target');
-      if (pane === 'source') els.workspace.classList.add('mobile-show-source');
-      if (pane === 'target') els.workspace.classList.add('mobile-show-target');
+      setMobilePaneView(tab.dataset.pane);
     });
+  });
+  window.addEventListener('resize', () => {
+    updateCloseDocButtonState();
+    syncMobilePaneVisibility();
+  });
+  window.addEventListener('orientationchange', () => {
+    setTimeout(() => {
+      updateCloseDocButtonState();
+      syncMobilePaneVisibility();
+    }, 150);
   });
 }
 

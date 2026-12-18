@@ -5,6 +5,7 @@
    ========================================================================== */
 
 :root {
+  color-scheme: light;
   /* Light Theme — Warm Editorial Alabaster & Deep Oxford Sapphire */
   --bg-app: #F3F2EE;
   --bg-desk-dot: rgba(29, 62, 138, 0.085);
@@ -60,11 +61,11 @@
   --radius-lg: 18px;
   --radius-xl: 24px;
 
-  --font-display: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-ui: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-display: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Roboto, sans-serif;
+  --font-ui: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   --font-reading-serif: 'Source Serif 4', Georgia, 'Times New Roman', serif;
-  --font-reading-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-mono: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+  --font-reading-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
   --ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
   --reading-size: 16px;
@@ -72,6 +73,7 @@
 }
 
 [data-theme="dark"] {
+  color-scheme: dark;
   --bg-app: #0A0D14;
   --bg-desk-dot: rgba(148, 174, 255, 0.08);
   --bg-sidebar: #0E121B;
@@ -127,6 +129,7 @@ html, body {
   margin: 0;
   padding: 0;
   height: 100%;
+  height: 100dvh;
   background: var(--bg-app);
   color: var(--text-primary);
   font-family: var(--font-ui);
@@ -134,10 +137,17 @@ html, body {
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  overscroll-behavior: none;
   overflow: hidden;
 }
 
-/* Custom ultra-clean scrollbars */
+/* Custom ultra-clean cross-OS scrollbars (Chrome, Safari, Edge, Firefox, Linux) */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(120, 130, 150, 0.3) transparent;
+}
 ::-webkit-scrollbar { width: 7px; height: 7px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb {
@@ -147,6 +157,14 @@ html, body {
 ::-webkit-scrollbar-thumb:hover { background: rgba(120, 130, 150, 0.48); }
 
 button, input, select, textarea { font-family: inherit; color: inherit; }
+button, a, .history-item, .folder-item, .studio-tile, .dropzone {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+.pane-body, .sidebar-scroll, .drawer-body, .studio-welcome {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
 .hidden { display: none !important; }
 .sr-only {
   position: absolute; width: 1px; height: 1px; overflow: hidden;
@@ -154,14 +172,18 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
 }
 
 /* ==========================================================================
-   APP SHELL LAYOUT
+   APP SHELL LAYOUT (Dynamic Viewport + Safe Area Insets for iOS/Android)
    ========================================================================== */
 .app-shell {
   display: flex;
   height: 100vh;
-  width: 100vw;
+  height: 100dvh;
+  width: 100%;
   overflow: hidden;
   background: var(--bg-app);
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
 }
 
 /* ==========================================================================
@@ -530,6 +552,7 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   gap: 12px;
   padding: 10px 20px;
   background: var(--bg-glass);
+  -webkit-backdrop-filter: blur(14px);
   backdrop-filter: blur(14px);
   border-bottom: 1px solid var(--border);
   min-height: 60px;
@@ -1013,7 +1036,9 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-shrink: 0;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
   white-space: nowrap;
 }
 .pane-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
@@ -1037,7 +1062,27 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
 }
 .pane-badge.accent { background: var(--accent-soft); color: var(--accent); }
 
-.save-indicator { font-size: 11.5px; color: var(--success); font-weight: 600; white-space: nowrap; }
+.pane-target .pane-header {
+  flex-wrap: nowrap;
+}
+.pane-target .pane-title-group {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.pane-target .pane-tools {
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+}
+
+.save-indicator {
+  font-size: 11.5px;
+  color: var(--success);
+  font-weight: 600;
+  white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .pane-tools {
   display: flex;
   align-items: center;
@@ -1119,7 +1164,7 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   width: 100%;
   overflow-y: auto;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
   padding: 20px 24px 36px;
 }
@@ -1127,6 +1172,7 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
 .studio-welcome-inner {
   width: 100%;
   max-width: 1040px;
+  margin: auto 0;
   display: flex;
   flex-direction: column;
   gap: 24px;
@@ -1267,6 +1313,7 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   padding: 6px 12px;
   border-radius: 99px;
   background: rgba(255, 255, 255, 0.88);
+  -webkit-backdrop-filter: blur(10px);
   backdrop-filter: blur(10px);
   border: 1px solid rgba(255, 255, 255, 0.9);
   box-shadow: 0 6px 18px rgba(15, 23, 42, 0.14);
@@ -1681,6 +1728,7 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   bottom: 8px;
   right: 10px;
   background: rgba(15, 23, 42, 0.68);
+  -webkit-backdrop-filter: blur(6px);
   backdrop-filter: blur(6px);
   color: #fff;
   font-family: var(--font-ui);
@@ -2174,6 +2222,7 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   position: absolute;
   inset: 14px 16px;
   background: rgba(29, 62, 138, 0.14);
+  -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);
   border: 2px dashed var(--accent);
   border-radius: var(--radius-xl);
@@ -2199,6 +2248,7 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   position: absolute;
   inset: 14px 16px;
   background: rgba(10, 13, 20, 0.45);
+  -webkit-backdrop-filter: blur(10px);
   backdrop-filter: blur(10px);
   border-radius: var(--radius-xl);
   z-index: 45;
@@ -2303,6 +2353,7 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   position: fixed;
   inset: 0;
   background: rgba(10, 13, 20, 0.5);
+  -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);
   display: grid;
   place-items: center;
@@ -2726,26 +2777,77 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
 }
 
 /* ==========================================================================
-   RESPONSIVE DESIGN (Desktop, Tablet & Compact Screens)
+   RESPONSIVE DESIGN — Cross-OS (iOS, Android, macOS, Windows, Linux)
+   Breakpoints: Compact Desktop (<=1180px), Tablet/iPad (<=960px), Phone (<=720px)
    ========================================================================== */
 .sidebar-backdrop { display: none; }
 
 @media (max-width: 1180px) {
   .hide-md { display: none; }
   .toolbar-divider { display: none; }
-  .hero-stage { grid-template-columns: 1fr; padding: 26px; gap: 24px; }
-  .studio-tiles { grid-template-columns: 1fr; }
+  .hero-stage { grid-template-columns: 1fr; padding: 26px; gap: 22px; }
+  .studio-tiles { grid-template-columns: repeat(3, 1fr); }
+
+  /* Compact 2-row tablet/compact-laptop settings ribbon (saves ~80px vertical reading height on iPad!) */
+  .settings-toolbar {
+    padding: 8px 14px;
+    gap: 7px 10px;
+  }
+  .lang-group {
+    order: 1;
+    flex: 1 1 auto;
+    min-width: 0;
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+  .lang-group .select-wrap {
+    flex: 0 1 200px;
+    min-width: 0;
+  }
+  .toolbar-select {
+    width: 100%;
+    text-overflow: ellipsis;
+  }
+  .action-group {
+    order: 2;
+    flex-shrink: 0;
+    margin-left: auto;
+  }
+  .academic-group {
+    order: 3;
+    width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    gap: 7px;
+  }
+  .academic-group::-webkit-scrollbar { display: none; }
+  .academic-group .control-label { display: none; }
+  .control-pill { flex-shrink: 0; }
+  #domainSelect { max-width: 240px; }
+  #toneSelect { max-width: 175px; }
+  .btn-audit { flex-shrink: 0; }
+  .hint-pill { display: none; }
 }
 
+/* Tablet & iPad (Portrait & Landscape Compact) */
 @media (max-width: 960px) {
+  .doc-meta-chips { display: none; }
   .sidebar {
     position: fixed;
     top: 0;
     left: 0;
     bottom: 0;
+    width: min(86vw, 310px);
+    height: 100vh;
+    height: 100dvh;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
     transform: translateX(-100%);
     margin-left: 0 !important;
     box-shadow: var(--shadow-lg);
+    z-index: 45;
   }
   .app-shell.sidebar-mobile-open .sidebar { transform: translateX(0); }
   .app-shell.sidebar-mobile-open .sidebar-backdrop {
@@ -2753,22 +2855,392 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
     position: fixed;
     inset: 0;
     background: rgba(10, 13, 20, 0.5);
+    -webkit-backdrop-filter: blur(4px);
     backdrop-filter: blur(4px);
-    z-index: 25;
+    z-index: 40;
   }
+
   .mobile-pane-tabs { display: flex; }
+  .mobile-pane-tabs.hidden-on-welcome { display: none !important; }
   .split-resizer { display: none; }
-  .workspace { gap: 10px; padding: 10px; }
+
+  .workspace {
+    gap: 10px;
+    padding: 10px 10px calc(10px + env(safe-area-inset-bottom, 0px));
+  }
   .workspace.mobile-show-source .pane-target { display: none; }
   .workspace.mobile-show-target .pane-source { display: none; }
+
+  .studio-tiles { grid-template-columns: 1fr; }
+  .paper-mirror-sheet {
+    padding: 26px 26px 36px;
+    min-height: auto;
+  }
+  .pane-body.pdf-visual-mode {
+    padding: 14px 12px 42px;
+    gap: 16px;
+  }
+  .dropdown-menu {
+    max-width: calc(100vw - 24px);
+  }
 }
 
+/* Mobile Phones (iPhone SE/14/15/16, Android 360px–720px) */
 @media (max-width: 720px) {
   .hide-sm { display: none; }
-  .workspace { flex-direction: column; }
-  .pane { min-width: 0; }
-  .settings-toolbar { padding: 8px 12px; }
-  .top-header { padding: 8px 12px; }
-  .pane-body { padding: 16px 16px 40px; }
-  .studio-welcome { padding: 10px; align-items: flex-start; }
+
+  .top-header {
+    padding: 8px 10px;
+    gap: 6px;
+    flex-wrap: nowrap;
+    min-height: 52px;
+  }
+  .header-left {
+    min-width: 0;
+    flex: 1;
+    gap: 6px;
+  }
+  .doc-meta-chips { display: none; }
+  .doc-title-input {
+    font-size: 14px;
+    min-width: 0;
+    padding: 2px 4px;
+    margin-left: -4px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .header-right {
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .segmented-control {
+    padding: 2px;
+  }
+  .seg-btn {
+    padding: 5px 8px;
+    font-size: 11.5px;
+    gap: 4px;
+    min-height: 30px;
+  }
+  .seg-btn svg {
+    width: 14px;
+    height: 14px;
+  }
+  #exportMenuBtn {
+    padding: 0 8px;
+    gap: 3px;
+  }
+  .btn-outline,
+  .icon-btn {
+    min-height: 34px;
+    min-width: 34px;
+  }
+  .dropdown-menu {
+    position: fixed;
+    top: calc(56px + env(safe-area-inset-top, 0px));
+    right: 10px;
+    left: auto;
+    width: min(310px, calc(100vw - 20px));
+    max-height: calc(100dvh - 80px);
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  /* Compact 2-row CSS-grid mobile settings bar:
+     Row 1 = Balanced 50/50 Language Pair
+     Row 2 = Swipeable Academic Controls (left) + Pinned Primary Translate CTA (right) */
+  .settings-toolbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    padding: 7px 10px;
+    gap: 6px 8px;
+  }
+  .lang-group {
+    grid-column: 1 / -1;
+    order: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 28px minmax(0, 1fr);
+    align-items: center;
+    width: 100%;
+    gap: 5px;
+  }
+  .lang-group .select-wrap {
+    flex: none;
+    width: 100%;
+    min-width: 0;
+  }
+  .toolbar-select {
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+    font-size: 12px;
+    padding: 6px 6px;
+    min-height: 34px;
+    text-overflow: ellipsis;
+  }
+  .swap-btn {
+    width: 28px;
+    height: 28px;
+    flex-shrink: 0;
+  }
+  .academic-group {
+    grid-column: 1;
+    order: 0;
+    width: 100%;
+    min-width: 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    gap: 6px;
+    padding-bottom: 1px;
+  }
+  .academic-group::-webkit-scrollbar { display: none; }
+  .action-group {
+    grid-column: 2;
+    order: 0;
+    flex-shrink: 0;
+    margin-left: 0;
+    gap: 6px;
+  }
+  .sync-toggle { display: none; }
+  #translateBtn {
+    padding: 7px 11px;
+    font-size: 12px;
+    min-height: 34px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .control-pill {
+    padding: 4px 8px;
+    flex-shrink: 0;
+    min-height: 32px;
+  }
+  .control-label { display: none; }
+  #domainSelect { max-width: 150px; }
+  #toneSelect { max-width: 130px; }
+  .btn-audit {
+    min-height: 32px;
+    padding: 5px 10px;
+    font-size: 11.5px;
+    flex-shrink: 0;
+  }
+
+  /* Hide cramped "Song song" tab on narrow phones — crisp full-screen Original PDF <-> Translation tabs! */
+  .mobile-pane-tabs {
+    padding: 6px 10px;
+  }
+  .mobile-pane-tabs .pane-tab[data-pane="both"] {
+    display: none;
+  }
+  .pane-tab {
+    padding: 8px 10px;
+    font-size: 13px;
+    min-height: 36px;
+  }
+
+  .workspace {
+    flex-direction: column;
+    padding: 8px 8px calc(8px + env(safe-area-inset-bottom, 0px));
+    gap: 8px;
+  }
+  .pane {
+    min-width: 0;
+    border-radius: var(--radius-md);
+  }
+  .pane-header {
+    padding: 8px 12px;
+    gap: 6px 8px;
+  }
+  .pane-title { font-size: 12.5px; }
+  .hint-pill { display: none; }
+  .pane-body {
+    padding: 14px 14px 40px;
+  }
+  .pane-body.pdf-visual-mode {
+    padding: 10px 8px 36px;
+    gap: 12px;
+  }
+
+  /* Crisp Mobile A4 Mirror Sheet — generous readable text, zero clipping, swipeable tables */
+  .paper-mirror-sheet {
+    padding: 18px 15px 26px;
+    min-height: auto;
+    border-radius: 8px;
+    font-size: calc(13.2px * var(--paper-scale, 1));
+    line-height: 1.58;
+  }
+  .paper-sheet-body.is-two-col {
+    column-count: 1;
+  }
+  .paper-masthead {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+  }
+  .paper-masthead-logo {
+    max-height: 42px;
+    max-width: 140px;
+  }
+  .paper-title { font-size: 1.24em; }
+  .paper-bullet { padding-left: 8px; }
+  .paper-ref-row {
+    grid-template-columns: 32px 1fr;
+    gap: 6px;
+    font-size: 0.9em;
+  }
+  .paper-table-wrap {
+    -webkit-overflow-scrolling: touch;
+  }
+  .paper-table {
+    font-size: 0.85em;
+  }
+  .paper-table th, .paper-table td {
+    padding: 6px 7px;
+  }
+
+  /* Mobile Welcome Studio Hero */
+  .studio-welcome {
+    padding: 8px 6px calc(24px + env(safe-area-inset-bottom, 0px));
+    align-items: flex-start;
+  }
+  .hero-stage {
+    padding: 20px 16px;
+    gap: 18px;
+    border-radius: var(--radius-lg);
+  }
+  .hero-title { font-size: 22px; line-height: 1.24; }
+  .hero-subtitle { font-size: 13.5px; }
+  .hero-cta-row {
+    flex-direction: column;
+    gap: 8px;
+  }
+  .hero-cta-row button {
+    width: 100%;
+    justify-content: center;
+    min-height: 42px;
+  }
+  .studio-tile {
+    padding: 14px 15px;
+    gap: 12px;
+  }
+
+  /* Full-Screen Drawers, Responsive Modals & Popovers on Phones */
+  .side-drawer {
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    width: 100%;
+    max-width: 100%;
+    border-radius: 0;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  .modal-backdrop {
+    padding: 12px;
+    align-items: center;
+  }
+  .modal-card {
+    max-height: 90dvh;
+    overflow-y: auto;
+    border-radius: var(--radius-lg);
+  }
+  .modal-header { padding: 16px 18px; }
+  .modal-body { padding: 16px 18px 20px; }
+  .dropzone { padding: 22px 14px; }
+  .url-import-form {
+    flex-direction: column;
+  }
+  .url-import-form .btn-primary {
+    width: 100%;
+    justify-content: center;
+    min-height: 42px;
+  }
+  .form-row-2 {
+    grid-template-columns: 1fr;
+  }
+  .selection-popover {
+    width: calc(100vw - 24px);
+    max-width: 340px;
+  }
+  .toast-container {
+    left: 12px;
+    right: 12px;
+    bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  }
+  .toast {
+    text-align: center;
+  }
+
+  /* Prevent iOS Safari forced auto-zoom when tapping text inputs (< 16px triggers zoom!) */
+  input[type="text"],
+  input[type="search"],
+  textarea,
+  .paste-textarea,
+  .paper-inline-editor,
+  .block-inline-editor {
+    font-size: 16px;
+  }
+  .doc-title-input {
+    font-size: 16px;
+  }
+}
+
+/* Narrow Portrait Phones (iPhone SE 375px, iPhone 14/15 390px, Android 360px–560px) */
+@media (max-width: 560px) {
+  .seg-btn {
+    padding: 0;
+    width: 32px;
+    height: 30px;
+    justify-content: center;
+  }
+  .seg-btn span {
+    display: none;
+  }
+  #translateBtn span {
+    font-size: 12px;
+  }
+  #translateBtn {
+    padding: 6px 10px;
+    gap: 5px;
+  }
+  .word-counter {
+    display: none;
+  }
+  .pdf-mode-btn {
+    padding: 4px 8px;
+    font-size: 11px;
+  }
+  .font-size-stepper button {
+    min-width: 32px;
+    height: 26px;
+    padding: 0 7px;
+    font-size: 12px;
+  }
+}
+
+/* Touch Device Ergonomics (iOS / iPadOS / Android tablets & phones) */
+@media (hover: none) and (pointer: coarse) {
+  .history-item .history-delete {
+    opacity: 0.72;
+  }
+  .doc-block .block-actions {
+    top: 4px;
+    right: 6px;
+  }
+  .hero-3d-card {
+    animation: none;
+  }
+}
+
+/* Reduced Motion Accessibility across all OS (Windows/macOS/iOS/Android) */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
