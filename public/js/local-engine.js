@@ -19,7 +19,10 @@ import {
 } from './rosettex-pipeline.js';
 
 // Bumped to v2 so previously cached mock documents are automatically cleared
-const STORAGE_KEY = 'ppp_translate_store_v1';
+const STORAGE_KEY_PREFIX = 'ppp_translate_store_v1';
+const USER_STORAGE_KEY = 'ppp_google_user_v1';
+const DEFAULT_GOOGLE_CLIENT_ID =
+  '976502172307-q6lsed0gssm2udppc8cda0ai8u5e4alg.apps.googleusercontent.com';
 
 const EMPTY_STORE = {
   folders: [
@@ -57,9 +60,23 @@ function isPureIdentifierText(text) {
   return /^(ISSN:|DOI:|Journal Homepage:|https?:\/\/|www\.|E-?mail:)/i.test(String(text || '').trim());
 }
 
+function getLocalUser() {
+  try {
+    const raw = localStorage.getItem(USER_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function getActiveStorageKey() {
+  const u = getLocalUser();
+  return u?.sub ? `${STORAGE_KEY_PREFIX}_u_${u.sub}` : `${STORAGE_KEY_PREFIX}_guest`;
+}
+
 function readLocalStore() {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(getActiveStorageKey());
     if (raw) {
       const parsed = JSON.parse(raw);
       return {
@@ -78,10 +95,23 @@ function readLocalStore() {
 
 function writeLocalStore(data) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    localStorage.setItem(getActiveStorageKey(), JSON.stringify(data));
   } catch {
     // ignore quota error
   }
+}
+
+function decodeJwtPayload(jwt) {
+  const part = String(jwt || '').split('.')[1];
+  if (!part) throw new Error('Mã xác thực Google không hợp lệ.');
+  const base64 = part.replace(/-/g, '+').replace(/_/g, '/');
+  const json = decodeURIComponent(
+    atob(base64)
+      .split('')
+      .map((c) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2))
+      .join('')
+  );
+  return JSON.parse(json);
 }
 
 /* ---------- PARSER ---------- */
@@ -211,7 +241,31 @@ function tableToHtml(tbl) {
 
 export const localEngine = {
   async getState() {
-    return { ...readLocalStore(), liveLlmConfigured: hasConfiguredApiKey(), staticMode: true };
+    return {
+      ...readLocalStore(),
+      user: getLocalUser(),
+      googleClientId: DEFAULT_GOOGLE_CLIENT_ID,
+      liveLlmConfigured: hasConfiguredApiKey(),
+      staticMode: true
+    };
+  },
+
+  async loginWithGoogle(credential) {
+    const payload = decodeJwtPayload(credential);
+    if (!payload.sub) throw new Error('Không đọc được tài khoản Google.');
+    const user = {
+      sub: String(payload.sub),
+      email: String(payload.email || ''),
+      name: String(payload.name || payload.email || 'Người dùng Google'),
+      picture: String(payload.picture || '')
+    };
+    localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(user));
+    return { user };
+  },
+
+  async logout() {
+    localStorage.removeItem(USER_STORAGE_KEY);
+    return { ok: true };
   },
 
   async createFolder(name) {

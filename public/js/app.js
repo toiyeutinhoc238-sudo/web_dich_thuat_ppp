@@ -13,6 +13,8 @@ import { extractPdfWithVisualLayout, fitOverlayText } from './pdf-layout-engine.
 import { LANGUAGES_19, runQualityAudit } from './rosettex-pipeline.js';
 
 const state = {
+  user: null,
+  googleClientId: '',
   folders: [],
   documents: [],
   glossary: [],
@@ -49,6 +51,13 @@ const els = {
   sidebarGlossaryBtn: $('sidebarGlossaryBtn'),
   sidebarGlossaryCount: $('sidebarGlossaryCount'),
   toolbarGlossaryCount: $('toolbarGlossaryCount'),
+  authSignedOutBox: $('authSignedOutBox'),
+  authSignedInBox: $('authSignedInBox'),
+  googleSignInSlot: $('googleSignInSlot'),
+  authUserAvatar: $('authUserAvatar'),
+  authUserName: $('authUserName'),
+  authUserEmail: $('authUserEmail'),
+  logoutBtn: $('logoutBtn'),
   engineStatusBadge: $('engineStatusBadge'),
   engineStatusText: $('engineStatusText'),
   openApiSettingsBtn: $('openApiSettingsBtn'),
@@ -2026,24 +2035,113 @@ function bindAuditEvents() {
   });
 }
 
+function renderAuthUi() {
+  if (state.user) {
+    els.authSignedOutBox.classList.add('hidden');
+    els.authSignedInBox.classList.remove('hidden');
+    els.authUserName.textContent = state.user.name || 'Người dùng Google';
+    els.authUserEmail.textContent = state.user.email || '';
+    els.authUserAvatar.src = state.user.picture || '';
+    els.authUserAvatar.style.display = state.user.picture ? 'block' : 'none';
+  } else {
+    els.authSignedInBox.classList.add('hidden');
+    els.authSignedOutBox.classList.remove('hidden');
+    initGoogleSignInButton();
+  }
+}
+
+let gisInitialized = false;
+
+function initGoogleSignInButton() {
+  if (!state.googleClientId || !els.googleSignInSlot) return;
+
+  const tryRender = () => {
+    if (!window.google?.accounts?.id) return false;
+    if (!gisInitialized) {
+      window.google.accounts.id.initialize({
+        client_id: state.googleClientId,
+        callback: async (response) => {
+          if (!response?.credential) return;
+          try {
+            const { user } = await api.loginWithGoogle(response.credential);
+            state.user = user;
+            await reloadWorkspaceState();
+            showToast(`Xin chào ${user.name}! Đã đồng bộ dữ liệu theo tài khoản Google.`);
+          } catch (err) {
+            showToast(`Đăng nhập Google thất bại: ${err.message}`);
+          }
+        }
+      });
+      gisInitialized = true;
+    }
+
+    els.googleSignInSlot.innerHTML = '';
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    window.google.accounts.id.renderButton(els.googleSignInSlot, {
+      type: 'standard',
+      theme: isDark ? 'filled_black' : 'outline',
+      size: 'medium',
+      text: 'signin_with',
+      shape: 'rectangular',
+      width: 224,
+      locale: 'vi'
+    });
+    return true;
+  };
+
+  if (!tryRender()) {
+    let retries = 0;
+    const timer = setInterval(() => {
+      retries++;
+      if (tryRender() || retries > 25) clearInterval(timer);
+    }, 300);
+  }
+}
+
+function bindAuthEvents() {
+  els.logoutBtn?.addEventListener('click', async () => {
+    try {
+      await api.logout();
+      if (window.google?.accounts?.id) {
+        window.google.accounts.id.disableAutoSelect();
+      }
+      state.user = null;
+      state.pdfVisualCache.clear();
+      await reloadWorkspaceState();
+      showToast('Đã đăng xuất tài khoản Google');
+    } catch (err) {
+      showToast(`Lỗi đăng xuất: ${err.message}`);
+    }
+  });
+}
+
+async function reloadWorkspaceState() {
+  const data = await api.getState();
+  state.user = data.user || null;
+  state.googleClientId = data.googleClientId || state.googleClientId;
+  state.folders = data.folders || [];
+  state.documents = data.documents || [];
+  state.glossary = data.glossary || [];
+  state.activeFolderId = 'all';
+  state.activeDoc = state.documents[0] || null;
+
+  updateApiKeyUi(Boolean(data.liveLlmConfigured));
+  renderAuthUi();
+  renderAll();
+}
+
 async function init() {
   populate19Languages();
   bindEvents();
   bindApiSettingsEvents();
   bindAuditEvents();
+  bindAuthEvents();
   setupSyncScroll();
   setupSplitResizer();
   setupSelectionTermLookup();
 
   try {
-    const data = await api.getState();
-    state.folders = data.folders || [];
-    state.documents = data.documents || [];
-    state.glossary = data.glossary || [];
-    state.activeDoc = state.documents[0] || null;
-
-    updateApiKeyUi(Boolean(data.liveLlmConfigured));
-    renderAll();
+    await reloadWorkspaceState();
 
     // Re-render math once KaTeX script finishes defer loading
     window.addEventListener('load', () => {

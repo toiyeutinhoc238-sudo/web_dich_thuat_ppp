@@ -7,6 +7,7 @@ let useLocalFallback =
 
 async function requestJson(url, options = {}) {
   const res = await fetch(url, {
+    credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
     ...options
   });
@@ -31,6 +32,18 @@ async function withFallback(serverCall, localCall) {
 
 export const api = {
   getState: () => withFallback(() => requestJson('/api/state'), () => localEngine.getState()),
+
+  loginWithGoogle: (credential) =>
+    withFallback(
+      () => requestJson('/api/auth/google', { method: 'POST', body: JSON.stringify({ credential }) }),
+      () => localEngine.loginWithGoogle(credential)
+    ),
+
+  logout: () =>
+    withFallback(
+      () => requestJson('/api/auth/logout', { method: 'POST' }),
+      () => localEngine.logout()
+    ),
 
   createFolder: (name) =>
     withFallback(

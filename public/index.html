@@ -13,6 +13,8 @@
   <!-- Optional progressive KaTeX enhancement (gracefully falls back to built-in offline math renderer) -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous" />
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <!-- Google Identity Services (Official Sign in with Google) -->
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
   <link rel="stylesheet" href="./css/styles.css" />
 </head>
 
@@ -83,6 +85,28 @@
       </div>
 
       <div class="sidebar-footer">
+        <!-- Google Account Login / Profile Card -->
+        <div class="auth-card" id="authCard">
+          <div class="auth-signed-out" id="authSignedOutBox">
+            <div class="auth-prompt-text">Đăng nhập Google để lưu tài liệu &amp; Glossary theo tài khoản</div>
+            <div id="googleSignInSlot" class="google-signin-slot"></div>
+          </div>
+          <div class="auth-signed-in hidden" id="authSignedInBox">
+            <img id="authUserAvatar" class="auth-avatar" src="" alt="Avatar" referrerpolicy="no-referrer" />
+            <div class="auth-user-info">
+              <div class="auth-user-name" id="authUserName"></div>
+              <div class="auth-user-email" id="authUserEmail"></div>
+            </div>
+            <button class="icon-btn-xs" id="logoutBtn" title="Đăng xuất tài khoản Google" aria-label="Đăng xuất">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                <polyline points="16 17 21 12 16 7" />
+                <line x1="21" y1="12" x2="9" y2="12" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
         <button class="sidebar-footer-btn" id="sidebarGlossaryBtn">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />

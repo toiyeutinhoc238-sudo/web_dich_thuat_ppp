@@ -4,6 +4,13 @@ const path = require('path');
 const crypto = require('crypto');
 
 const { readStore, writeStore } = require('./lib/store');
+const {
+  getGoogleClientId,
+  getAuthenticatedUser,
+  buildSessionCookie,
+  buildClearSessionCookie,
+  verifyGoogleIdToken
+} = require('./lib/auth');
 const { parseAcademicText, parseUploadedFile, parsePaperUrl } = require('./lib/parser');
 const { translateBlocks, generateAcademicSummary, explainAcademicTerm } = require('./lib/translator');
 const { exportMarkdown, exportBilingualMarkdown, exportWordDoc } = require('./lib/exporter');
@@ -21,12 +28,20 @@ const MIME_TYPES = {
   '.ico': 'image/x-icon'
 };
 
-function sendJson(res, status, data) {
+function sendJson(res, status, data, extraHeaders = {}) {
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store'
+    'Cache-Control': 'no-store',
+    ...extraHeaders
   });
   res.end(JSON.stringify(data));
+}
+
+function isHttpsRequest(req) {
+  return (
+    req.headers['x-forwarded-proto'] === 'https' ||
+    Boolean(req.socket && req.socket.encrypted)
+  );
 }
 
 function readRequestBody(req, maxBytes = 15 * 1024 * 1024) {
@@ -77,12 +92,47 @@ function serveStatic(req, res, pathname) {
 
 async function handleApi(req, res, pathname) {
   const method = req.method;
+  const user = getAuthenticatedUser(req);
+  const userId = user ? user.sub : null;
 
-  // GET /api/state -> returns folders, documents, glossary
+  // GET /api/auth/me -> current Google user + public Google Client ID
+  if (method === 'GET' && pathname === '/api/auth/me') {
+    return sendJson(res, 200, {
+      user,
+      googleClientId: getGoogleClientId()
+    });
+  }
+
+  // POST /api/auth/google -> verify Google ID token & set signed HttpOnly session cookie
+  if (method === 'POST' && pathname === '/api/auth/google') {
+    const body = await readRequestBody(req);
+    const verifiedUser = await verifyGoogleIdToken(body.credential);
+    const cookie = buildSessionCookie(verifiedUser, isHttpsRequest(req));
+    return sendJson(
+      res,
+      200,
+      { user: verifiedUser },
+      { 'Set-Cookie': cookie }
+    );
+  }
+
+  // POST /api/auth/logout -> clear session cookie
+  if (method === 'POST' && pathname === '/api/auth/logout') {
+    return sendJson(
+      res,
+      200,
+      { ok: true },
+      { 'Set-Cookie': buildClearSessionCookie(isHttpsRequest(req)) }
+    );
+  }
+
+  // GET /api/state -> returns per-user folders, documents, glossary + auth info
   if (method === 'GET' && pathname === '/api/state') {
-    const store = readStore();
+    const store = readStore(userId);
     return sendJson(res, 200, {
       ...store,
+      user,
+      googleClientId: getGoogleClientId(),
       liveLlmConfigured: Boolean(process.env.GEMINI_API_KEY)
     });
   }
@@ -92,7 +142,7 @@ async function handleApi(req, res, pathname) {
     const body = await readRequestBody(req);
     const name = (body.name || '').trim();
     if (!name) return sendJson(res, 400, { error: 'Tên thư mục không được trống' });
-    const store = readStore();
+    const store = readStore(userId);
     const folder = {
       id: `fld-${crypto.randomBytes(4).toString('hex')}`,
       name,
@@ -100,7 +150,7 @@ async function handleApi(req, res, pathname) {
       system: false
     };
     store.folders.push(folder);
-    writeStore(store);
+    writeStore(store, userId);
     return sendJson(res, 201, folder);
   }
 
@@ -109,7 +159,7 @@ async function handleApi(req, res, pathname) {
     const body = await readRequestBody(req);
     const source = (body.source || '').trim();
     if (!source) return sendJson(res, 400, { error: 'Thuật ngữ gốc không được trống' });
-    const store = readStore();
+    const store = readStore(userId);
     const mode = body.mode === 'keep' ? 'keep' : 'fixed';
     const target = mode === 'keep' ? source : (body.target || source).trim();
     const existingIdx = store.glossary.findIndex(
@@ -128,16 +178,16 @@ async function handleApi(req, res, pathname) {
     } else {
       store.glossary.unshift(entry);
     }
-    writeStore(store);
+    writeStore(store, userId);
     return sendJson(res, 201, entry);
   }
 
   // DELETE /api/glossary/:id
   if (method === 'DELETE' && pathname.startsWith('/api/glossary/')) {
     const id = pathname.replace('/api/glossary/', '');
-    const store = readStore();
+    const store = readStore(userId);
     store.glossary = store.glossary.filter((g) => g.id !== id);
-    writeStore(store);
+    writeStore(store, userId);
     return sendJson(res, 200, { deleted: id });
   }
 
@@ -168,7 +218,7 @@ async function handleApi(req, res, pathname) {
   // POST /api/translate -> translate blocks using settings + glossary
   if (method === 'POST' && pathname === '/api/translate') {
     const body = await readRequestBody(req);
-    const store = readStore();
+    const store = readStore(userId);
     const glossary = Array.isArray(body.glossary) ? body.glossary : store.glossary;
     const result = await translateBlocks(body.blocks || [], {
       sourceLang: body.sourceLang || 'auto',
@@ -184,7 +234,7 @@ async function handleApi(req, res, pathname) {
   // POST /api/documents -> create or update document in history
   if (method === 'POST' && pathname === '/api/documents') {
     const body = await readRequestBody(req);
-    const store = readStore();
+    const store = readStore(userId);
     const id = body.id || `doc-${crypto.randomBytes(4).toString('hex')}`;
     const doc = {
       id,
@@ -207,16 +257,16 @@ async function handleApi(req, res, pathname) {
     } else {
       store.documents.unshift(doc);
     }
-    writeStore(store);
+    writeStore(store, userId);
     return sendJson(res, 200, doc);
   }
 
   // DELETE /api/documents/:id
   if (method === 'DELETE' && pathname.startsWith('/api/documents/')) {
     const id = pathname.replace('/api/documents/', '');
-    const store = readStore();
+    const store = readStore(userId);
     store.documents = store.documents.filter((d) => d.id !== id);
-    writeStore(store);
+    writeStore(store, userId);
     return sendJson(res, 200, { deleted: id });
   }
 
