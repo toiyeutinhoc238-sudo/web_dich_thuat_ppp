@@ -1,13 +1,5 @@
 import { api } from './api.js';
 import { escapeHtml, renderLatex, renderRichAcademicText } from './math-renderer.js';
-import {
-  getSavedApiKey,
-  saveApiKey,
-  getSavedModel,
-  saveModel,
-  hasConfiguredApiKey,
-  testGeminiConnection
-} from './gemini-client.js';
 import { extractDocxFile } from './doc-extractor.js';
 import { extractPdfWithVisualLayout, fitOverlayText } from './pdf-layout-engine.js';
 import { LANGUAGES_19, runQualityAudit } from './rosettex-pipeline.js';
@@ -62,16 +54,6 @@ const els = {
   logoutBtn: $('logoutBtn'),
   engineStatusBadge: $('engineStatusBadge'),
   engineStatusText: $('engineStatusText'),
-  openApiSettingsBtn: $('openApiSettingsBtn'),
-  apiBtnLabel: $('apiBtnLabel'),
-  apiSettingsModal: $('apiSettingsModal'),
-  closeApiSettingsBtn: $('closeApiSettingsBtn'),
-  apiSettingsForm: $('apiSettingsForm'),
-  geminiApiKeyInput: $('geminiApiKeyInput'),
-  geminiModelSelect: $('geminiModelSelect'),
-  apiTestStatus: $('apiTestStatus'),
-  testApiKeyBtn: $('testApiKeyBtn'),
-  clearApiKeyBtn: $('clearApiKeyBtn'),
 
   docTitleInput: $('docTitleInput'),
   docMetaChips: $('docMetaChips'),
@@ -1874,74 +1856,11 @@ function bindEvents() {
 }
 
 function updateApiKeyUi(serverLiveConfigured = false) {
-  const active = hasConfiguredApiKey() || serverLiveConfigured;
-  els.openApiSettingsBtn.classList.toggle('connected', active);
-  els.apiBtnLabel.textContent = active ? 'Gemini: Đã kết nối' : 'Gemini API';
   if (els.engineStatusText) {
-    els.engineStatusText.textContent = active
-      ? `Gemini Live (${getSavedModel()})`
-      : 'Gắn Gemini AI Key để dịch thật';
+    els.engineStatusText.textContent = serverLiveConfigured
+      ? 'PPP Gemini AI · Đã kích hoạt'
+      : 'PPP AI Engine · Sẵn sàng';
   }
-}
-
-function openApiSettingsModal() {
-  els.geminiApiKeyInput.value = getSavedApiKey();
-  els.geminiModelSelect.value = getSavedModel();
-  els.apiTestStatus.classList.add('hidden');
-  els.apiSettingsModal.classList.remove('hidden');
-}
-
-function bindApiSettingsEvents() {
-  els.openApiSettingsBtn.addEventListener('click', openApiSettingsModal);
-  els.engineStatusBadge.addEventListener('click', openApiSettingsModal);
-  els.closeApiSettingsBtn.addEventListener('click', () => els.apiSettingsModal.classList.add('hidden'));
-  els.apiSettingsModal.addEventListener('click', (e) => {
-    if (e.target === els.apiSettingsModal) els.apiSettingsModal.classList.add('hidden');
-  });
-
-  els.testApiKeyBtn.addEventListener('click', async () => {
-    const key = els.geminiApiKeyInput.value.trim();
-    const model = els.geminiModelSelect.value;
-    if (!key) {
-      els.apiTestStatus.className = 'api-test-status err';
-      els.apiTestStatus.textContent = 'Vui lòng dán khóa API trước khi kiểm tra.';
-      return;
-    }
-    els.apiTestStatus.className = 'api-test-status';
-    els.apiTestStatus.textContent = 'Đang kiểm tra kết nối tới Google Gemini...';
-    els.testApiKeyBtn.disabled = true;
-    try {
-      await testGeminiConnection(key, model);
-      els.apiTestStatus.className = 'api-test-status ok';
-      els.apiTestStatus.textContent = `Kết nối thành công tới ${model}! Bạn có thể nhấn "Lưu & Kích hoạt Gemini".`;
-    } catch (err) {
-      els.apiTestStatus.className = 'api-test-status err';
-      els.apiTestStatus.textContent = `Kết nối thất bại: ${err.message}`;
-    } finally {
-      els.testApiKeyBtn.disabled = false;
-    }
-  });
-
-  els.clearApiKeyBtn.addEventListener('click', () => {
-    saveApiKey('');
-    els.geminiApiKeyInput.value = '';
-    els.apiTestStatus.classList.add('hidden');
-    updateApiKeyUi(false);
-    showToast('Đã xóa Gemini API Key khỏi trình duyệt');
-  });
-
-  els.apiSettingsForm.addEventListener('submit', (e) => {
-    e.preventDefault();
-    saveApiKey(els.geminiApiKeyInput.value.trim());
-    saveModel(els.geminiModelSelect.value);
-    updateApiKeyUi(false);
-    els.apiSettingsModal.classList.add('hidden');
-    showToast(
-      hasConfiguredApiKey()
-        ? `Đã kích hoạt Gemini AI (${getSavedModel()})`
-        : 'Đã chuyển về bộ máy dịch nội bộ'
-    );
-  });
 }
 
 function populate19Languages() {
@@ -2141,7 +2060,6 @@ async function reloadWorkspaceState() {
 async function init() {
   populate19Languages();
   bindEvents();
-  bindApiSettingsEvents();
   bindAuditEvents();
   bindAuthEvents();
   setupSyncScroll();
