@@ -4,7 +4,7 @@
  * 1. Deterministic Placeholder Masking (Math, Citations, Cross-Refs, URLs)
  * 2. Native .tex Source Parsing & Overleaf-ready .tex Reconstruction
  * 3. 19+ Academic Languages with Language-Specific Scholarly Style Guides
- * 4. Automated Translation Quality Audit (`ScholarCheck` — inspired by `rosettex check`)
+ * 4. Automated Translation Quality Audit (`PPP Check` — inspired by `rosettex check`)
  */
 
 export const LANGUAGES_19 = [
@@ -241,7 +241,7 @@ export function exportTranslatedLatex(doc) {
 
   const bodyLines = [
     `\\title{${titleBlk ? titleBlk.translated || titleBlk.source : doc.title || 'Translated Paper'}}`,
-    metaBlk ? `\\author{${metaBlk.translated || metaBlk.source}}` : '\\author{ScholarLingo Academic Translation}',
+    metaBlk ? `\\author{${metaBlk.translated || metaBlk.source}}` : '\\author{PPP Translate Academic Studio}',
     '\\date{}',
     '\\begin{document}',
     '\\maketitle',
@@ -284,7 +284,7 @@ export function exportTranslatedLatex(doc) {
 }
 
 /* ==========================================================================
-   3. AUTOMATED QUALITY AUDIT (`ScholarCheck` — inspired by `rosettex check`)
+   3. AUTOMATED QUALITY AUDIT (`PPP Check` — inspired by `rosettex check`)
    ========================================================================== */
 function extractNumbers(text) {
   // Strip math & citations before extracting prose numbers

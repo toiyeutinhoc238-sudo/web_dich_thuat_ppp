@@ -1,7 +1,7 @@
 {
-  "name": "scholarlingo-academic-translator",
+  "name": "ppp-academic-translator",
   "version": "1.0.0",
-  "description": "Minimalist Full-Stack Academic Paper Translation Studio (DeepL x Notion x Overleaf)",
+  "description": "PPP Translate — Minimalist Full-Stack Academic Paper Translation Studio",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

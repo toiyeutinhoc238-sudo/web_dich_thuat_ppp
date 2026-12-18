@@ -12,8 +12,8 @@ import {
   restoreAcademicPlaceholders
 } from './rosettex-pipeline.js';
 
-const KEY_STORAGE = 'scholarlingo_gemini_api_key';
-const MODEL_STORAGE = 'scholarlingo_gemini_model';
+const KEY_STORAGE = 'ppp_gemini_api_key';
+const MODEL_STORAGE = 'ppp_gemini_model';
 
 const LANG_NAMES = {
   auto: 'Auto-detect source language',
@@ -37,7 +37,7 @@ const TONE_INSTRUCTIONS = {
 
 export function getSavedApiKey() {
   try {
-    return (localStorage.getItem(KEY_STORAGE) || '').trim();
+    return (localStorage.getItem(KEY_STORAGE) || localStorage.getItem('scholarlingo_gemini_api_key') || '').trim();
   } catch {
     return '';
   }

@@ -19,7 +19,7 @@ import {
 } from './rosettex-pipeline.js';
 
 // Bumped to v2 so previously cached mock documents are automatically cleared
-const STORAGE_KEY = 'scholarlingo_store_v2';
+const STORAGE_KEY = 'ppp_translate_store_v1';
 
 const EMPTY_STORE = {
   folders: [

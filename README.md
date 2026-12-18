@@ -1,4 +1,4 @@
-# ScholarLingo — Ứng dụng Web Dịch Thuật Tài Liệu Học Thuật Đa Ngôn Ngữ
+# PPP Translate — Ứng dụng Web Dịch Thuật Tài Liệu Học Thuật Đa Ngôn Ngữ
 
 Ứng dụng Full-stack (Node.js + Modular Web UI) thiết kế theo phong cách tối giản học thuật (**DeepL × Notion × Overleaf**), tối ưu cho việc đọc, đối chiếu song ngữ và biên dịch bài báo khoa học (paper PDF 2 cột, abstract, luận văn, báo cáo nghiên cứu).
 

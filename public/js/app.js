@@ -1408,7 +1408,7 @@ function exportLayoutPreservedPdf(doc, twoColumn = false) {
   <html lang="vi">
   <head>
     <meta charset="utf-8" />
-    <title>${escapeHtml(doc.title)} — ScholarLingo ${twoColumn ? '2-Column Paper' : 'PDF'}</title>
+    <title>${escapeHtml(doc.title)} — PPP Translate ${twoColumn ? '2-Column Paper' : 'PDF'}</title>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
     <style>
       @page { margin: ${twoColumn ? '1.6cm' : '2.2cm'}; size: A4; }
@@ -1644,12 +1644,12 @@ function bindEvents() {
   });
 
   // Theme toggle (Light / Dark)
-  const savedTheme = localStorage.getItem('scholarlingo-theme') || 'light';
+  const savedTheme = localStorage.getItem('ppp-theme') || 'light';
   document.documentElement.setAttribute('data-theme', savedTheme);
   els.toggleThemeBtn.addEventListener('click', () => {
     const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
     document.documentElement.setAttribute('data-theme', next);
-    localStorage.setItem('scholarlingo-theme', next);
+    localStorage.setItem('ppp-theme', next);
     showToast(next === 'dark' ? 'Đã bật Chế độ Tối (Dark Mode)' : 'Đã bật Chế độ Sáng (Light Mode)');
   });
 
@@ -1964,7 +1964,7 @@ function renderAuditDrawer() {
   let html = `
     <div class="audit-score-banner">
       <div>
-        <div style="font-size:12px;color:var(--text-secondary);font-weight:600;">Độ toàn vẹn học thuật (ScholarCheck)</div>
+        <div style="font-size:12px;color:var(--text-secondary);font-weight:600;">Độ toàn vẹn học thuật (PPP Check)</div>
         <div style="font-size:12px;color:var(--text-muted);margin-top:3px;">Đạt ${audit.passedChecks}/${audit.totalChecks} tiêu chí LaTeX · Trích dẫn · Số liệu · Glossary · Bố cục</div>
       </div>
       <div class="audit-score-num ${scoreCls}">${audit.score}%</div>
@@ -2020,7 +2020,7 @@ function bindAuditEvents() {
   els.closeAuditDrawerBtn.addEventListener('click', () => els.auditDrawer.classList.add('hidden'));
   els.rerunAuditBtn.addEventListener('click', () => {
     renderAuditDrawer();
-    showToast('Đã cập nhật kết quả kiểm tra ScholarCheck');
+    showToast('Đã cập nhật kết quả kiểm tra PPP Check');
   });
 }
 
