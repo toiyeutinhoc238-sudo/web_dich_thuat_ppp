@@ -11,6 +11,7 @@ import {
   maskAcademicPlaceholders,
   restoreAcademicPlaceholders
 } from './rosettex-pipeline.js';
+import { DOMAIN_NAMES } from './domains.js';
 
 const KEY_STORAGE = 'ppp_gemini_api_key';
 const MODEL_STORAGE = 'ppp_gemini_model';
@@ -18,15 +19,6 @@ const MODEL_STORAGE = 'ppp_gemini_model';
 const LANG_NAMES = {
   auto: 'Auto-detect source language',
   ...Object.fromEntries(LANGUAGES_19.map((l) => [l.code, l.label]))
-};
-
-const DOMAIN_NAMES = {
-  'cs-ai': 'Computer Science & Artificial Intelligence',
-  biomed: 'Biomedical Sciences & Clinical Medicine',
-  education: 'Educational Sciences & Pedagogy',
-  economics: 'Economics, Econometrics & Finance',
-  engineering: 'Engineering & Applied Physics',
-  law: 'Law & Public Policy'
 };
 
 const TONE_INSTRUCTIONS = {

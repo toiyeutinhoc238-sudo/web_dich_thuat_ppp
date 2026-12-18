@@ -855,7 +855,27 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   outline: none;
   cursor: pointer;
 }
-.inline-select option { background: var(--bg-surface); color: var(--text-primary); }
+.inline-select option {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-weight: 500;
+}
+.inline-select optgroup,
+.form-row select optgroup {
+  background: var(--bg-surface-subtle);
+  color: var(--accent);
+  font-weight: 700;
+  font-style: normal;
+}
+.form-row select option {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-weight: 500;
+}
+#domainSelect {
+  max-width: 240px;
+  text-overflow: ellipsis;
+}
 
 /* Sync Scroll Toggle Switch */
 .sync-toggle {

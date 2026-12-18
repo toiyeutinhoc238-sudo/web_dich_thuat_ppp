@@ -240,7 +240,7 @@ async function handleApi(req, res, pathname) {
       source,
       mode,
       target,
-      domain: body.domain || 'cs-ai',
+      domain: body.domain || 'general',
       note: (body.note || '').trim()
     };
     const saved = await upsertGlossaryTerm(entry, userId);
@@ -286,7 +286,7 @@ async function handleApi(req, res, pathname) {
     const result = await translateBlocks(body.blocks || [], {
       sourceLang: body.sourceLang || 'auto',
       targetLang: body.targetLang || 'vi',
-      domain: body.domain || 'cs-ai',
+      domain: body.domain || 'general',
       tone: body.tone || 'formal',
       glossary,
       forceRetranslateFromSource: Boolean(body.forceRetranslateFromSource)
@@ -306,7 +306,7 @@ async function handleApi(req, res, pathname) {
       sourceMeta: body.sourceMeta || { fileName: 'Paste Text', pages: 1, layout: 'single-column', citationId: 'Direct Input' },
       sourceLang: body.sourceLang || 'auto',
       targetLang: body.targetLang || 'vi',
-      domain: body.domain || 'cs-ai',
+      domain: body.domain || 'general',
       tone: body.tone || 'formal',
       updatedAt: new Date().toISOString(),
       summary: body.summary || null,

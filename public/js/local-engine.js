@@ -17,6 +17,7 @@ import {
   parseLatexSource,
   exportTranslatedLatex
 } from './rosettex-pipeline.js';
+import { DOMAIN_LABELS } from './domains.js';
 
 // Bumped to v2 so previously cached mock documents are automatically cleared
 const STORAGE_KEY_PREFIX = 'ppp_translate_store_v1';
@@ -31,15 +32,6 @@ const EMPTY_STORE = {
   ],
   glossary: [],
   documents: []
-};
-
-const DOMAIN_LABELS = {
-  'cs-ai': 'Công nghệ thông tin & AI',
-  biomed: 'Y sinh & Lâm sàng',
-  education: 'Khoa học giáo dục',
-  economics: 'Kinh tế & Tài chính',
-  engineering: 'Kỹ thuật & Vật lý',
-  law: 'Luật & Chính sách công'
 };
 
 function makeId(prefix = 'id') {

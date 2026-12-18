@@ -3,6 +3,7 @@ import { escapeHtml, renderLatex, renderRichAcademicText } from './math-renderer
 import { extractDocxFile } from './doc-extractor.js';
 import { extractPdfWithVisualLayout } from './pdf-layout-engine.js';
 import { LANGUAGES_19, runQualityAudit } from './rosettex-pipeline.js';
+import { buildDomainOptgroupsHtml, getDomainLabel } from './domains.js';
 
 const SESSION_EXP_STORAGE_KEY = 'ppp_last_session_exp';
 const DEFAULT_SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
@@ -590,7 +591,7 @@ function renderWorkspacePanes() {
   els.docTitleInput.value = doc.title || '';
   els.sourceLangSelect.value = doc.sourceLang || 'auto';
   els.targetLangSelect.value = doc.targetLang || 'vi';
-  els.domainSelect.value = doc.domain || 'cs-ai';
+  els.domainSelect.value = doc.domain || 'general';
   els.toneSelect.value = doc.tone || 'formal';
 
   els.sourceLangBadge.textContent = (doc.sourceLang || 'AUTO').toUpperCase();
@@ -1087,7 +1088,7 @@ function renderGlossary() {
         </div>
         <div class="glossary-item-meta">
           <span class="type-tag">${item.mode === 'keep' ? 'Giữ tiếng Anh' : 'Dịch cố định'}</span>
-          <span>${escapeHtml(item.domain || 'general')}</span>
+          <span>${escapeHtml(getDomainLabel(item.domain || 'general'))}</span>
         </div>
       </div>
       <button class="icon-btn-xs" data-del-gloss="${item.id}" title="Xóa thuật ngữ">
@@ -1450,7 +1451,7 @@ async function handleFileUpload(file) {
 
             return {
               title: pdfData.title,
-              folderId: state.activeFolderId !== 'all' ? state.activeFolderId : els.domainSelect.value,
+              folderId: state.activeFolderId || 'all',
               sourceType: pdfData.sourceType,
               sourceMeta: pdfData.sourceMeta,
               sourceLang: els.sourceLangSelect.value,
@@ -1500,7 +1501,7 @@ async function handleFileUpload(file) {
 
         return {
           title: parsed.title,
-          folderId: state.activeFolderId !== 'all' ? state.activeFolderId : els.domainSelect.value,
+          folderId: state.activeFolderId || 'all',
           sourceType: parsed.sourceType,
           sourceMeta: parsed.sourceMeta,
           sourceLang: els.sourceLangSelect.value,
@@ -1553,7 +1554,7 @@ async function handleUrlImport(url) {
 
         return {
           title: parsed.title,
-          folderId: state.activeFolderId !== 'all' ? state.activeFolderId : els.domainSelect.value,
+          folderId: state.activeFolderId || 'all',
           sourceType: parsed.sourceType,
           sourceMeta: parsed.sourceMeta,
           sourceLang: els.sourceLangSelect.value,
@@ -1599,7 +1600,7 @@ async function handleParseAndTranslatePaste() {
     state.activeDoc = {
       id: state.activeDoc?.sourceType === 'text' ? state.activeDoc.id : undefined,
       title: firstHeading || `Bản dịch dán trực tiếp (${new Date().toLocaleTimeString('vi-VN')})`,
-      folderId: state.activeFolderId !== 'all' ? state.activeFolderId : els.domainSelect.value,
+      folderId: state.activeFolderId || 'all',
       sourceType: 'text',
       sourceMeta: { fileName: 'Paste Text', pages: 1, layout: 'single-column', citationId: 'Direct Paste' },
       sourceLang: els.sourceLangSelect.value,
@@ -2204,6 +2205,18 @@ function populate19Languages() {
   ).join('');
 }
 
+function populateAcademicDomains() {
+  const html = buildDomainOptgroupsHtml(escapeHtml);
+  if (els.domainSelect) {
+    els.domainSelect.innerHTML = html;
+    els.domainSelect.value = 'general';
+  }
+  if (els.glossaryDomainSelect) {
+    els.glossaryDomainSelect.innerHTML = html;
+    els.glossaryDomainSelect.value = 'general';
+  }
+}
+
 function refreshQualityAuditBadge() {
   if (!state.activeDoc || !els.openAuditBtn) return;
   const audit = runQualityAudit(state.activeDoc, state.glossary);
@@ -2701,6 +2714,7 @@ function setupHero3dInteractions() {
 
 async function init() {
   populate19Languages();
+  populateAcademicDomains();
   bindEvents();
   bindAuditEvents();
   bindAuthEvents();
