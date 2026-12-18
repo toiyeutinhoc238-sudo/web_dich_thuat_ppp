@@ -366,15 +366,17 @@ function resolveRealFontMeta(page, item, styleObj = {}) {
 
 const BULLET_GLYPH_RE = /^[•●▪▫◦‣⁃■□▸▹►◆◇]$/;
 const BULLET_LINE_RE = /^([•●▪▫◦‣⁃■□▸▹►◆◇]|[-–—*]\s+|\([a-z0-9]+\)\s+)/;
+const REF_HEADING_RE = /^(\d+(\.\d+)*\.?\s*)?(References|Bibliography|Works\s+Cited|Reference\s+List|Tài\s+liệu\s+tham\s+khảo)\s*$/i;
+const REF_START_RE = /^(\[\d+\]\s+|\d+\.\s+[A-ZÀ-Ỹ]|[A-ZÀ-Ỹ][A-Za-zÀ-ỹ'’\-]+,\s+[A-Z]\.)/;
 
 /**
  * Extracts spatial blocks on a PDF page with:
  * - Image/Figure exclusion
  * - Canvas pixel border checks (never merges across table columns/rows)
- * - Strict bullet list separation
- * - Accurate line-level 1-col / 2-col detection
+ * - Strict bullet list & cross-page References (APA hanging-indent & numbered) separation
+ * - Strict 2D non-overlap clamping (zero horizontal or vertical encroachment)
  */
-function extractSpatialBlocks(page, textContent, viewport, pageNum, pagePixels, imageRegions) {
+function extractSpatialBlocks(page, textContent, viewport, pageNum, pagePixels, imageRegions, initialInReferences = false) {
   const pageW = Math.round(viewport.width);
   const pageH = Math.round(viewport.height);
   const midX = pageW / 2;
@@ -559,11 +561,19 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, pagePixels, 
   // Step 2: Cluster lines into blocks while STRICTLY respecting:
   // - Table cell columns & horizontal table row borders
   // - Bullet list starts (NEVER merge a bullet into the paragraph above or next bullet!)
+  // - Cross-page References section (separates every APA hanging-indent & numbered reference cleanly!)
   // - Headings & metadata boundaries
   const grouped = [];
+  let inReferences = Boolean(initialInReferences);
 
   for (const ln of lines) {
     if (!ln.text) continue;
+
+    if (REF_HEADING_RE.test(ln.text)) {
+      inReferences = true;
+      grouped.push({ ...ln, firstLineX: ln.x, isRefHeading: true, isRefEntry: false, lineCount: 1 });
+      continue;
+    }
 
     // For table cell lines, look back across recent blocks in the SAME column (since table rows interleave left-to-right!)
     let candidate = null;
@@ -582,6 +592,29 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, pagePixels, 
         ) {
           candidate = g;
           break;
+        }
+      }
+    } else if (inReferences) {
+      // Dedicated References Mode: cleanly separate each individual reference entry (APA hanging indent or numbered [1])
+      const prev = grouped[grouped.length - 1];
+      if (prev && !prev.isTableCellLine && !prev.isRefHeading) {
+        const verticalGap = ln.y - prev.bottom;
+        const isHangingIndentCont = ln.x > prev.firstLineX + Math.max(8, prev.fontSize * 0.65);
+        const startsNewRefByPattern = REF_START_RE.test(ln.text) && !isHangingIndentCont;
+        const returnedToLeftMarginAfterHanging =
+          prev.hadHangingCont && Math.abs(ln.x - prev.firstLineX) <= 10;
+        const largeRefGap = verticalGap > prev.fontSize * 0.72;
+        const prevEndedCleanly = /([.?!]|doi\.org\/\S+|https?:\/\/\S+)$/i.test(prev.text);
+
+        const isNewRef =
+          startsNewRefByPattern ||
+          returnedToLeftMarginAfterHanging ||
+          (largeRefGap && prevEndedCleanly) ||
+          ln.zone !== prev.zone;
+
+        if (!isNewRef && verticalGap >= -prev.fontSize * 0.35 && verticalGap <= prev.fontSize * 1.15) {
+          if (isHangingIndentCont) prev.hadHangingCont = true;
+          candidate = prev;
         }
       }
     } else {
@@ -615,7 +648,6 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, pagePixels, 
 
         const similarFont = Math.abs(prev.fontSize - ln.fontSize) <= Math.max(2.0, prev.fontSize * 0.16);
 
-        // Support hanging indent for continuation lines inside a bullet item (`• Direct Mapping: ... \n   corresponding Pinyin...`)
         const prevAnchorX = prev.bulletTextStartX || prev.x;
         const sameLeftOrIndent =
           Math.abs(ln.x - prevAnchorX) <= Math.max(30, prev.fontSize * 2.2) ||
@@ -668,6 +700,9 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, pagePixels, 
     } else {
       grouped.push({
         ...ln,
+        firstLineX: ln.x,
+        isRefEntry: inReferences && !ln.isTableCellLine,
+        hadHangingCont: false,
         lineCount: 1
       });
     }
@@ -742,13 +777,15 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, pagePixels, 
 
     const lettersOnly = clean.replace(/[^A-Za-z]/g, '');
     const isAllCaps = lettersOnly.length >= 4 && lettersOnly === lettersOnly.toUpperCase();
-    const isIdentifierLine = /^(ISSN:|DOI:|Journal Homepage:|http|www\.)/i.test(clean);
+    const isIdentifierLine = !b.isRefEntry && /^(ISSN:|DOI:|Journal Homepage:|http|www\.)/i.test(clean);
 
     let type = 'paragraph';
     if (pageNum === 1 && b.fontSize >= 17 && b.y < pageH * 0.38 && b.isBold) {
       type = 'title';
     } else if (isIdentifierLine) {
       type = 'meta';
+    } else if (b.isRefEntry) {
+      type = 'reference';
     } else if (!b.isTableCellLine && b.isBold && b.lineCount <= 2 && clean.length < 130 && !b.isBulletStart) {
       type = 'heading';
     }
@@ -777,6 +814,7 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, pagePixels, 
         isAllCaps,
         isTableCell: b.isTableCellLine,
         isBullet: b.isBulletStart,
+        isReference: Boolean(b.isRefEntry),
         cssFontFamily: b.cssFontFamily,
         align,
         bgColor: colors.bgColor,
@@ -786,32 +824,53 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, pagePixels, 
     });
   });
 
-  // Compute STRICT non-overlapping vertical headroom to the next block below (leaves >= 0.55% clean buffer so Box B NEVER paints over Box A!)
+  // STRICT 2D NON-OVERLAP CLAMPING PASS (Zero horizontal OR vertical encroachment between any two blocks!)
+  // Pass A: Horizontal clamp (ensure single-line expanded boxes never overlap a neighbor to their right)
   for (let i = 0; i < blocks.length; i++) {
     const cur = blocks[i].pdfLayout;
     const curBottom = cur.yPct + cur.hPct;
+    let nearestRightX = 99.0;
+
+    for (let j = 0; j < blocks.length; j++) {
+      if (i === j) continue;
+      const other = blocks[j].pdfLayout;
+      const vertOverlap = cur.yPct < other.yPct + other.hPct - 0.15 && curBottom > other.yPct + 0.15;
+      if (vertOverlap && other.xPct > cur.xPct + 0.5 && other.xPct < nearestRightX) {
+        nearestRightX = other.xPct;
+      }
+    }
+
+    if (cur.xPct + cur.wPct > nearestRightX - 0.45) {
+      cur.wPct = Math.max(2.0, nearestRightX - cur.xPct - 0.45);
+    }
+  }
+
+  // Pass B: Vertical clamp (guarantee >= 0.45% clean gap before the next block below so NO box ever covers another!)
+  for (let i = 0; i < blocks.length; i++) {
+    const cur = blocks[i].pdfLayout;
     const curRight = cur.xPct + cur.wPct;
     let nearestNextY = 98.5;
 
     for (let j = 0; j < blocks.length; j++) {
       if (i === j) continue;
       const other = blocks[j].pdfLayout;
-      const horizOverlap = cur.xPct < other.xPct + other.wPct && curRight > other.xPct;
-      if (horizOverlap && other.yPct >= cur.yPct + 0.5 && other.yPct < nearestNextY) {
+      const horizOverlap = cur.xPct < other.xPct + other.wPct - 0.15 && curRight > other.xPct + 0.15;
+      if (horizOverlap && other.yPct >= cur.yPct + 0.45 && other.yPct < nearestNextY) {
         nearestNextY = other.yPct;
       }
     }
 
-    const realGapMaxH = Math.max(cur.hPct, nearestNextY - cur.yPct - 0.55);
-    cur.maxSafeHPct = Math.min(cur.maxSafeHPct, realGapMaxH);
-    // Also prevent initial hPct itself from overlapping the next block below!
-    if (cur.yPct + cur.hPct > nearestNextY - 0.2) {
-      cur.hPct = Math.max(0.8, nearestNextY - cur.yPct - 0.25);
-      cur.maxSafeHPct = Math.min(cur.maxSafeHPct, cur.hPct);
+    const strictMaxH = Math.max(0.8, nearestNextY - cur.yPct - 0.45);
+    if (cur.hPct > strictMaxH) {
+      cur.hPct = strictMaxH;
+    }
+    cur.maxSafeHPct = Math.min(cur.maxSafeHPct, strictMaxH);
+    if (cur.maxSafeHPct < cur.hPct) {
+      cur.maxSafeHPct = cur.hPct;
     }
   }
 
-  return { blocks, isTwoCol };
+  return { blocks, isTwoCol, inReferences };
 }
 
 /**
@@ -829,6 +888,7 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
   const pages = [];
   const allBlocks = [];
   let twoColCount = 0;
+  let inReferencesAcrossPages = false;
 
   for (let p = 1; p <= maxPages; p++) {
     if (onProgress) onProgress(p, maxPages);
@@ -842,14 +902,22 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
 
     await page.render({ canvasContext: ctx, viewport }).promise;
 
-    // Read full page pixel buffer ONCE per page for ultra-fast border & color analysis!
     const pagePixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
     const [textContent, imageRegions] = await Promise.all([
       page.getTextContent(),
       extractImageRegions(page, viewport)
     ]);
 
-    const { blocks, isTwoCol } = extractSpatialBlocks(page, textContent, viewport, p, pagePixels, imageRegions);
+    const { blocks, isTwoCol, inReferences } = extractSpatialBlocks(
+      page,
+      textContent,
+      viewport,
+      p,
+      pagePixels,
+      imageRegions,
+      inReferencesAcrossPages
+    );
+    inReferencesAcrossPages = inReferences;
     if (isTwoCol) twoColCount++;
 
     const imageUrl = canvas.toDataURL('image/jpeg', 0.88);

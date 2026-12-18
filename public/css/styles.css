@@ -1356,6 +1356,13 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   margin-top: 20px;
   padding-top: 14px;
 }
+.doc-block.block-reference {
+  font-size: 0.9em;
+  line-height: 1.55;
+  padding-left: 28px;
+  text-indent: -18px;
+  color: var(--text-secondary);
+}
 
 /* Preserved Tables */
 .academic-table-wrap { overflow-x: auto; margin: 4px 0; }
