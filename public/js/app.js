@@ -672,11 +672,13 @@ function renderVisualPdfPanes(doc, visualPages) {
       trgBox.style.fontWeight = l.isBold ? '700' : '400';
       trgBox.style.fontStyle = l.isItalic ? 'italic' : 'normal';
       trgBox.style.textAlign = l.align || 'left';
-      trgBox.style.fontFamily = l.isMono
-        ? 'var(--font-mono)'
-        : l.isSerif
-          ? 'var(--font-reading-serif)'
-          : 'var(--font-reading-sans)';
+      trgBox.style.fontFamily =
+        l.cssFontFamily ||
+        (l.isMono
+          ? 'var(--font-mono)'
+          : l.isSerif
+            ? 'var(--font-reading-serif)'
+            : 'var(--font-reading-sans)');
 
       const textVal = block.translated || block.source;
 
@@ -1358,11 +1360,13 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
       const overlays = (blocksByPage.get(page.pageNum) || [])
         .map((b) => {
           const l = b.pdfLayout;
-          const fontFam = l.isMono
-            ? '"JetBrains Mono", monospace'
-            : l.isSerif
-              ? '"Source Serif 4", Georgia, "Times New Roman", serif'
-              : 'Inter, Arial, sans-serif';
+          const fontFam =
+            l.cssFontFamily ||
+            (l.isMono
+              ? '"JetBrains Mono", monospace'
+              : l.isSerif
+                ? '"Source Serif 4", Georgia, "Times New Roman", serif'
+                : 'Calibri, "Segoe UI", Inter, Arial, sans-serif');
           const text = escapeHtml(b.translated || b.source);
           return `<div class="ov" data-bf="${l.fontSizePxAtBase}" data-bw="${l.basePageW}" style="left:${l.xPct}%;top:${l.yPct}%;width:${l.wPct}%;height:${l.hPct}%;background:${l.bgColor};color:${l.textColor};font-weight:${l.isBold ? 700 : 400};font-style:${l.isItalic ? 'italic' : 'normal'};text-align:${l.align};font-family:${fontFam};">${text}</div>`;
         })

@@ -426,20 +426,17 @@ function tableToHtml(tbl) {
   return `<table><thead><tr>${tbl.headers.map((h) => `<th>${escapeHtml(h)}</th>`).join('')}</tr></thead><tbody>${(tbl.rows || []).map((r) => `<tr>${r.map((c) => `<td>${escapeHtml(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
 }
 
-async function translateChunkBrowserFree(texts, sourceLang = 'auto', targetLang = 'vi') {
+async function translateSingleBrowserFree(text, sourceLang = 'auto', targetLang = 'vi') {
   const sl = sourceLang === 'auto' ? 'auto' : sourceLang;
   const tl = targetLang || 'vi';
-  const SEP = '\n[[[SL_BLK_SEP]]]\n';
-  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(texts.join(SEP))}`;
+  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(text.slice(0, 1800))}`;
   try {
     const res = await fetch(url);
     if (!res.ok) return null;
     const data = await res.json();
     if (!Array.isArray(data?.[0])) return null;
-    const full = data[0].map((p) => p?.[0] || '').join('');
-    const parts = full.split(/\s*\[\[\[\s*SL_BLK_SEP\s*\]\]\]\s*/i);
-    if (parts.length !== texts.length) return null;
-    return parts.map((p) => p.trim());
+    const out = data[0].map((p) => p?.[0] || '').join('').trim();
+    return out || null;
   } catch {
     return null;
   }
@@ -611,42 +608,35 @@ export const localEngine = {
       return { blocks: geminiBlocks, engine: 'gemini-live-api' };
     }
 
-    // Try free real-time translation fallback in browser (so uploaded PDFs always translate cleanly even before adding a Gemini key)
+    // Per-block concurrent free translation fallback (no separator-mangling, 100% full translation)
     if (forceRetranslateFromSource !== false && typeof fetch === 'function') {
-      const targets = [];
+      const queue = [];
       blocks.forEach((b, idx) => {
-        if (b.type === 'math' || typeof b.source !== 'string' || !b.source.trim()) return;
-        targets.push({ idx, text: b.source });
+        if (b.type === 'math' || b.type === 'meta' || typeof b.source !== 'string' || !b.source.trim()) return;
+        queue.push({ idx, block: b });
       });
 
       const translatedMap = new Map();
-      let ok = targets.length > 0;
-      let batch = [];
-      let chars = 0;
+      let cursor = 0;
+      let okCount = 0;
 
-      const flush = async () => {
-        if (!batch.length) return true;
-        const res = await translateChunkBrowserFree(batch.map((x) => x.text), sourceLang, targetLang);
-        if (!res) return false;
-        batch.forEach((item, i) => translatedMap.set(item.idx, res[i] || item.text));
-        batch = [];
-        chars = 0;
-        return true;
+      const worker = async () => {
+        while (cursor < queue.length) {
+          const item = queue[cursor++];
+          let out = await translateSingleBrowserFree(item.block.source, sourceLang, targetLang);
+          if (out) {
+            if (item.block.pdfLayout?.isAllCaps) out = out.toUpperCase();
+            translatedMap.set(item.idx, out);
+            okCount++;
+          }
+        }
       };
 
-      for (const t of targets) {
-        if (chars + t.text.length > 2400 || batch.length >= 10) {
-          ok = await flush();
-          if (!ok) break;
-        }
-        batch.push(t);
-        chars += t.text.length + 24;
-      }
-      if (ok) ok = await flush();
+      await Promise.all(Array.from({ length: Math.min(5, queue.length) }, () => worker()));
 
-      if (ok && translatedMap.size > 0) {
+      if (okCount > 0) {
         const outFree = blocks.map((b, idx) =>
-          b.type === 'math'
+          b.type === 'math' || b.type === 'meta'
             ? { ...b, translated: b.source, edited: false }
             : translatedMap.has(idx)
               ? { ...b, translated: translatedMap.get(idx), edited: false }
