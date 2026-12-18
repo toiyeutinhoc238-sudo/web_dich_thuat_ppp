@@ -180,10 +180,18 @@
               </svg>
             </button>
             <div class="dropdown-menu" id="exportMenu">
-              <div class="dropdown-label">Định dạng bản dịch</div>
+              <div class="dropdown-label">Định dạng bản dịch chuẩn bài báo</div>
               <button class="dropdown-item" data-export="pdf">
-                <span class="item-title">PDF (Giữ nguyên bố cục)</span>
-                <span class="item-sub">Bảo toàn bảng biểu, trích dẫn & công thức LaTeX</span>
+                <span class="item-title">PDF 1 cột (Giữ bố cục + LaTeX)</span>
+                <span class="item-sub">Tối ưu đọc & in ấn báo cáo, luận văn</span>
+              </button>
+              <button class="dropdown-item" data-export="pdf-2col">
+                <span class="item-title">PDF 2 cột chuẩn Paper (IEEE / arXiv)</span>
+                <span class="item-sub">Tái tạo bố cục 2 cột như bài báo khoa học gốc</span>
+              </button>
+              <button class="dropdown-item" data-export="latex">
+                <span class="item-title">Mã nguồn LaTeX (.TEX — Overleaf)</span>
+                <span class="item-sub">Giữ nguyên documentclass & gói ngôn ngữ chuẩn RosetTeX</span>
               </button>
               <button class="dropdown-item" data-export="docx">
                 <span class="item-title">Word (.DOCX / .DOC)</span>
@@ -306,6 +314,14 @@
             </svg>
             <span>Glossary</span>
             <span class="badge-soft" id="toolbarGlossaryCount">7</span>
+          </button>
+
+          <button class="btn-audit" id="openAuditBtn" title="Kiểm tra tự động LaTeX, số liệu, Glossary & tràn bố cục (kiểu rosettex check)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+              <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+              <polyline points="22 4 12 14.01 9 11.01" />
+            </svg>
+            <span id="auditBadgeText">Kiểm tra: 100%</span>
           </button>
         </div>
 
@@ -503,12 +519,12 @@
             </svg>
           </div>
           <h4>Kéo thả file vào đây hoặc <span class="text-accent">chọn từ máy tính</span></h4>
-          <p>Hỗ trợ <strong>PDF (kể cả paper 2 cột)</strong>, DOCX, TXT, Markdown (.md)</p>
+          <p>Hỗ trợ <strong>Mã nguồn LaTeX (.tex)</strong>, <strong>PDF 2 cột</strong>, DOCX, TXT, Markdown (.md)</p>
           <div class="format-chips">
+            <span>LaTeX (.tex)</span>
             <span>PDF 2-Column</span>
             <span>DOCX</span>
             <span>Markdown</span>
-            <span>LaTeX Math</span>
           </div>
         </div>
 
@@ -669,6 +685,28 @@
       </form>
     </div>
   </div>
+
+  <!-- =========================================================
+       DRAWER: Automated Quality Audit (ScholarCheck / rosettex check)
+  ========================================================== -->
+  <aside class="side-drawer hidden" id="auditDrawer" aria-label="Kiểm tra chất lượng bản dịch học thuật">
+    <div class="drawer-header">
+      <div>
+        <span class="ai-spark-badge">ScholarCheck · Auto Validation</span>
+        <h3>Kiểm tra chất lượng & Bố cục</h3>
+        <p class="drawer-sub">Tự động rà soát LaTeX, trích dẫn, số liệu, Glossary & độ dài tràn cột</p>
+      </div>
+      <button class="icon-btn" id="closeAuditDrawerBtn" aria-label="Đóng">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M18 6 6 18M6 6l12 12" />
+        </svg>
+      </button>
+    </div>
+    <div class="drawer-body" id="auditDrawerBody"></div>
+    <div class="drawer-footer">
+      <button class="btn-primary btn-full" id="rerunAuditBtn">Chạy kiểm tra lại ngay</button>
+    </div>
+  </aside>
 
   <!-- Toast Notification -->
   <div class="toast-container" id="toastContainer" aria-live="polite"></div>

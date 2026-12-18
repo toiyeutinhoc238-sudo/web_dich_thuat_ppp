@@ -1,0 +1,424 @@
+/**
+ * RosetTeX-Inspired Academic Translation Pipeline
+ * Inspired by 20235106-huynk/rosettex:
+ * 1. Deterministic Placeholder Masking (Math, Citations, Cross-Refs, URLs)
+ * 2. Native .tex Source Parsing & Overleaf-ready .tex Reconstruction
+ * 3. 19+ Academic Languages with Language-Specific Scholarly Style Guides
+ * 4. Automated Translation Quality Audit (`ScholarCheck` — inspired by `rosettex check`)
+ */
+
+export const LANGUAGES_19 = [
+  { code: 'vi', label: 'Tiếng Việt (Vietnamese)' },
+  { code: 'en', label: 'English (Tiếng Anh)' },
+  { code: 'zh', label: '中文 简体 (Chinese Simplified)' },
+  { code: 'zh-TW', label: '繁體中文 (Chinese Traditional)' },
+  { code: 'ja', label: '日本語 (Japanese)' },
+  { code: 'ko', label: '한국어 (Korean)' },
+  { code: 'fr', label: 'Français (French)' },
+  { code: 'de', label: 'Deutsch (German)' },
+  { code: 'es', label: 'Español (Spanish)' },
+  { code: 'it', label: 'Italiano (Italian)' },
+  { code: 'pt', label: 'Português (Portuguese)' },
+  { code: 'ru', label: 'Русский (Russian)' },
+  { code: 'ar', label: 'العربية (Arabic)' },
+  { code: 'hi', label: 'हिन्दी (Hindi)' },
+  { code: 'th', label: 'ไทย (Thai)' },
+  { code: 'id', label: 'Bahasa Indonesia' },
+  { code: 'pl', label: 'Polski (Polish)' },
+  { code: 'nl', label: 'Nederlands (Dutch)' },
+  { code: 'tr', label: 'Türkçe (Turkish)' }
+];
+
+export const LANGUAGE_STYLE_GUIDES = {
+  vi: [
+    'Use formal Vietnamese academic register (e.g., "Chúng tôi đề xuất", "Kết quả thực nghiệm cho thấy", "độ chính xác", "ý nghĩa thống kê").',
+    'Never translate author surnames, model/dataset proper nouns (e.g., Transformer, ResNet, ImageNet, WMT, BLEU, SOFA), or code identifiers.',
+    'Preserve decimal points and numeric precision exactly as in the source (e.g., 28.4, p < 0.05, 95% CI).',
+    'Keep a clean single space around inline placeholders and citations (e.g., "ma trận ⟦MATH_1⟧ ⟦CITE_1⟧").',
+    'Keep paragraph length close to the source (aim for 1.0x–1.35x) so 2-column academic page layouts do not overflow.'
+  ].join(' '),
+  en: 'Use concise, idiomatic peer-reviewed English scholarly prose (IEEE/Nature/ACL register). Keep math, citations, and numeric precision untouched.',
+  zh: '使用规范的中文学术论文书面语（如"本文提出""实验结果表明"），数学符号与中文之间保留适当间距，专有名词与模型名保留英文原名。',
+  'zh-TW': '使用台灣/繁體學術期刊標準用語，保留模型與資料集英文原名及所有數學公式與引用標記。',
+  ja: '学術論文の常体（「である」調）を使用し、専門用語は学会標準訳または英語併記とする。数式・引用・数値は厳密に保持すること。',
+  ko: '학술 논문 문어체(~한다, ~이다)를 사용하고, 모델명·데이터셋명 및 모든 수식·인용·수치를 원문 그대로 보존하십시오.',
+  fr: 'Utilisez un registre académique français rigoureux (nous proposons, les résultats montrent), respectez la typographie scientifique et préservez strictement les formules et citations.',
+  de: 'Verwenden Sie präzise deutsche Wissenschaftssprache (Passiv/Wir-Form konsistent), behalten Sie Fachnamen, Formeln, Zahlen und Zitate exakt bei.',
+  es: 'Utilice registro académico formal en español científico, manteniendo intactos nombres propios, modelos, cifras, fórmulas y citas.'
+};
+
+export function getStyleGuideForLanguage(langCode) {
+  return (
+    LANGUAGE_STYLE_GUIDES[langCode] ||
+    `Use rigorous, peer-reviewed academic prose in the target language (${langCode}). Never translate proper nouns, model names, dataset names, or author surnames. Keep every placeholder token, number, and citation exact.`
+  );
+}
+
+/* ==========================================================================
+   1. DETERMINISTIC PLACEHOLDER MASKING & RESTORATION (RosetTeX Sheet Isolation)
+   ========================================================================== */
+export function maskAcademicPlaceholders(text) {
+  let masked = String(text || '');
+  const map = [];
+
+  const register = (prefix, regex) => {
+    masked = masked.replace(regex, (match) => {
+      const idx = map.length + 1;
+      const token = `⟦${prefix}_${idx}⟧`;
+      map.push({ token, value: match, kind: prefix });
+      return token;
+    });
+  };
+
+  // Order matters: display math -> inline math -> LaTeX refs/cites -> bracket citations -> URLs
+  register('DMATH', /\$\$[\s\S]+?\$\$/g);
+  register('DMATH', /\\\[[\s\S]+?\\\]/g);
+  register('MATH', /\\\([\s\S]+?\\\)/g);
+  register('MATH', /\$[^$\n]+?\$/g);
+  register('CITE', /\\cite[a-zA-Z*]*\{[^}]+\}/g);
+  register('REF', /\\(?:eq)?ref\{[^}]+\}|\\label\{[^}]+\}/g);
+  register('CITE', /\[\d+(?:[\s,–-]+\d+)*\]/g);
+  register('URL', /https?:\/\/[^\s)]+/g);
+
+  return { masked, map };
+}
+
+export function restoreAcademicPlaceholders(translatedText, map = []) {
+  let out = String(translatedText || '');
+  // Restore in reverse order to avoid nested collisions
+  for (let i = map.length - 1; i >= 0; i--) {
+    const { token, value } = map[i];
+    out = out.split(token).join(value);
+  }
+  return out;
+}
+
+/* ==========================================================================
+   2. NATIVE .TEX SOURCE PARSER & OVERLEAF-READY .TEX RECONSTRUCTION
+   ========================================================================== */
+function makeId(prefix = 'tex') {
+  return `${prefix}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+export function isLatexSourceText(raw) {
+  const s = String(raw || '');
+  return /\\documentclass|\\begin\{document\}|\\section\{|\\begin\{abstract\}/.test(s);
+}
+
+export function parseLatexSource(rawTex, fileName = 'paper.tex') {
+  const tex = String(rawTex || '').replace(/\r\n/g, '\n');
+
+  // Split preamble and document body
+  const beginDocIdx = tex.indexOf('\\begin{document}');
+  const endDocIdx = tex.lastIndexOf('\\end{document}');
+  const preamble = beginDocIdx >= 0 ? tex.slice(0, beginDocIdx).trim() : '';
+  let body =
+    beginDocIdx >= 0
+      ? tex.slice(beginDocIdx + '\\begin{document}'.length, endDocIdx >= 0 ? endDocIdx : undefined)
+      : tex;
+
+  // Strip full-line LaTeX comments
+  body = body
+    .split('\n')
+    .filter((l) => !l.trim().startsWith('%'))
+    .join('\n');
+
+  const blocks = [];
+
+  const titleMatch = tex.match(/\\title\{([\s\S]*?)\}/);
+  const titleText = titleMatch ? titleMatch[1].replace(/\s+/g, ' ').trim() : fileName.replace(/\.tex$/i, '');
+  blocks.push({ id: makeId('t'), type: 'title', source: titleText, translated: '', edited: false });
+
+  const authorMatch = tex.match(/\\author\{([\s\S]*?)\}/);
+  if (authorMatch) {
+    const cleanAuthor = authorMatch[1].replace(/\\and/g, ', ').replace(/\\[a-zA-Z]+\{([^}]*)\}/g, '$1').replace(/\s+/g, ' ').trim();
+    blocks.push({ id: makeId('m'), type: 'meta', source: cleanAuthor, translated: cleanAuthor, edited: false });
+  }
+
+  // Extract abstract if present
+  const absMatch = body.match(/\\begin\{abstract\}([\s\S]*?)\\end\{abstract\}/);
+  if (absMatch) {
+    blocks.push({ id: makeId('h'), type: 'heading', level: 2, source: 'Abstract', translated: '', edited: false });
+    blocks.push({
+      id: makeId('p'),
+      type: 'paragraph',
+      source: absMatch[1].replace(/\s+/g, ' ').trim(),
+      translated: '',
+      edited: false
+    });
+    body = body.replace(absMatch[0], '\n');
+  }
+
+  // Remove \maketitle, \title{}, \author{} from body stream
+  body = body
+    .replace(/\\maketitle/g, '')
+    .replace(/\\title\{[\s\S]*?\}/g, '')
+    .replace(/\\author\{[\s\S]*?\}/g, '')
+    .replace(/\\date\{[\s\S]*?\}/g, '');
+
+  // Tokenize sections, equations, and paragraphs in order
+  const tokenRegex =
+    /\\(sub)?section\*?\{([^}]+)\}|\\begin\{(equation\*?|align\*?)\}([\s\S]*?)\\end\{\3\}/g;
+
+  let lastIdx = 0;
+  let m;
+
+  const pushProseChunks = (chunk) => {
+    const paras = chunk
+      .split(/\n\s*\n/)
+      .map((p) => p.replace(/\s+/g, ' ').trim())
+      .filter((p) => p.length > 2 && !/^\\(bibliography|bibliographystyle|usepackage|vspace|hspace|newpage|clearpage)/.test(p));
+    for (const p of paras) {
+      blocks.push({ id: makeId('p'), type: 'paragraph', source: p, translated: '', edited: false });
+    }
+  };
+
+  while ((m = tokenRegex.exec(body)) !== null) {
+    if (m.index > lastIdx) {
+      pushProseChunks(body.slice(lastIdx, m.index));
+    }
+    if (m[2]) {
+      // Section or subsection
+      blocks.push({
+        id: makeId('h'),
+        type: 'heading',
+        level: m[1] ? 3 : 2,
+        source: m[2].trim(),
+        translated: '',
+        edited: false
+      });
+    } else if (m[4]) {
+      // Display equation environment
+      const eq = `$$${m[4].trim()}$$`;
+      blocks.push({ id: makeId('math'), type: 'math', source: eq, translated: eq, edited: false });
+    }
+    lastIdx = tokenRegex.lastIndex;
+  }
+
+  if (lastIdx < body.length) {
+    pushProseChunks(body.slice(lastIdx));
+  }
+
+  const isTwoCol = /twocolumn|IEEEtran|neurips|icml|acl|cvpr/i.test(preamble);
+
+  return {
+    title: titleText,
+    sourceType: 'tex',
+    sourceMeta: {
+      fileName,
+      pages: Math.max(1, Math.ceil(rawTex.length / 3200)),
+      layout: isTwoCol ? '2-column' : 'single-column',
+      citationId: 'LaTeX Source (.tex)',
+      texPreamble: preamble
+    },
+    blocks
+  };
+}
+
+export function exportTranslatedLatex(doc) {
+  const isTwoCol = doc?.sourceMeta?.layout === '2-column';
+  const lang = doc?.targetLang || 'vi';
+  const originalPreamble = doc?.sourceMeta?.texPreamble;
+
+  const langHeader =
+    lang === 'vi'
+      ? '% Compile with XeLaTeX or LuaLaTeX on Overleaf for crisp Vietnamese diacritics\n\\usepackage[utf8]{inputenc}\n\\usepackage[vietnamese]{babel}\n'
+      : lang === 'zh' || lang === 'zh-TW' || lang === 'ja' || lang === 'ko'
+        ? '% Compile with XeLaTeX on Overleaf for CJK typography\n\\usepackage{xeCJK}\n'
+        : '% Compile with XeLaTeX / pdfLaTeX on Overleaf\n\\usepackage[utf8]{inputenc}\n';
+
+  const preamble = originalPreamble
+    ? `${originalPreamble}\n${langHeader}`
+    : [
+        `\\documentclass[${isTwoCol ? 'twocolumn,' : ''}10pt]{article}`,
+        langHeader.trim(),
+        '\\usepackage{amsmath, amssymb, booktabs, hyperref}',
+        '\\usepackage[margin=2.1cm]{geometry}'
+      ].join('\n');
+
+  const titleBlk = (doc.blocks || []).find((b) => b.type === 'title');
+  const metaBlk = (doc.blocks || []).find((b) => b.type === 'meta');
+
+  const bodyLines = [
+    `\\title{${titleBlk ? titleBlk.translated || titleBlk.source : doc.title || 'Translated Paper'}}`,
+    metaBlk ? `\\author{${metaBlk.translated || metaBlk.source}}` : '\\author{ScholarLingo Academic Translation}',
+    '\\date{}',
+    '\\begin{document}',
+    '\\maketitle',
+    ''
+  ];
+
+  for (const b of doc.blocks || []) {
+    if (b.type === 'title' || b.type === 'meta') continue;
+    const val = b.translated || b.source;
+
+    if (b.type === 'heading') {
+      bodyLines.push(b.level === 3 ? `\\subsection{${val}}` : `\\section{${val}}`, '');
+    } else if (b.type === 'math') {
+      const inner = String(val).trim().replace(/^\$\$/, '').replace(/\$\$$/, '').trim();
+      bodyLines.push('\\begin{equation}', `  ${inner}`, '\\end{equation}', '');
+    } else if (b.type === 'table' && val && Array.isArray(val.headers)) {
+      const cols = 'l'.repeat(val.headers.length);
+      bodyLines.push(
+        '\\begin{table}[h]',
+        '\\centering',
+        `\\begin{tabular}{${cols}}`,
+        '\\toprule',
+        `${val.headers.join(' & ')} \\\\`,
+        '\\midrule',
+        ...(val.rows || []).map((r) => `${r.join(' & ')} \\\\`),
+        '\\bottomrule',
+        '\\end{tabular}',
+        '\\end{table}',
+        ''
+      );
+    } else if (b.type === 'footnote') {
+      bodyLines.push(`% Footnote / References\n\\noindent\\footnotesize{${val}}\n\\normalsize`, '');
+    } else {
+      bodyLines.push(String(val || ''), '');
+    }
+  }
+
+  bodyLines.push('\\end{document}');
+  return `${preamble}\n\n${bodyLines.join('\n')}\n`;
+}
+
+/* ==========================================================================
+   3. AUTOMATED QUALITY AUDIT (`ScholarCheck` — inspired by `rosettex check`)
+   ========================================================================== */
+function extractNumbers(text) {
+  // Strip math & citations before extracting prose numbers
+  const stripped = String(text || '')
+    .replace(/\$\$[\s\S]+?\$\$/g, ' ')
+    .replace(/\$[^$\n]+?\$/g, ' ')
+    .replace(/\[\d+(?:[\s,–-]+\d+)*\]/g, ' ');
+  return stripped.match(/\b\d+(?:[.,]\d+)?%?\b/g) || [];
+}
+
+function extractProtectedTokens(text) {
+  const s = String(text || '');
+  return {
+    math: s.match(/\$\$[\s\S]+?\$\$|\$[^$\n]+?\$/g) || [],
+    cites: s.match(/\\cite[a-zA-Z*]*\{[^}]+\}|\[\d+(?:[\s,–-]+\d+)*\]/g) || []
+  };
+}
+
+export function runQualityAudit(doc, glossary = []) {
+  const blocks = doc?.blocks || [];
+  const issues = [];
+  let totalChecks = 0;
+  let passedChecks = 0;
+
+  blocks.forEach((block, index) => {
+    if (block.type === 'meta' || block.type === 'table') return;
+    const src = String(block.source || '');
+    const trg = String(block.translated || '');
+    if (!src.trim()) return;
+
+    // 1. LaTeX Math & Citation Integrity
+    const srcProt = extractProtectedTokens(src);
+    const trgProt = extractProtectedTokens(trg);
+
+    if (srcProt.math.length > 0) {
+      totalChecks++;
+      const missingMath = srcProt.math.filter((m) => !trg.includes(m));
+      if (missingMath.length > 0) {
+        issues.push({
+          blockId: block.id,
+          blockIndex: index + 1,
+          severity: 'error',
+          category: 'LaTeX Math',
+          message: `Thiếu hoặc bị biến đổi công thức: ${missingMath[0]}`
+        });
+      } else {
+        passedChecks++;
+      }
+    }
+
+    if (srcProt.cites.length > 0) {
+      totalChecks++;
+      const missingCites = srcProt.cites.filter((c) => !trg.includes(c));
+      if (missingCites.length > 0) {
+        issues.push({
+          blockId: block.id,
+          blockIndex: index + 1,
+          severity: 'error',
+          category: 'Trích dẫn',
+          message: `Thiếu ký hiệu trích dẫn ${missingCites.join(', ')} trong bản dịch.`
+        });
+      } else {
+        passedChecks++;
+      }
+    }
+
+    // 2. Numeric Parity Check
+    const srcNums = extractNumbers(src);
+    if (srcNums.length > 0 && block.type === 'paragraph') {
+      totalChecks++;
+      const missingNums = srcNums.filter((n) => !trg.includes(n));
+      if (missingNums.length > 0) {
+        issues.push({
+          blockId: block.id,
+          blockIndex: index + 1,
+          severity: 'warn',
+          category: 'Số liệu',
+          message: `Số liệu ở bản gốc chưa xuất hiện khớp trong bản dịch: ${missingNums.slice(0, 3).join(', ')}`
+        });
+      } else {
+        passedChecks++;
+      }
+    }
+
+    // 3. Glossary Compliance Check
+    if (Array.isArray(glossary) && glossary.length > 0 && block.type === 'paragraph') {
+      for (const g of glossary) {
+        if (!g.source) continue;
+        const esc = g.source.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const re = new RegExp(`\\b${esc}\\b`, 'i');
+        if (re.test(src)) {
+          totalChecks++;
+          const expected = g.mode === 'keep' ? g.source : (g.target || g.source);
+          if (!trg.toLowerCase().includes(expected.toLowerCase())) {
+            issues.push({
+              blockId: block.id,
+              blockIndex: index + 1,
+              severity: 'warn',
+              category: 'Glossary',
+              message: `Thuật ngữ "${g.source}" cần được hiển thị là "${expected}".`
+            });
+          } else {
+            passedChecks++;
+          }
+        }
+      }
+    }
+
+    // 4. Layout Overflow / Length Ratio Check (critical for 2-column paper preservation)
+    if (block.type === 'paragraph' && src.length >= 90) {
+      totalChecks++;
+      const ratio = trg.length / src.length;
+      if (ratio > 1.65) {
+        issues.push({
+          blockId: block.id,
+          blockIndex: index + 1,
+          severity: 'warn',
+          category: 'Tràn bố cục',
+          message: `Bản dịch dài gấp ${ratio.toFixed(2)}× bản gốc — có nguy cơ tràn cột PDF 2 cột. Nên rút gọn hoặc chọn văn phong "Tóm tắt súc tích".`
+        });
+      } else if (ratio < 0.45) {
+        issues.push({
+          blockId: block.id,
+          blockIndex: index + 1,
+          severity: 'warn',
+          category: 'Thiếu ý',
+          message: `Bản dịch chỉ dài ${(ratio * 100).toFixed(0)}% bản gốc — kiểm tra xem có bị sót câu không.`
+        });
+      } else {
+        passedChecks++;
+      }
+    }
+  });
+
+  const score = totalChecks === 0 ? 100 : Math.round((passedChecks / totalChecks) * 100);
+  return { score, totalChecks, passedChecks, issues };
+}

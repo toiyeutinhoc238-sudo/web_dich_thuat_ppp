@@ -13,6 +13,11 @@ import {
   summarizeDocumentWithGemini,
   explainTermWithGemini
 } from './gemini-client.js';
+import {
+  isLatexSourceText,
+  parseLatexSource,
+  exportTranslatedLatex
+} from './rosettex-pipeline.js';
 
 const STORAGE_KEY = 'scholarlingo_store_v1';
 
@@ -483,11 +488,18 @@ export const localEngine = {
   },
 
   async parseText(text) {
+    if (isLatexSourceText(text)) {
+      const parsed = parseLatexSource(text, 'pasted_source.tex');
+      return { blocks: parsed.blocks, isTex: true, texMeta: parsed.sourceMeta };
+    }
     return { blocks: parseAcademicText(text) };
   },
 
   async uploadFile({ fileName, plainText, pages, layout }) {
     const ext = (fileName || 'paper.pdf').split('.').pop().toLowerCase();
+    if ((ext === 'tex' || isLatexSourceText(plainText)) && plainText && plainText.trim()) {
+      return parseLatexSource(plainText, fileName || 'paper.tex');
+    }
     const text =
       plainText && plainText.trim()
         ? plainText
@@ -644,6 +656,11 @@ export const localEngine = {
 
   async exportDocument(doc, format) {
     const safeName = (doc?.title || 'academic-translation').replace(/[^a-zA-Z0-9\u00C0-\u024F\u1E00-\u1EFF_-]+/g, '_').slice(0, 60);
+
+    if (format === 'latex') {
+      const content = exportTranslatedLatex(doc);
+      return { filename: `${safeName}_${doc?.targetLang || 'vi'}.tex`, mime: 'application/x-tex;charset=utf-8', content };
+    }
 
     if (format === 'markdown') {
       const content = (doc.blocks || [])

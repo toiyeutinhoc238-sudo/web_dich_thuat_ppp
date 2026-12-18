@@ -9,6 +9,7 @@ import {
   testGeminiConnection
 } from './gemini-client.js';
 import { extractPdfFile, extractDocxFile } from './doc-extractor.js';
+import { LANGUAGES_19, runQualityAudit } from './rosettex-pipeline.js';
 
 const SAMPLE_PASTE_PAPER = `# Retrieval-Augmented Generation for Knowledge-Intensive Academic QA
 
@@ -92,6 +93,12 @@ const els = {
   domainSelect: $('domainSelect'),
   toneSelect: $('toneSelect'),
   openGlossaryBtn: $('openGlossaryBtn'),
+  openAuditBtn: $('openAuditBtn'),
+  auditBadgeText: $('auditBadgeText'),
+  auditDrawer: $('auditDrawer'),
+  closeAuditDrawerBtn: $('closeAuditDrawerBtn'),
+  auditDrawerBody: $('auditDrawerBody'),
+  rerunAuditBtn: $('rerunAuditBtn'),
   syncScrollCheckbox: $('syncScrollCheckbox'),
   translateBtn: $('translateBtn'),
 
@@ -197,6 +204,7 @@ function sourceTypeLabel(type) {
   const map = {
     'pdf-2col': 'PDF 2 cột',
     pdf: 'PDF',
+    tex: 'LaTeX (.tex)',
     docx: 'DOCX',
     arxiv: 'arXiv',
     doi: 'DOI',
@@ -550,6 +558,8 @@ function renderWorkspacePanes() {
     attachBlockInteractions(trgEl, block, 'target');
     els.targetPane.appendChild(trgEl);
   }
+
+  refreshQualityAuditBadge();
 }
 
 /* ==========================================================================
@@ -1049,21 +1059,21 @@ function triggerDownload(filename, content, mime) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function exportLayoutPreservedPdf(doc) {
+function exportLayoutPreservedPdf(doc, twoColumn = false) {
   const htmlBlocks = (doc.blocks || [])
     .map((b) => {
       const val = b.translated || b.source;
-      if (b.type === 'title') return `<h1>${escapeHtml(val)}</h1>`;
-      if (b.type === 'meta') return `<p class="meta">${escapeHtml(val)}</p>`;
+      if (b.type === 'title') return `<h1 class="span-all">${escapeHtml(val)}</h1>`;
+      if (b.type === 'meta') return `<p class="meta span-all">${escapeHtml(val)}</p>`;
       if (b.type === 'heading') return `<h2>${escapeHtml(val)}</h2>`;
       if (b.type === 'math') return `<div class="math-box">${renderLatex(val, true)}</div>`;
-      if (b.type === 'table') return renderTableHtml(val, false);
-      if (b.type === 'footnote') return `<div class="footnote">${renderRichAcademicText(val)}</div>`;
+      if (b.type === 'table') return `<div class="${twoColumn ? 'span-all' : ''}">${renderTableHtml(val, false)}</div>`;
+      if (b.type === 'footnote') return `<div class="footnote span-all">${renderRichAcademicText(val)}</div>`;
       return `<p>${renderRichAcademicText(val)}</p>`;
     })
     .join('\n');
 
-  const win = window.open('', '_blank', 'width=920,height=780');
+  const win = window.open('', '_blank', 'width=960,height=800');
   if (!win) {
     showToast('Trình duyệt đang chặn cửa sổ in PDF — vui lòng cho phép popup');
     return;
@@ -1073,28 +1083,30 @@ function exportLayoutPreservedPdf(doc) {
   <html lang="vi">
   <head>
     <meta charset="utf-8" />
-    <title>${escapeHtml(doc.title)} — ScholarLingo PDF</title>
+    <title>${escapeHtml(doc.title)} — ScholarLingo ${twoColumn ? '2-Column Paper' : 'PDF'}</title>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
     <style>
-      @page { margin: 2.2cm; size: A4; }
-      body { font-family: Georgia, "Times New Roman", serif; color: #161B26; line-height: 1.65; font-size: 11.5pt; max-width: 740px; margin: 0 auto; padding: 24px; }
-      h1 { font-size: 19pt; color: #1E3A8A; margin: 0 0 8px; line-height: 1.25; }
-      h2 { font-size: 13.5pt; color: #1E3A8A; margin: 20px 0 8px; border-bottom: 1px solid #E2E8F0; padding-bottom: 4px; }
-      p { text-align: justify; margin: 0 0 11px; }
-      .meta { font-family: system-ui, sans-serif; font-size: 9.5pt; color: #525C70; margin-bottom: 18px; }
-      .math-box { background: #F8FAFC; border-left: 3px solid #2E51A2; padding: 12px 16px; margin: 14px 0; text-align: center; }
-      .academic-table { width: 100%; border-collapse: collapse; margin: 14px 0; font-family: system-ui, sans-serif; font-size: 9.5pt; }
-      .academic-table th, .academic-table td { border: 1px solid #CBD5E1; padding: 6px 8px; }
+      @page { margin: ${twoColumn ? '1.6cm' : '2.2cm'}; size: A4; }
+      body { font-family: Georgia, "Times New Roman", serif; color: #161B26; line-height: ${twoColumn ? '1.48' : '1.65'}; font-size: ${twoColumn ? '9.8pt' : '11.5pt'}; max-width: ${twoColumn ? '860px' : '740px'}; margin: 0 auto; padding: 20px; }
+      .paper-body { ${twoColumn ? 'column-count: 2; column-gap: 22px;' : ''} }
+      .span-all { column-span: all; }
+      h1 { font-size: ${twoColumn ? '16pt' : '19pt'}; color: #1E3A8A; margin: 0 0 6px; line-height: 1.25; text-align: ${twoColumn ? 'center' : 'left'}; }
+      h2 { font-size: ${twoColumn ? '11pt' : '13.5pt'}; color: #1E3A8A; margin: 14px 0 6px; border-bottom: 1px solid #E2E8F0; padding-bottom: 3px; break-after: avoid; }
+      p { text-align: justify; margin: 0 0 9px; }
+      .meta { font-family: system-ui, sans-serif; font-size: 9pt; color: #525C70; margin-bottom: 16px; text-align: ${twoColumn ? 'center' : 'left'}; }
+      .math-box { background: #F8FAFC; border-left: 2.5px solid #2E51A2; padding: 9px 12px; margin: 10px 0; text-align: center; break-inside: avoid; }
+      .academic-table { width: 100%; border-collapse: collapse; margin: 12px 0; font-family: system-ui, sans-serif; font-size: 9pt; break-inside: avoid; }
+      .academic-table th, .academic-table td { border: 1px solid #CBD5E1; padding: 5px 7px; }
       .academic-table th { background: #EEF2FF; color: #1E3A8A; text-align: left; }
       .cite-pill { color: #2E51A2; font-weight: 600; font-size: 0.9em; }
-      .footnote { font-size: 9pt; color: #475569; border-top: 1px dashed #CBD5E1; padding-top: 10px; margin-top: 20px; }
+      .footnote { font-size: 8.5pt; color: #475569; border-top: 1px dashed #CBD5E1; padding-top: 8px; margin-top: 16px; }
       .math-frac { display: inline-flex; flex-direction: column; align-items: center; vertical-align: middle; margin: 0 3px; }
       .math-frac .num { border-bottom: 1px solid #111; padding: 0 3px; }
     </style>
   </head>
   <body>
-    ${htmlBlocks}
-    <script>window.onload = () => setTimeout(() => window.print(), 300);</script>
+    <div class="paper-body">${htmlBlocks}</div>
+    <script>window.onload = () => setTimeout(() => window.print(), 350);</script>
   </body>
   </html>`);
   win.document.close();
@@ -1104,8 +1116,8 @@ async function handleExport(format) {
   if (!state.activeDoc) return;
   els.exportDropdown.classList.remove('open');
 
-  if (format === 'pdf') {
-    exportLayoutPreservedPdf(state.activeDoc);
+  if (format === 'pdf' || format === 'pdf-2col') {
+    exportLayoutPreservedPdf(state.activeDoc, format === 'pdf-2col');
     return;
   }
 
@@ -1490,9 +1502,107 @@ function bindApiSettingsEvents() {
   });
 }
 
+function populate19Languages() {
+  els.sourceLangSelect.innerHTML =
+    `<option value="auto">Tự động nhận diện (19+ ngôn ngữ)</option>` +
+    LANGUAGES_19.map((l) => `<option value="${l.code}">${escapeHtml(l.label)}</option>`).join('');
+  els.targetLangSelect.innerHTML = LANGUAGES_19.map(
+    (l) => `<option value="${l.code}">${escapeHtml(l.label)}</option>`
+  ).join('');
+}
+
+function refreshQualityAuditBadge() {
+  if (!state.activeDoc || !els.openAuditBtn) return;
+  const audit = runQualityAudit(state.activeDoc, state.glossary);
+  const errors = audit.issues.filter((i) => i.severity === 'error').length;
+  const warns = audit.issues.filter((i) => i.severity === 'warn').length;
+
+  els.openAuditBtn.classList.remove('has-warn', 'has-error');
+  if (errors > 0) {
+    els.openAuditBtn.classList.add('has-error');
+    els.auditBadgeText.textContent = `Kiểm tra: ${errors} lỗi`;
+  } else if (warns > 0) {
+    els.openAuditBtn.classList.add('has-warn');
+    els.auditBadgeText.textContent = `Kiểm tra: ${warns} lưu ý`;
+  } else {
+    els.auditBadgeText.textContent = `Chuẩn ${audit.score}%`;
+  }
+  return audit;
+}
+
+function renderAuditDrawer() {
+  if (!state.activeDoc) return;
+  const audit = refreshQualityAuditBadge();
+  const scoreCls = audit.score >= 95 ? '' : audit.score >= 75 ? 'warn' : 'err';
+
+  let html = `
+    <div class="audit-score-banner">
+      <div>
+        <div style="font-size:12px;color:var(--text-secondary);font-weight:600;">Độ toàn vẹn học thuật (ScholarCheck)</div>
+        <div style="font-size:12px;color:var(--text-muted);margin-top:3px;">Đạt ${audit.passedChecks}/${audit.totalChecks} tiêu chí LaTeX · Trích dẫn · Số liệu · Glossary · Bố cục</div>
+      </div>
+      <div class="audit-score-num ${scoreCls}">${audit.score}%</div>
+    </div>
+  `;
+
+  if (audit.issues.length === 0) {
+    html += `
+      <div class="summary-card">
+        <div class="summary-card-label">✓ Toàn bộ kiểm tra đều đạt</div>
+        <p>Mọi công thức LaTeX, trích dẫn [n], số liệu định lượng, quy tắc Glossary và tỷ lệ độ dài bố cục đều khớp chuẩn giữa bản gốc và bản dịch.</p>
+      </div>
+    `;
+  } else {
+    html += audit.issues
+      .map(
+        (iss) => `
+      <div class="audit-issue-card ${iss.severity}" data-jump-block="${iss.blockId}">
+        <div class="audit-issue-top">
+          <span>${iss.severity === 'error' ? '✕' : '⚠'} ${escapeHtml(iss.category)} · Đoạn #${iss.blockIndex}</span>
+          <span style="color:var(--accent)">Nhảy tới đoạn →</span>
+        </div>
+        <p class="audit-issue-msg">${escapeHtml(iss.message)}</p>
+      </div>`
+      )
+      .join('');
+  }
+
+  els.auditDrawerBody.innerHTML = html;
+  els.auditDrawerBody.querySelectorAll('[data-jump-block]').forEach((card) => {
+    card.addEventListener('click', () => {
+      const id = card.dataset.jumpBlock;
+      const trg = els.targetPane.querySelector(`.doc-block[data-block-id="${id}"]`);
+      const src = els.sourcePane.querySelector(`.doc-block[data-block-id="${id}"]`);
+      if (trg) {
+        trg.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        trg.classList.remove('audit-flash');
+        void trg.offsetWidth;
+        trg.classList.add('audit-flash');
+      }
+      if (src) src.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  });
+}
+
+function bindAuditEvents() {
+  els.openAuditBtn.addEventListener('click', () => {
+    els.summaryDrawer.classList.add('hidden');
+    els.glossaryDrawer.classList.add('hidden');
+    els.auditDrawer.classList.remove('hidden');
+    renderAuditDrawer();
+  });
+  els.closeAuditDrawerBtn.addEventListener('click', () => els.auditDrawer.classList.add('hidden'));
+  els.rerunAuditBtn.addEventListener('click', () => {
+    renderAuditDrawer();
+    showToast('Đã cập nhật kết quả kiểm tra ScholarCheck');
+  });
+}
+
 async function init() {
+  populate19Languages();
   bindEvents();
   bindApiSettingsEvents();
+  bindAuditEvents();
   setupSyncScroll();
   setupSplitResizer();
   setupSelectionTermLookup();

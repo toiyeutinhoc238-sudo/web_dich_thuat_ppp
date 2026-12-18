@@ -105,8 +105,10 @@ export const api = {
         ),
 
   exportDocument: (doc, format) =>
-    withFallback(
-      () => requestJson('/api/export', { method: 'POST', body: JSON.stringify({ document: doc, format }) }),
-      () => localEngine.exportDocument(doc, format)
-    )
+    format === 'latex'
+      ? localEngine.exportDocument(doc, format)
+      : withFallback(
+          () => requestJson('/api/export', { method: 'POST', body: JSON.stringify({ document: doc, format }) }),
+          () => localEngine.exportDocument(doc, format)
+        )
 };

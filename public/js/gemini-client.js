@@ -5,18 +5,19 @@
  * - Powers Academic Translation (LaTeX + Citations + Tables + Glossary), AI Summary, and Term Lookup.
  */
 
+import {
+  LANGUAGES_19,
+  getStyleGuideForLanguage,
+  maskAcademicPlaceholders,
+  restoreAcademicPlaceholders
+} from './rosettex-pipeline.js';
+
 const KEY_STORAGE = 'scholarlingo_gemini_api_key';
 const MODEL_STORAGE = 'scholarlingo_gemini_model';
 
 const LANG_NAMES = {
   auto: 'Auto-detect source language',
-  en: 'English',
-  vi: 'Vietnamese (Tiếng Việt)',
-  zh: 'Chinese (Simplified)',
-  ja: 'Japanese',
-  fr: 'French',
-  de: 'German',
-  ko: 'Korean'
+  ...Object.fromEntries(LANGUAGES_19.map((l) => [l.code, l.label]))
 };
 
 const DOMAIN_NAMES = {
@@ -162,39 +163,54 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
 
   const translatedMap = new Map();
   const CHUNK_SIZE = 10;
+  const styleGuide = getStyleGuideForLanguage(targetLang);
 
   for (let i = 0; i < translatable.length; i += CHUNK_SIZE) {
-    const chunk = translatable.slice(i, i + CHUNK_SIZE).map((b) => ({
-      id: b.id,
-      type: b.type,
-      source: b.source
-    }));
+    const rawChunk = translatable.slice(i, i + CHUNK_SIZE);
+
+    // RosetTeX-style deterministic placeholder masking per block
+    const maskLookup = new Map();
+    const maskedChunk = rawChunk.map((b) => {
+      if (b.type === 'table' && b.source && typeof b.source === 'object') {
+        return { id: b.id, type: b.type, source: b.source };
+      }
+      const { masked, map } = maskAcademicPlaceholders(b.source);
+      maskLookup.set(b.id, map);
+      return { id: b.id, type: b.type, source: masked };
+    });
 
     const prompt = [
-      'You are an expert academic paper translator specializing in high-precision scholarly translation.',
+      'You are an expert scientific paper translator (RosetTeX-grade layout & notation fidelity).',
       `Source language: ${LANG_NAMES[sourceLang] || sourceLang}.`,
       `Target language: ${LANG_NAMES[targetLang] || targetLang}.`,
       `Academic field: ${DOMAIN_NAMES[domain] || domain}.`,
       `Style & Tone: ${TONE_INSTRUCTIONS[tone] || TONE_INSTRUCTIONS.formal}`,
+      `Language-specific academic style guide: ${styleGuide}`,
       '',
-      'STRICT PRESERVATION RULES:',
-      '1. Keep EVERY inline LaTeX expression ($...$) and display LaTeX expression ($$...$$) 100% verbatim without changing symbols or backslashes.',
-      '2. Keep EVERY citation marker such as [1], [2, 3], (Vaswani et al., 2017) verbatim.',
-      '3. For blocks with type "table", keep the exact object shape {"headers": [...], "rows": [[...]]}, translating labels accurately while keeping numbers/units intact.',
+      'STRICT ISOLATION & LAYOUT RULES:',
+      '1. Every token wrapped in ⟦...⟧ (such as ⟦MATH_1⟧, ⟦DMATH_2⟧, ⟦CITE_3⟧, ⟦REF_4⟧, ⟦URL_5⟧) is a protected placeholder. Keep EVERY ⟦...⟧ token 100% verbatim in the exact grammatical position.',
+      '2. Preserve all numeric figures, decimals, percentages, and units accurately.',
+      '3. For blocks with type "table", keep the exact JSON shape {"headers": [...], "rows": [[...]]}, translating labels while keeping numbers/units intact.',
       '4. Strictly obey the user Glossary below:',
       glossaryRules || '(No custom glossary rules)',
       '',
       'OUTPUT FORMAT:',
       'Return ONLY a valid JSON array where each element has {"id": string, "translated": string | {"headers": string[], "rows": string[][]}} matching the input ids.',
       '',
-      'INPUT BLOCKS:',
-      JSON.stringify(chunk)
+      'INPUT SHEET BLOCKS:',
+      JSON.stringify(maskedChunk)
     ].join('\n');
 
     const result = await callGemini(prompt, { expectJson: true });
     if (Array.isArray(result)) {
       for (const item of result) {
-        if (item && item.id) translatedMap.set(item.id, item.translated);
+        if (!item || !item.id) continue;
+        const map = maskLookup.get(item.id);
+        const restored =
+          typeof item.translated === 'string' && map
+            ? restoreAcademicPlaceholders(item.translated, map)
+            : item.translated;
+        translatedMap.set(item.id, restored);
       }
     }
   }
