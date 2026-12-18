@@ -8,7 +8,8 @@ import {
   hasConfiguredApiKey,
   testGeminiConnection
 } from './gemini-client.js';
-import { extractPdfFile, extractDocxFile } from './doc-extractor.js';
+import { extractDocxFile } from './doc-extractor.js';
+import { extractPdfWithVisualLayout, fitOverlayText } from './pdf-layout-engine.js';
 import { LANGUAGES_19, runQualityAudit } from './rosettex-pipeline.js';
 
 const SAMPLE_PASTE_PAPER = `# Retrieval-Augmented Generation for Knowledge-Intensive Academic QA
@@ -39,6 +40,9 @@ const state = {
   searchQuery: '',
   glossaryFilter: '',
   readingSize: 16,
+  pdfZoom: 1,
+  pdfViewMode: 'visual', // 'visual' (original PDF canvas + styled overlays) | 'text' (structured paragraphs)
+  pdfVisualCache: new Map(), // docId -> [{ pageNum, width, height, aspectRatio, imageUrl }]
   editingBlockId: null,
   selectedPhrase: '',
   aiBlockOriginals: new Map() // blockId -> original AI translation before manual edit
@@ -118,6 +122,9 @@ const els = {
 
   sourceLangBadge: $('sourceLangBadge'),
   targetLangBadge: $('targetLangBadge'),
+  pdfViewSwitch: $('pdfViewSwitch'),
+  pdfVisualModeBtn: $('pdfVisualModeBtn'),
+  pdfTextModeBtn: $('pdfTextModeBtn'),
   sourceStats: $('sourceStats'),
   saveIndicator: $('saveIndicator'),
   copyTranslationBtn: $('copyTranslationBtn'),
@@ -539,7 +546,23 @@ function renderWorkspacePanes() {
   const { words, chars } = countWordsAndChars(getAllSourceText(doc));
   els.sourceStats.textContent = `${words.toLocaleString('vi-VN')} từ · ${chars.toLocaleString('vi-VN')} ký tự`;
 
-  // Render aligned blocks on both panes
+  // Check if this document has original high-DPI PDF visual pages cached
+  const visualPages = state.pdfVisualCache.get(doc.id);
+  const hasVisual = Boolean(visualPages && visualPages.length > 0);
+  els.pdfViewSwitch.classList.toggle('hidden', !hasVisual);
+  els.pdfVisualModeBtn.classList.toggle('active', state.pdfViewMode === 'visual');
+  els.pdfTextModeBtn.classList.toggle('active', state.pdfViewMode === 'text');
+
+  if (hasVisual && state.pdfViewMode === 'visual') {
+    renderVisualPdfPanes(doc, visualPages);
+    refreshQualityAuditBadge();
+    return;
+  }
+
+  els.sourcePane.classList.remove('pdf-visual-mode');
+  els.targetPane.classList.remove('pdf-visual-mode');
+
+  // Render aligned blocks on both panes (Structured Academic Text Mode)
   els.sourcePane.innerHTML = '';
   els.targetPane.innerHTML = '';
 
@@ -560,6 +583,172 @@ function renderWorkspacePanes() {
   }
 
   refreshQualityAuditBadge();
+}
+
+/* ==========================================================================
+   TRUE VISUAL PDF RENDERER (Original PDF Canvas + In-Place Styled Overlays)
+   ========================================================================== */
+function renderVisualPdfPanes(doc, visualPages) {
+  els.sourcePane.classList.add('pdf-visual-mode');
+  els.targetPane.classList.add('pdf-visual-mode');
+  els.sourcePane.innerHTML = '';
+  els.targetPane.innerHTML = '';
+
+  const blocksByPage = new Map();
+  for (const b of doc.blocks || []) {
+    const p = b.pdfLayout?.page;
+    if (!p) continue;
+    if (!blocksByPage.has(p)) blocksByPage.set(p, []);
+    blocksByPage.get(p).push(b);
+  }
+
+  const maxWidthPx = Math.round(760 * state.pdfZoom);
+
+  for (const page of visualPages) {
+    const pageBlocks = blocksByPage.get(page.pageNum) || [];
+
+    // LEFT: Original PDF visual sheet + transparent hover hitboxes
+    const srcSheet = document.createElement('div');
+    srcSheet.className = 'pdf-page-sheet';
+    srcSheet.style.maxWidth = `${maxWidthPx}px`;
+    srcSheet.dataset.baseW = String(page.width);
+
+    const srcImg = document.createElement('img');
+    srcImg.className = 'pdf-page-bg';
+    srcImg.src = page.imageUrl;
+    srcImg.alt = `Trang gốc ${page.pageNum}`;
+    srcSheet.appendChild(srcImg);
+
+    const srcBadge = document.createElement('span');
+    srcBadge.className = 'pdf-page-badge';
+    srcBadge.textContent = `Trang ${page.pageNum} / ${visualPages.length}`;
+    srcSheet.appendChild(srcBadge);
+
+    // RIGHT: Exact same PDF visual sheet + in-place translated overlays
+    const trgSheet = document.createElement('div');
+    trgSheet.className = 'pdf-page-sheet';
+    trgSheet.style.maxWidth = `${maxWidthPx}px`;
+    trgSheet.dataset.baseW = String(page.width);
+
+    const trgImg = document.createElement('img');
+    trgImg.className = 'pdf-page-bg';
+    trgImg.src = page.imageUrl;
+    trgImg.alt = `Trang dịch ${page.pageNum}`;
+    trgSheet.appendChild(trgImg);
+
+    const trgBadge = document.createElement('span');
+    trgBadge.className = 'pdf-page-badge';
+    trgBadge.textContent = `Bản dịch · Trang ${page.pageNum} / ${visualPages.length}`;
+    trgSheet.appendChild(trgBadge);
+
+    for (const block of pageBlocks) {
+      const l = block.pdfLayout;
+
+      // Source transparent hit-box
+      const srcBox = document.createElement('div');
+      srcBox.className = 'pdf-source-box';
+      srcBox.dataset.blockId = block.id;
+      srcBox.title = 'Di chuột để đối chiếu vị trí bản dịch';
+      srcBox.style.left = `${l.xPct}%`;
+      srcBox.style.top = `${l.yPct}%`;
+      srcBox.style.width = `${l.wPct}%`;
+      srcBox.style.height = `${l.hPct}%`;
+      srcBox.addEventListener('mouseenter', () => highlightPdfPair(block.id, true));
+      srcBox.addEventListener('mouseleave', () => highlightPdfPair(block.id, false));
+      srcSheet.appendChild(srcBox);
+
+      // Target styled overlay box preserving original bg, text color, bold, italic, serif & align
+      const trgBox = document.createElement('div');
+      trgBox.className = `pdf-overlay-box ${block.edited ? 'is-edited' : ''} ${state.editingBlockId === block.id ? 'is-editing' : ''}`;
+      trgBox.dataset.blockId = block.id;
+      trgBox.dataset.baseFontPx = String(l.fontSizePxAtBase);
+      trgBox.dataset.basePageW = String(l.basePageW);
+      trgBox.style.left = `${l.xPct}%`;
+      trgBox.style.top = `${l.yPct}%`;
+      trgBox.style.width = `${l.wPct}%`;
+      trgBox.style.height = `${l.hPct}%`;
+      trgBox.style.backgroundColor = l.bgColor || '#ffffff';
+      trgBox.style.color = l.textColor || '#161b26';
+      trgBox.style.fontWeight = l.isBold ? '700' : '400';
+      trgBox.style.fontStyle = l.isItalic ? 'italic' : 'normal';
+      trgBox.style.textAlign = l.align || 'left';
+      trgBox.style.fontFamily = l.isMono
+        ? 'var(--font-mono)'
+        : l.isSerif
+          ? 'var(--font-reading-serif)'
+          : 'var(--font-reading-sans)';
+
+      const textVal = block.translated || block.source;
+
+      if (state.editingBlockId === block.id) {
+        const ta = document.createElement('textarea');
+        ta.className = 'pdf-overlay-editor';
+        ta.value = textVal;
+        trgBox.appendChild(ta);
+        setTimeout(() => ta.focus(), 0);
+        const finishEdit = async (commit) => {
+          if (commit) {
+            const v = ta.value.trim();
+            if (v && v !== block.translated) {
+              block.translated = v;
+              block.edited = true;
+              await persistActiveDocument();
+              showToast('Đã lưu chỉnh sửa trên trang PDF');
+            }
+          }
+          state.editingBlockId = null;
+          renderWorkspacePanes();
+        };
+        ta.addEventListener('keydown', (e) => {
+          if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+            e.preventDefault();
+            finishEdit(true);
+          } else if (e.key === 'Escape') {
+            finishEdit(false);
+          }
+        });
+        ta.addEventListener('blur', () => finishEdit(true));
+      } else {
+        trgBox.innerHTML = renderRichAcademicText(textVal, state.glossary, true);
+        trgBox.title = 'Nhấp đúp để chỉnh sửa trực tiếp trên trang PDF · Bôi đen từ để tra cứu';
+        trgBox.addEventListener('mouseenter', () => highlightPdfPair(block.id, true));
+        trgBox.addEventListener('mouseleave', () => highlightPdfPair(block.id, false));
+        trgBox.addEventListener('dblclick', (e) => {
+          e.stopPropagation();
+          state.editingBlockId = block.id;
+          renderWorkspacePanes();
+        });
+      }
+
+      trgSheet.appendChild(trgBox);
+    }
+
+    els.sourcePane.appendChild(srcSheet);
+    els.targetPane.appendChild(trgSheet);
+  }
+
+  // Fit overlay font sizes after DOM lays out sheet widths
+  requestAnimationFrame(() => recomputePdfOverlaySizes());
+}
+
+function highlightPdfPair(blockId, active) {
+  document
+    .querySelectorAll(`.pdf-source-box[data-block-id="${blockId}"], .pdf-overlay-box[data-block-id="${blockId}"]`)
+    .forEach((el) => el.classList.toggle('paired-hover', active));
+}
+
+function recomputePdfOverlaySizes() {
+  els.targetPane.querySelectorAll('.pdf-page-sheet').forEach((sheet) => {
+    const renderedW = sheet.clientWidth;
+    if (!renderedW) return;
+    sheet.querySelectorAll('.pdf-overlay-box').forEach((box) => {
+      if (box.classList.contains('is-editing')) return;
+      const baseFont = parseFloat(box.dataset.baseFontPx || '14');
+      const baseW = parseFloat(box.dataset.basePageW || '1000');
+      const scaledFont = Math.max(7, baseFont * (renderedW / baseW) * 0.96);
+      fitOverlayText(box, scaledFont);
+    });
+  });
 }
 
 /* ==========================================================================
@@ -618,7 +807,9 @@ function setupSplitResizer() {
     isDragging = false;
     els.splitResizer.classList.remove('dragging');
     document.body.style.cursor = '';
+    recomputePdfOverlaySizes();
   });
+  window.addEventListener('resize', () => recomputePdfOverlaySizes());
 }
 
 /* ==========================================================================
@@ -886,30 +1077,49 @@ async function handleFileUpload(file) {
   const isDocx = /\.docx$/i.test(file.name);
 
   try {
+    let extractedVisualPages = null;
+
     const parsedDoc = await runHeavyLoader(
       `Đang phân tích file "${file.name}"...`,
-      'Nhận diện bố cục 2 cột, bảng biểu, trích dẫn & công thức LaTeX',
+      'Giữ nguyên 100% bố cục, màu sắc, ảnh, bảng biểu & định dạng PDF gốc',
       async () => {
-        let payload = { fileName: file.name, mimeType: file.type };
+        if (isPdf) {
+          try {
+            const pdfData = await extractPdfWithVisualLayout(file, (p, total) => {
+              els.loaderSubtitle.textContent = `Đang render nguyên bản & đo tọa độ văn bản trang ${p}/${total}...`;
+            });
+            extractedVisualPages = pdfData.visualPages;
 
+            els.loaderSubtitle.textContent = `Đang biên dịch ${pdfData.blocks.length} vùng văn bản giữ nguyên Style PDF gốc...`;
+            const translated = await api.translateBlocks({
+              blocks: pdfData.blocks,
+              sourceLang: els.sourceLangSelect.value,
+              targetLang: els.targetLangSelect.value,
+              domain: els.domainSelect.value,
+              tone: els.toneSelect.value,
+              glossary: state.glossary,
+              forceRetranslateFromSource: true
+            });
+
+            return {
+              title: pdfData.title,
+              folderId: state.activeFolderId !== 'all' ? state.activeFolderId : els.domainSelect.value,
+              sourceType: pdfData.sourceType,
+              sourceMeta: pdfData.sourceMeta,
+              sourceLang: els.sourceLangSelect.value,
+              targetLang: els.targetLangSelect.value,
+              domain: els.domainSelect.value,
+              tone: els.toneSelect.value,
+              blocks: translated.blocks
+            };
+          } catch (pdfErr) {
+            console.warn('Visual PDF fallback:', pdfErr);
+          }
+        }
+
+        let payload = { fileName: file.name, mimeType: file.type };
         if (isTextLike) {
           payload.plainText = await file.text();
-        } else if (isPdf) {
-          try {
-            const extracted = await extractPdfFile(file);
-            payload.plainText = extracted.plainText;
-            payload.pages = extracted.pages;
-            payload.layout = extracted.layout;
-          } catch {
-            // Fallback to base64 if PDF.js unavailable
-            const dataUrl = await new Promise((resolve, reject) => {
-              const r = new FileReader();
-              r.onload = () => resolve(r.result);
-              r.onerror = reject;
-              r.readAsDataURL(file);
-            });
-            payload.contentBase64 = String(dataUrl).split(',')[1] || '';
-          }
         } else if (isDocx) {
           try {
             const extracted = await extractDocxFile(file);
@@ -919,6 +1129,14 @@ async function handleFileUpload(file) {
           } catch {
             payload.plainText = '';
           }
+        } else {
+          const dataUrl = await new Promise((resolve, reject) => {
+            const r = new FileReader();
+            r.onload = () => resolve(r.result);
+            r.onerror = reject;
+            r.readAsDataURL(file);
+          });
+          payload.contentBase64 = String(dataUrl).split(',')[1] || '';
         }
 
         const parsed = await api.uploadFile(payload);
@@ -948,8 +1166,16 @@ async function handleFileUpload(file) {
 
     state.activeDoc = parsedDoc;
     await persistActiveDocument();
+    if (extractedVisualPages && state.activeDoc?.id) {
+      state.pdfVisualCache.set(state.activeDoc.id, extractedVisualPages);
+      state.pdfViewMode = 'visual';
+    }
     renderWorkspacePanes();
-    showToast(`Đã nhập và dịch "${file.name}" thành công`);
+    showToast(
+      extractedVisualPages
+        ? `Đã giữ nguyên style & dịch "${file.name}" (${extractedVisualPages.length} trang PDF)`
+        : `Đã nhập và dịch "${file.name}" thành công`
+    );
   } catch (err) {
     showToast(`Không thể xử lý file: ${err.message}`);
   }
@@ -1112,11 +1338,94 @@ function exportLayoutPreservedPdf(doc, twoColumn = false) {
   win.document.close();
 }
 
+function exportVisualPdfOriginalStyle(doc, visualPages) {
+  const win = window.open('', '_blank', 'width=980,height=840');
+  if (!win) {
+    showToast('Trình duyệt đang chặn cửa sổ in PDF — vui lòng cho phép popup');
+    return;
+  }
+
+  const blocksByPage = new Map();
+  for (const b of doc.blocks || []) {
+    const p = b.pdfLayout?.page;
+    if (!p) continue;
+    if (!blocksByPage.has(p)) blocksByPage.set(p, []);
+    blocksByPage.get(p).push(b);
+  }
+
+  const sheetsHtml = visualPages
+    .map((page) => {
+      const overlays = (blocksByPage.get(page.pageNum) || [])
+        .map((b) => {
+          const l = b.pdfLayout;
+          const fontFam = l.isMono
+            ? '"JetBrains Mono", monospace'
+            : l.isSerif
+              ? '"Source Serif 4", Georgia, "Times New Roman", serif'
+              : 'Inter, Arial, sans-serif';
+          const text = escapeHtml(b.translated || b.source);
+          return `<div class="ov" data-bf="${l.fontSizePxAtBase}" data-bw="${l.basePageW}" style="left:${l.xPct}%;top:${l.yPct}%;width:${l.wPct}%;height:${l.hPct}%;background:${l.bgColor};color:${l.textColor};font-weight:${l.isBold ? 700 : 400};font-style:${l.isItalic ? 'italic' : 'normal'};text-align:${l.align};font-family:${fontFam};">${text}</div>`;
+        })
+        .join('');
+      return `<div class="sheet"><img src="${page.imageUrl}" />${overlays}</div>`;
+    })
+    .join('\n');
+
+  win.document.write(`<!DOCTYPE html>
+  <html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <title>${escapeHtml(doc.title)} — Bản dịch giữ nguyên Style PDF</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Source+Serif+4:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet" />
+    <style>
+      @page { margin: 0; size: A4; }
+      * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+      body { margin: 0; padding: 0; background: #e5e7eb; }
+      .sheet { position: relative; width: 210mm; margin: 0 auto 8px; background: #fff; page-break-after: always; overflow: hidden; }
+      .sheet img { display: block; width: 100%; height: auto; }
+      .ov { position: absolute; overflow: hidden; line-height: 1.22; word-break: break-word; padding: 0 1px; }
+      @media print { body { background: #fff; } .sheet { margin: 0; } }
+    </style>
+  </head>
+  <body>
+    ${sheetsHtml}
+    <script>
+      window.onload = () => {
+        document.querySelectorAll('.sheet').forEach((sheet) => {
+          const w = sheet.clientWidth;
+          sheet.querySelectorAll('.ov').forEach((el) => {
+            const baseF = parseFloat(el.dataset.bf || '14');
+            const baseW = parseFloat(el.dataset.bw || '1000');
+            let sz = Math.max(6.5, baseF * (w / baseW) * 0.96);
+            const minSz = Math.max(6, sz * 0.66);
+            el.style.fontSize = sz + 'px';
+            let g = 0;
+            while (el.scrollHeight > el.clientHeight + 2 && sz > minSz && g < 18) {
+              sz -= 0.5;
+              el.style.fontSize = sz + 'px';
+              el.style.lineHeight = '1.14';
+              g++;
+            }
+          });
+        });
+        setTimeout(() => window.print(), 350);
+      };
+    </script>
+  </body>
+  </html>`);
+  win.document.close();
+}
+
 async function handleExport(format) {
   if (!state.activeDoc) return;
   els.exportDropdown.classList.remove('open');
 
   if (format === 'pdf' || format === 'pdf-2col') {
+    const visualPages = state.pdfVisualCache.get(state.activeDoc.id);
+    if (visualPages && visualPages.length > 0 && format === 'pdf') {
+      exportVisualPdfOriginalStyle(state.activeDoc, visualPages);
+      return;
+    }
     exportLayoutPreservedPdf(state.activeDoc, format === 'pdf-2col');
     return;
   }
@@ -1249,12 +1558,32 @@ function bindEvents() {
   });
 
   els.fontMinusBtn.addEventListener('click', () => {
+    if (state.pdfVisualCache.has(state.activeDoc?.id) && state.pdfViewMode === 'visual') {
+      state.pdfZoom = Math.max(0.7, +(state.pdfZoom - 0.1).toFixed(2));
+      renderWorkspacePanes();
+      return;
+    }
     state.readingSize = Math.max(13, state.readingSize - 1);
     document.documentElement.style.setProperty('--reading-size', `${state.readingSize}px`);
   });
   els.fontPlusBtn.addEventListener('click', () => {
+    if (state.pdfVisualCache.has(state.activeDoc?.id) && state.pdfViewMode === 'visual') {
+      state.pdfZoom = Math.min(1.4, +(state.pdfZoom + 0.1).toFixed(2));
+      renderWorkspacePanes();
+      return;
+    }
     state.readingSize = Math.min(21, state.readingSize + 1);
     document.documentElement.style.setProperty('--reading-size', `${state.readingSize}px`);
+  });
+
+  // PDF Visual vs Structured Text mode toggle
+  els.pdfVisualModeBtn.addEventListener('click', () => {
+    state.pdfViewMode = 'visual';
+    renderWorkspacePanes();
+  });
+  els.pdfTextModeBtn.addEventListener('click', () => {
+    state.pdfViewMode = 'text';
+    renderWorkspacePanes();
   });
 
   // Academic translation controls
@@ -1571,8 +1900,8 @@ function renderAuditDrawer() {
   els.auditDrawerBody.querySelectorAll('[data-jump-block]').forEach((card) => {
     card.addEventListener('click', () => {
       const id = card.dataset.jumpBlock;
-      const trg = els.targetPane.querySelector(`.doc-block[data-block-id="${id}"]`);
-      const src = els.sourcePane.querySelector(`.doc-block[data-block-id="${id}"]`);
+      const trg = els.targetPane.querySelector(`[data-block-id="${id}"]`);
+      const src = els.sourcePane.querySelector(`[data-block-id="${id}"]`);
       if (trg) {
         trg.scrollIntoView({ behavior: 'smooth', block: 'center' });
         trg.classList.remove('audit-flash');

@@ -182,8 +182,8 @@
             <div class="dropdown-menu" id="exportMenu">
               <div class="dropdown-label">Định dạng bản dịch chuẩn bài báo</div>
               <button class="dropdown-item" data-export="pdf">
-                <span class="item-title">PDF 1 cột (Giữ bố cục + LaTeX)</span>
-                <span class="item-sub">Tối ưu đọc & in ấn báo cáo, luận văn</span>
+                <span class="item-title">PDF (Giữ nguyên Style & Bố cục gốc)</span>
+                <span class="item-sub">Giữ 100% ảnh, logo, màu sắc, bảng & tọa độ trang PDF gốc</span>
               </button>
               <button class="dropdown-item" data-export="pdf-2col">
                 <span class="item-title">PDF 2 cột chuẩn Paper (IEEE / arXiv)</span>
@@ -404,8 +404,12 @@
               <span class="pane-badge" id="sourceLangBadge">EN</span>
             </div>
             <div class="pane-tools">
+              <div class="pdf-view-switch hidden" id="pdfViewSwitch" role="group" aria-label="Chế độ hiển thị PDF">
+                <button class="pdf-view-btn active" id="pdfVisualModeBtn" data-pdf-view="visual" title="Hiển thị trang PDF gốc giữ nguyên 100% ảnh, logo, màu sắc & bố cục">Giữ Style PDF gốc</button>
+                <button class="pdf-view-btn" id="pdfTextModeBtn" data-pdf-view="text" title="Chuyển sang dạng đoạn văn đối chiếu để đọc & kiểm tra ScholarCheck">Dạng đoạn văn</button>
+              </div>
               <span class="word-counter" id="sourceStats">0 từ · 0 ký tự</span>
-              <div class="font-size-stepper" title="Cỡ chữ đọc">
+              <div class="font-size-stepper" title="Cỡ chữ đọc / Thu phóng PDF">
                 <button id="fontMinusBtn" aria-label="Giảm cỡ chữ">A-</button>
                 <button id="fontPlusBtn" aria-label="Tăng cỡ chữ">A+</button>
               </div>

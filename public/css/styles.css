@@ -1305,6 +1305,134 @@ button, input, select, textarea {
 }
 
 /* ==========================================================================
+   TRUE VISUAL PDF LAYOUT PRESERVATION VIEW (Canvas + Spatial Overlays)
+   ========================================================================== */
+.pdf-view-switch {
+  display: inline-flex;
+  align-items: center;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  padding: 2px;
+  gap: 2px;
+}
+.pdf-view-btn {
+  border: none;
+  background: transparent;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.pdf-view-btn.active {
+  background: var(--accent);
+  color: #fff;
+}
+
+.pane-body.pdf-visual-mode {
+  background: var(--bg-app);
+  padding: 18px 16px 48px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+}
+
+.pdf-page-sheet {
+  position: relative;
+  width: 100%;
+  max-width: 780px;
+  background: #ffffff;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  box-shadow: 0 6px 22px rgba(15, 23, 42, 0.12);
+  overflow: hidden;
+  flex-shrink: 0;
+  user-select: text;
+}
+
+.pdf-page-sheet img.pdf-page-bg {
+  display: block;
+  width: 100%;
+  height: auto;
+  pointer-events: none;
+  user-select: none;
+}
+
+.pdf-page-badge {
+  position: absolute;
+  bottom: 8px;
+  right: 10px;
+  background: rgba(15, 23, 42, 0.65);
+  color: #fff;
+  font-family: var(--font-ui);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 99px;
+  pointer-events: none;
+  z-index: 6;
+}
+
+/* Interactive transparent hit-box on Source PDF page */
+.pdf-source-box {
+  position: absolute;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  transition: background 0.12s ease, border-color 0.12s ease;
+  cursor: pointer;
+  z-index: 3;
+}
+.pdf-source-box.paired-hover,
+.pdf-source-box:hover {
+  background: rgba(46, 81, 162, 0.14);
+  border-color: rgba(46, 81, 162, 0.55);
+}
+
+/* Pixel-accurate in-place translated overlay box on Target PDF page */
+.pdf-overlay-box {
+  position: absolute;
+  overflow: hidden;
+  padding: 0 1px;
+  border: 1px solid transparent;
+  border-radius: 1.5px;
+  z-index: 4;
+  transition: box-shadow 0.14s ease, border-color 0.14s ease;
+  word-break: break-word;
+  hyphens: auto;
+}
+.pdf-overlay-box.paired-hover,
+.pdf-overlay-box:hover {
+  border-color: rgba(46, 81, 162, 0.65);
+  box-shadow: 0 0 0 2px rgba(46, 81, 162, 0.16);
+  z-index: 8;
+}
+.pdf-overlay-box.is-edited {
+  border-bottom: 1.5px dotted var(--warn);
+}
+.pdf-overlay-box.is-editing {
+  overflow: visible;
+  z-index: 20;
+  border-color: var(--accent);
+  box-shadow: 0 4px 18px rgba(46, 81, 162, 0.25);
+}
+.pdf-overlay-editor {
+  width: 100%;
+  min-height: 100%;
+  height: auto;
+  border: none;
+  outline: none;
+  resize: both;
+  font: inherit;
+  color: inherit;
+  background: inherit;
+  padding: 2px 3px;
+}
+
+/* ==========================================================================
    PASTE TEXT MODE
    ========================================================================== */
 .paste-editor {
