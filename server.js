@@ -3,7 +3,16 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const { readStore, writeStore } = require('./lib/store');
+const {
+  readStore,
+  createFolder,
+  upsertGlossaryTerm,
+  deleteGlossaryTerm,
+  saveDocument,
+  deleteDocument,
+  upsertUserProfile,
+  getStorageStatus
+} = require('./lib/store');
 const {
   getGoogleClientId,
   getAuthenticatedUser,
@@ -107,6 +116,7 @@ async function handleApi(req, res, pathname) {
   if (method === 'POST' && pathname === '/api/auth/google') {
     const body = await readRequestBody(req);
     const verifiedUser = await verifyGoogleIdToken(body.credential);
+    await upsertUserProfile(verifiedUser).catch(() => {});
     const cookie = buildSessionCookie(verifiedUser, isHttpsRequest(req));
     return sendJson(
       res,
@@ -126,12 +136,13 @@ async function handleApi(req, res, pathname) {
     );
   }
 
-  // GET /api/state -> returns per-user folders, documents, glossary + auth info
+  // GET /api/state -> returns per-user folders, documents, glossary + auth + MongoDB status
   if (method === 'GET' && pathname === '/api/state') {
-    const store = readStore(userId);
+    const [store, storage] = await Promise.all([readStore(userId), getStorageStatus()]);
     return sendJson(res, 200, {
       ...store,
       user,
+      storage,
       googleClientId: getGoogleClientId(),
       liveLlmConfigured: Boolean(process.env.GEMINI_API_KEY)
     });
@@ -142,15 +153,13 @@ async function handleApi(req, res, pathname) {
     const body = await readRequestBody(req);
     const name = (body.name || '').trim();
     if (!name) return sendJson(res, 400, { error: 'Tên thư mục không được trống' });
-    const store = readStore(userId);
     const folder = {
       id: `fld-${crypto.randomBytes(4).toString('hex')}`,
       name,
       icon: body.icon || 'folder',
       system: false
     };
-    store.folders.push(folder);
-    writeStore(store, userId);
+    await createFolder(folder, userId);
     return sendJson(res, 201, folder);
   }
 
@@ -159,36 +168,25 @@ async function handleApi(req, res, pathname) {
     const body = await readRequestBody(req);
     const source = (body.source || '').trim();
     if (!source) return sendJson(res, 400, { error: 'Thuật ngữ gốc không được trống' });
-    const store = readStore(userId);
     const mode = body.mode === 'keep' ? 'keep' : 'fixed';
     const target = mode === 'keep' ? source : (body.target || source).trim();
-    const existingIdx = store.glossary.findIndex(
-      (g) => g.source.toLowerCase() === source.toLowerCase()
-    );
     const entry = {
-      id: existingIdx >= 0 ? store.glossary[existingIdx].id : `g-${crypto.randomBytes(4).toString('hex')}`,
+      id: `g-${crypto.randomBytes(4).toString('hex')}`,
       source,
       mode,
       target,
       domain: body.domain || 'cs-ai',
       note: (body.note || '').trim()
     };
-    if (existingIdx >= 0) {
-      store.glossary[existingIdx] = entry;
-    } else {
-      store.glossary.unshift(entry);
-    }
-    writeStore(store, userId);
-    return sendJson(res, 201, entry);
+    const saved = await upsertGlossaryTerm(entry, userId);
+    return sendJson(res, 201, saved);
   }
 
   // DELETE /api/glossary/:id
   if (method === 'DELETE' && pathname.startsWith('/api/glossary/')) {
     const id = pathname.replace('/api/glossary/', '');
-    const store = readStore(userId);
-    store.glossary = store.glossary.filter((g) => g.id !== id);
-    writeStore(store, userId);
-    return sendJson(res, 200, { deleted: id });
+    const result = await deleteGlossaryTerm(id, userId);
+    return sendJson(res, 200, result);
   }
 
   // POST /api/parse-text -> parse pasted text into structured academic blocks
@@ -218,7 +216,7 @@ async function handleApi(req, res, pathname) {
   // POST /api/translate -> translate blocks using settings + glossary
   if (method === 'POST' && pathname === '/api/translate') {
     const body = await readRequestBody(req);
-    const store = readStore(userId);
+    const store = await readStore(userId);
     const glossary = Array.isArray(body.glossary) ? body.glossary : store.glossary;
     const result = await translateBlocks(body.blocks || [], {
       sourceLang: body.sourceLang || 'auto',
@@ -234,7 +232,6 @@ async function handleApi(req, res, pathname) {
   // POST /api/documents -> create or update document in history
   if (method === 'POST' && pathname === '/api/documents') {
     const body = await readRequestBody(req);
-    const store = readStore(userId);
     const id = body.id || `doc-${crypto.randomBytes(4).toString('hex')}`;
     const doc = {
       id,
@@ -251,23 +248,15 @@ async function handleApi(req, res, pathname) {
       blocks: Array.isArray(body.blocks) ? body.blocks : []
     };
 
-    const idx = store.documents.findIndex((d) => d.id === id);
-    if (idx >= 0) {
-      store.documents[idx] = doc;
-    } else {
-      store.documents.unshift(doc);
-    }
-    writeStore(store, userId);
-    return sendJson(res, 200, doc);
+    const saved = await saveDocument(doc, userId);
+    return sendJson(res, 200, saved);
   }
 
   // DELETE /api/documents/:id
   if (method === 'DELETE' && pathname.startsWith('/api/documents/')) {
     const id = pathname.replace('/api/documents/', '');
-    const store = readStore(userId);
-    store.documents = store.documents.filter((d) => d.id !== id);
-    writeStore(store, userId);
-    return sendJson(res, 200, { deleted: id });
+    const result = await deleteDocument(id, userId);
+    return sendJson(res, 200, result);
   }
 
   // POST /api/summarize -> AI Summary extraction

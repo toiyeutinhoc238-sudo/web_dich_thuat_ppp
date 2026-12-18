@@ -14,6 +14,8 @@ import { LANGUAGES_19, runQualityAudit } from './rosettex-pipeline.js';
 
 const state = {
   user: null,
+  storageEngine: 'local-json',
+  storageDb: 'local',
   googleClientId: '',
   folders: [],
   documents: [],
@@ -229,6 +231,9 @@ function setSaveStatus(status) {
   if (status === 'saving') {
     els.saveIndicator.textContent = 'Đang lưu...';
     els.saveIndicator.style.color = 'var(--text-muted)';
+  } else if (state.storageEngine === 'mongodb') {
+    els.saveIndicator.textContent = `Đã đồng bộ MongoDB (${state.storageDb})`;
+    els.saveIndicator.style.color = 'var(--success)';
   } else {
     els.saveIndicator.textContent = 'Đã lưu lịch sử';
     els.saveIndicator.style.color = 'var(--success)';
@@ -2118,6 +2123,8 @@ function bindAuthEvents() {
 async function reloadWorkspaceState() {
   const data = await api.getState();
   state.user = data.user || null;
+  state.storageEngine = data.storage?.engine || 'local-json';
+  state.storageDb = data.storage?.database || 'local';
   state.googleClientId = data.googleClientId || state.googleClientId;
   state.folders = data.folders || [];
   state.documents = data.documents || [];
@@ -2125,6 +2132,7 @@ async function reloadWorkspaceState() {
   state.activeFolderId = 'all';
   state.activeDoc = state.documents[0] || null;
 
+  setSaveStatus('saved');
   updateApiKeyUi(Boolean(data.liveLlmConfigured));
   renderAuthUi();
   renderAll();
