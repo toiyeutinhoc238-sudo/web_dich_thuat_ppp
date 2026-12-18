@@ -463,8 +463,8 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
 
   const arrayBuffer = await file.arrayBuffer();
   const pdf = await pdfjs.getDocument({ data: arrayBuffer }).promise;
-  const maxPages = Math.min(pdf.numPages, 20);
-  const RENDER_SCALE = 1.65;
+  const maxPages = Math.min(pdf.numPages, 40);
+  const RENDER_SCALE = pdf.numPages > 15 ? 1.45 : 1.65;
 
   const pages = [];
   const allBlocks = [];

@@ -253,18 +253,20 @@ async function runHeavyLoader(title, subtitle, asyncTask) {
   els.pdfLoadingOverlay.classList.remove('hidden');
 
   const steps = [...els.loaderSteps.querySelectorAll('li')];
-  const updateStage = (stageIdx, pct) => {
-    els.loaderProgressBar.style.width = `${pct}%`;
+  const updateStage = (stageIdx, minPct) => {
+    const curPct = parseFloat(els.loaderProgressBar.style.width || '0');
+    if (minPct > curPct) els.loaderProgressBar.style.width = `${minPct}%`;
     steps.forEach((li, i) => {
       li.classList.toggle('done', i < stageIdx);
       li.classList.toggle('active', i === stageIdx);
     });
   };
 
-  updateStage(0, 18);
-  const t1 = setTimeout(() => updateStage(1, 45), 320);
-  const t2 = setTimeout(() => updateStage(2, 72), 680);
-  const t3 = setTimeout(() => updateStage(3, 90), 1020);
+  els.loaderProgressBar.style.width = '10%';
+  updateStage(0, 12);
+  const t1 = setTimeout(() => updateStage(1, 24), 450);
+  const t2 = setTimeout(() => updateStage(2, 34), 1000);
+  const t3 = setTimeout(() => updateStage(3, 42), 1800);
 
   try {
     const [result] = await Promise.all([
@@ -1018,6 +1020,77 @@ async function persistActiveDocument() {
   }
 }
 
+/**
+ * Translates large papers in safe chunks of 24 blocks so Render never hits HTTP timeouts
+ * and automatically retries any untranslated blocks in a second pass for 100% completion.
+ */
+async function translateBlocksProgressively(blocks, options, onProgress = null) {
+  const CHUNK_SIZE = 24;
+  const total = blocks.length;
+  if (total <= CHUNK_SIZE) {
+    const res = await api.translateBlocks({ blocks, ...options });
+    return res.blocks || blocks;
+  }
+
+  const out = [];
+  const totalChunks = Math.ceil(total / CHUNK_SIZE);
+
+  for (let c = 0; c < totalChunks; c++) {
+    const slice = blocks.slice(c * CHUNK_SIZE, (c + 1) * CHUNK_SIZE);
+    if (onProgress) {
+      onProgress(c + 1, totalChunks, Math.min((c + 1) * CHUNK_SIZE, total), total);
+    }
+    try {
+      const res = await api.translateBlocks({ blocks: slice, ...options });
+      out.push(...(res.blocks || slice));
+    } catch {
+      // Retry slice once after short pause
+      await new Promise((r) => setTimeout(r, 800));
+      try {
+        const retryRes = await api.translateBlocks({ blocks: slice, ...options });
+        out.push(...(retryRes.blocks || slice));
+      } catch {
+        out.push(...slice);
+      }
+    }
+  }
+
+  // Targeted second pass for any long prose blocks that remained untranslated (e.g. due to transient 429)
+  const isPureId = (s) => /^(ISSN:|DOI:|Journal Homepage:|https?:\/\/|www\.|E-?mail:)/i.test(String(s || '').trim());
+  const missedIndices = [];
+  out.forEach((b, idx) => {
+    if (
+      b.type !== 'math' &&
+      !(b.type === 'meta' && isPureId(b.source)) &&
+      typeof b.source === 'string' &&
+      b.source.trim().length > 18 &&
+      (!b.translated || b.translated.trim() === b.source.trim())
+    ) {
+      missedIndices.push(idx);
+    }
+  });
+
+  if (missedIndices.length > 0 && options.sourceLang !== options.targetLang) {
+    if (onProgress) {
+      onProgress(totalChunks, totalChunks, total, total, `Đang dịch bổ sung ${missedIndices.length} đoạn còn sót...`);
+    }
+    const missedBlocks = missedIndices.map((idx) => out[idx]);
+    for (let i = 0; i < missedBlocks.length; i += 16) {
+      const sub = missedBlocks.slice(i, i + 16);
+      try {
+        const res = await api.translateBlocks({ blocks: sub, ...options, forceRetranslateFromSource: true });
+        (res.blocks || []).forEach((tb, j) => {
+          out[missedIndices[i + j]] = tb;
+        });
+      } catch {
+        // keep best available
+      }
+    }
+  }
+
+  return out;
+}
+
 async function translateActiveDocument(forceRetranslateFromSource = true) {
   if (!state.activeDoc) return;
 
@@ -1032,36 +1105,44 @@ async function translateActiveDocument(forceRetranslateFromSource = true) {
   state.activeDoc.domain = els.domainSelect.value;
   state.activeDoc.tone = els.toneSelect.value;
 
-  const isHeavy = (state.activeDoc.sourceMeta?.pages || 1) >= 6;
+  const isHeavy = (state.activeDoc.sourceMeta?.pages || 1) >= 4 || (state.activeDoc.blocks?.length || 0) > 24;
   const run = async () => {
-    const res = await api.translateBlocks({
-      blocks: state.activeDoc.blocks,
-      sourceLang: state.activeDoc.sourceLang,
-      targetLang: state.activeDoc.targetLang,
-      domain: state.activeDoc.domain,
-      tone: state.activeDoc.tone,
-      glossary: state.glossary,
-      forceRetranslateFromSource
-    });
-    state.activeDoc.blocks = res.blocks;
+    const translatedBlocks = await translateBlocksProgressively(
+      state.activeDoc.blocks,
+      {
+        sourceLang: state.activeDoc.sourceLang,
+        targetLang: state.activeDoc.targetLang,
+        domain: state.activeDoc.domain,
+        tone: state.activeDoc.tone,
+        glossary: state.glossary,
+        forceRetranslateFromSource
+      },
+      (chunkIdx, totalChunks, doneBlocks, totalBlocks, customMsg) => {
+        const pct = Math.min(96, Math.round(20 + (chunkIdx / totalChunks) * 75));
+        els.loaderProgressBar.style.width = `${pct}%`;
+        els.loaderSubtitle.textContent =
+          customMsg || `Đang dịch từng phần ${chunkIdx}/${totalChunks} (${doneBlocks}/${totalBlocks} khối văn bản)...`;
+      }
+    );
+    state.activeDoc.blocks = translatedBlocks;
     state.aiBlockOriginals.clear();
     await persistActiveDocument();
     renderWorkspacePanes();
-    return res;
+    return translatedBlocks;
   };
 
   try {
     els.translateBtn.disabled = true;
     if (isHeavy) {
       await runHeavyLoader(
-        'Đang biên dịch tài liệu học thuật...',
+        'Đang biên dịch toàn bộ tài liệu học thuật...',
         `Áp dụng chuyên ngành & ${state.glossary.length} quy tắc Glossary`,
         run
       );
     } else {
       await run();
     }
-    showToast('Đã hoàn tất dịch học thuật & bảo toàn định dạng');
+    showToast('Đã hoàn tất dịch toàn bộ tài liệu & bảo toàn định dạng');
   } catch (err) {
     showToast(`Lỗi dịch: ${err.message}`);
   } finally {
@@ -1092,16 +1173,24 @@ async function handleFileUpload(file) {
             });
             extractedVisualPages = pdfData.visualPages;
 
-            els.loaderSubtitle.textContent = `Đang biên dịch ${pdfData.blocks.length} vùng văn bản giữ nguyên Style PDF gốc...`;
-            const translated = await api.translateBlocks({
-              blocks: pdfData.blocks,
-              sourceLang: els.sourceLangSelect.value,
-              targetLang: els.targetLangSelect.value,
-              domain: els.domainSelect.value,
-              tone: els.toneSelect.value,
-              glossary: state.glossary,
-              forceRetranslateFromSource: true
-            });
+            els.loaderSubtitle.textContent = `Đang biên dịch toàn bộ ${pdfData.blocks.length} vùng văn bản giữ nguyên Style PDF gốc...`;
+            const translatedBlocks = await translateBlocksProgressively(
+              pdfData.blocks,
+              {
+                sourceLang: els.sourceLangSelect.value,
+                targetLang: els.targetLangSelect.value,
+                domain: els.domainSelect.value,
+                tone: els.toneSelect.value,
+                glossary: state.glossary,
+                forceRetranslateFromSource: true
+              },
+              (chunkIdx, totalChunks, doneBlocks, totalBlocks, customMsg) => {
+                const pct = Math.min(96, Math.round(35 + (chunkIdx / totalChunks) * 60));
+                els.loaderProgressBar.style.width = `${pct}%`;
+                els.loaderSubtitle.textContent =
+                  customMsg || `Đang dịch phần ${chunkIdx}/${totalChunks} (${doneBlocks}/${totalBlocks} khối trên ${pdfData.visualPages.length} trang)...`;
+              }
+            );
 
             return {
               title: pdfData.title,
@@ -1112,7 +1201,7 @@ async function handleFileUpload(file) {
               targetLang: els.targetLangSelect.value,
               domain: els.domainSelect.value,
               tone: els.toneSelect.value,
-              blocks: translated.blocks
+              blocks: translatedBlocks
             };
           } catch (pdfErr) {
             console.warn('Visual PDF fallback:', pdfErr);

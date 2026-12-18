@@ -154,7 +154,8 @@ export async function testGeminiConnection(apiKey, model) {
 }
 
 export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', targetLang = 'vi', domain = 'cs-ai', tone = 'formal', glossary = [] }) {
-  const translatable = blocks.filter((b) => b.type !== 'math' && b.type !== 'meta');
+  const isPureId = (s) => /^(ISSN:|DOI:|Journal Homepage:|https?:\/\/|www\.|E-?mail:)/i.test(String(s || '').trim());
+  const translatable = blocks.filter((b) => b.type !== 'math' && !(b.type === 'meta' && isPureId(b.source)));
   if (translatable.length === 0) return blocks;
 
   const glossaryRules = (glossary || [])
@@ -162,13 +163,12 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
     .join('\n');
 
   const translatedMap = new Map();
-  const CHUNK_SIZE = 10;
+  const CHUNK_SIZE = 16;
   const styleGuide = getStyleGuideForLanguage(targetLang);
 
   for (let i = 0; i < translatable.length; i += CHUNK_SIZE) {
     const rawChunk = translatable.slice(i, i + CHUNK_SIZE);
 
-    // RosetTeX-style deterministic placeholder masking per block
     const maskLookup = new Map();
     const maskedChunk = rawChunk.map((b) => {
       if (b.type === 'table' && b.source && typeof b.source === 'object') {
@@ -201,22 +201,37 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
       JSON.stringify(maskedChunk)
     ].join('\n');
 
-    const result = await callGemini(prompt, { expectJson: true });
+    // Retry each chunk up to 2 times with backoff so transient 429s never abort the whole paper
+    let result = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        if (attempt > 0) await new Promise((r) => setTimeout(r, attempt * 2000));
+        result = await callGemini(prompt, { expectJson: true });
+        if (Array.isArray(result)) break;
+      } catch (err) {
+        if (attempt === 2) console.warn('Gemini chunk failed after retries:', err.message);
+      }
+    }
+
     if (Array.isArray(result)) {
       for (const item of result) {
         if (!item || !item.id) continue;
         const map = maskLookup.get(item.id);
-        const restored =
+        let restored =
           typeof item.translated === 'string' && map
             ? restoreAcademicPlaceholders(item.translated, map)
             : item.translated;
+        const origBlk = rawChunk.find((b) => b.id === item.id);
+        if (typeof restored === 'string' && origBlk?.pdfLayout?.isAllCaps) {
+          restored = restored.toUpperCase();
+        }
         translatedMap.set(item.id, restored);
       }
     }
   }
 
   return blocks.map((b) => {
-    if (b.type === 'math' || b.type === 'meta') {
+    if (b.type === 'math' || (b.type === 'meta' && isPureId(b.source))) {
       return { ...b, translated: b.source, edited: false };
     }
     return {
