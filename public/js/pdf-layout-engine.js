@@ -232,28 +232,21 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, canvasCtx) {
     });
   }
 
-  // Detect 2-column layout
-  const bodyItems = rawItems.filter((it) => it.y > pageH * 0.14 && it.y < pageH * 0.9);
-  const strictlyLeft = bodyItems.filter((it) => it.right < midX + 6);
-  const strictlyRight = bodyItems.filter((it) => it.x > midX - 6);
-  const isTwoCol = strictlyLeft.length > 18 && strictlyRight.length > 18;
-
-  // Step 1: Assemble horizontal line segments
+  // Step 1: Assemble horizontal line segments FIRST (before column detection!)
+  // Two spans merge into the same line if they share baseline & have normal word spacing (not a wide column gutter)
   const sorted = [...rawItems].sort((a, b) => a.y - b.y || a.x - b.x);
   const lines = [];
 
   for (const item of sorted) {
     let matchedLine = null;
-    for (let i = lines.length - 1; i >= Math.max(0, lines.length - 14); i--) {
+    for (let i = lines.length - 1; i >= Math.max(0, lines.length - 16); i--) {
       const ln = lines[i];
       const sameBaseline =
         Math.abs(item.y - ln.y) <= Math.max(4.5, Math.min(item.fontSize, ln.fontSize) * 0.5);
       const horizGap = item.x - ln.right;
-      const maxGap = Math.max(item.fontSize * 1.65, 22);
+      // Normal word spacing is <= 1.4x fontSize; a true 2-column gutter is wider (>= 1.8x fontSize / ~24px)
+      const maxGap = Math.max(item.fontSize * 1.5, 19);
       if (sameBaseline && horizGap >= -item.fontSize * 0.7 && horizGap <= maxGap) {
-        if (isTwoCol && ln.right < midX + 4 && item.x > midX - 4 && horizGap > item.fontSize * 0.9) {
-          continue;
-        }
         matchedLine = ln;
         break;
       }
@@ -306,17 +299,49 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, canvasCtx) {
     ln.height = Math.max(ln.fontSize * 1.15, ln.bottom - ln.y);
     ln.isBold = ln.boldChars / Math.max(1, ln.totalChars) > 0.55;
     ln.isItalic = ln.italicChars / Math.max(1, ln.totalChars) > 0.58;
+  }
 
+  // Accurate 2-column detection on ASSEMBLED LINES (not raw word spans!)
+  // Single-column papers have lines crossing the center `midX`, whereas true 2-column papers have an empty center gutter.
+  const bodyLines = lines.filter((ln) => ln.y > pageH * 0.14 && ln.y < pageH * 0.88 && ln.text.length > 6);
+  const crossingCenter = bodyLines.filter((ln) => ln.x < midX - 18 && ln.right > midX + 18);
+  const leftColLines = bodyLines.filter((ln) => ln.right <= midX + 6);
+  const rightColLines = bodyLines.filter((ln) => ln.x >= midX - 6);
+  const isTwoCol =
+    leftColLines.length >= 6 &&
+    rightColLines.length >= 6 &&
+    crossingCenter.length < Math.min(leftColLines.length, rightColLines.length) * 0.35;
+
+  // Sort top-to-bottom first so short last lines of full-width paragraphs inherit their parent's zone!
+  lines.sort((a, b) => a.y - b.y || a.x - b.x);
+
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i];
     if (!isTwoCol) {
       ln.zone = 0;
-    } else if (ln.width > pageW * 0.52) {
+      continue;
+    }
+
+    if (ln.width > pageW * 0.52 || (ln.x < midX - 18 && ln.right > midX + 18)) {
       ln.zone = ln.y < pageH * 0.45 ? 0 : 3;
-    } else if (ln.right < midX + 12) {
-      ln.zone = 1;
-    } else if (ln.x > midX - 12) {
-      ln.zone = 2;
     } else {
-      ln.zone = ln.y < pageH * 0.45 ? 0 : 3;
+      // Check if this short line is actually the trailing last line of a full-width paragraph right above it!
+      const above = i > 0 ? lines[i - 1] : null;
+      const isTrailingFullWidthLine =
+        above &&
+        (above.zone === 0 || above.zone === 3) &&
+        ln.y - above.bottom <= above.fontSize * 1.25 &&
+        Math.abs(ln.x - above.x) <= Math.max(36, above.fontSize * 2.5);
+
+      if (isTrailingFullWidthLine) {
+        ln.zone = above.zone;
+      } else if (ln.right < midX + 12) {
+        ln.zone = 1;
+      } else if (ln.x > midX - 12) {
+        ln.zone = 2;
+      } else {
+        ln.zone = ln.y < pageH * 0.45 ? 0 : 3;
+      }
     }
   }
 
@@ -404,12 +429,13 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, canvasCtx) {
     const boxX = Math.max(0, b.x - padX);
     const boxY = Math.max(0, b.y - padY);
 
-    // Give single-line bold headings (like "| ABSTRACT", "| RESEARCH ARTICLE") extra horizontal headroom
-    // so translated Vietnamese stays cleanly on ONE crisp bold line without wrapping!
+    // Give single-line blocks safe horizontal headroom (up to nearest sibling on the same row or column margin)
+    // so short headings or standalone captions never clip onto a second hidden line
     let extraW = 0;
-    if (b.lineCount === 1 && b.isBold && b.width < pageW * 0.42) {
+    if (b.lineCount === 1 && b.width < pageW * 0.55) {
       const colLimit = b.zone === 1 ? midX - 10 : pageW - 24;
-      extraW = Math.min(pageW * 0.16, Math.max(0, colLimit - (b.right + padX)));
+      const maxExpand = b.isBold ? pageW * 0.18 : pageW * 0.12;
+      extraW = Math.min(maxExpand, Math.max(0, colLimit - (b.right + padX)));
     }
 
     const box = {
