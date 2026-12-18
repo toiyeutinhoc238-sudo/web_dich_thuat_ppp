@@ -1,0 +1,287 @@
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+const { readStore, writeStore } = require('./lib/store');
+const { parseAcademicText, parseUploadedFile, parsePaperUrl } = require('./lib/parser');
+const { translateBlocks, generateAcademicSummary, explainAcademicTerm } = require('./lib/translator');
+const { exportMarkdown, exportBilingualMarkdown, exportWordDoc } = require('./lib/exporter');
+
+const PORT = Number(process.env.PORT) || 3000;
+const PUBLIC_DIR = path.join(__dirname, 'public');
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon'
+};
+
+function sendJson(res, status, data) {
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store'
+  });
+  res.end(JSON.stringify(data));
+}
+
+function readRequestBody(req, maxBytes = 15 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > maxBytes) {
+        reject(new Error('Payload too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch {
+        reject(new Error('Invalid JSON payload'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function serveStatic(req, res, pathname) {
+  const safePath = pathname === '/' ? '/index.html' : pathname;
+  const fullPath = path.normalize(path.join(PUBLIC_DIR, safePath));
+  if (!fullPath.startsWith(PUBLIC_DIR)) {
+    res.writeHead(403);
+    res.end('Forbidden');
+    return;
+  }
+
+  fs.readFile(fullPath, (err, content) => {
+    if (err) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not found');
+      return;
+    }
+    const ext = path.extname(fullPath).toLowerCase();
+    res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
+    res.end(content);
+  });
+}
+
+async function handleApi(req, res, pathname) {
+  const method = req.method;
+
+  // GET /api/state -> returns folders, documents, glossary
+  if (method === 'GET' && pathname === '/api/state') {
+    const store = readStore();
+    return sendJson(res, 200, {
+      ...store,
+      liveLlmConfigured: Boolean(process.env.GEMINI_API_KEY)
+    });
+  }
+
+  // POST /api/folders -> create folder
+  if (method === 'POST' && pathname === '/api/folders') {
+    const body = await readRequestBody(req);
+    const name = (body.name || '').trim();
+    if (!name) return sendJson(res, 400, { error: 'Tên thư mục không được trống' });
+    const store = readStore();
+    const folder = {
+      id: `fld-${crypto.randomBytes(4).toString('hex')}`,
+      name,
+      icon: body.icon || 'folder',
+      system: false
+    };
+    store.folders.push(folder);
+    writeStore(store);
+    return sendJson(res, 201, folder);
+  }
+
+  // POST /api/glossary -> add or update glossary term
+  if (method === 'POST' && pathname === '/api/glossary') {
+    const body = await readRequestBody(req);
+    const source = (body.source || '').trim();
+    if (!source) return sendJson(res, 400, { error: 'Thuật ngữ gốc không được trống' });
+    const store = readStore();
+    const mode = body.mode === 'keep' ? 'keep' : 'fixed';
+    const target = mode === 'keep' ? source : (body.target || source).trim();
+    const existingIdx = store.glossary.findIndex(
+      (g) => g.source.toLowerCase() === source.toLowerCase()
+    );
+    const entry = {
+      id: existingIdx >= 0 ? store.glossary[existingIdx].id : `g-${crypto.randomBytes(4).toString('hex')}`,
+      source,
+      mode,
+      target,
+      domain: body.domain || 'cs-ai',
+      note: (body.note || '').trim()
+    };
+    if (existingIdx >= 0) {
+      store.glossary[existingIdx] = entry;
+    } else {
+      store.glossary.unshift(entry);
+    }
+    writeStore(store);
+    return sendJson(res, 201, entry);
+  }
+
+  // DELETE /api/glossary/:id
+  if (method === 'DELETE' && pathname.startsWith('/api/glossary/')) {
+    const id = pathname.replace('/api/glossary/', '');
+    const store = readStore();
+    store.glossary = store.glossary.filter((g) => g.id !== id);
+    writeStore(store);
+    return sendJson(res, 200, { deleted: id });
+  }
+
+  // POST /api/parse-text -> parse pasted text into structured academic blocks
+  if (method === 'POST' && pathname === '/api/parse-text') {
+    const body = await readRequestBody(req);
+    const blocks = parseAcademicText(body.text || '');
+    return sendJson(res, 200, { blocks });
+  }
+
+  // POST /api/upload -> parse uploaded PDF / DOCX / TXT / MD
+  if (method === 'POST' && pathname === '/api/upload') {
+    const body = await readRequestBody(req);
+    const parsed = parseUploadedFile(body);
+    return sendJson(res, 200, parsed);
+  }
+
+  // POST /api/parse-url -> parse arXiv or DOI link
+  if (method === 'POST' && pathname === '/api/parse-url') {
+    const body = await readRequestBody(req);
+    if (!body.url || !body.url.trim()) {
+      return sendJson(res, 400, { error: 'Vui lòng nhập liên kết arXiv hoặc mã DOI hợp lệ.' });
+    }
+    const parsed = await parsePaperUrl(body.url);
+    return sendJson(res, 200, parsed);
+  }
+
+  // POST /api/translate -> translate blocks using settings + glossary
+  if (method === 'POST' && pathname === '/api/translate') {
+    const body = await readRequestBody(req);
+    const store = readStore();
+    const glossary = Array.isArray(body.glossary) ? body.glossary : store.glossary;
+    const result = await translateBlocks(body.blocks || [], {
+      sourceLang: body.sourceLang || 'auto',
+      targetLang: body.targetLang || 'vi',
+      domain: body.domain || 'cs-ai',
+      tone: body.tone || 'formal',
+      glossary,
+      forceRetranslateFromSource: Boolean(body.forceRetranslateFromSource)
+    });
+    return sendJson(res, 200, result);
+  }
+
+  // POST /api/documents -> create or update document in history
+  if (method === 'POST' && pathname === '/api/documents') {
+    const body = await readRequestBody(req);
+    const store = readStore();
+    const id = body.id || `doc-${crypto.randomBytes(4).toString('hex')}`;
+    const doc = {
+      id,
+      title: (body.title || 'Tài liệu học thuật chưa đặt tên').trim(),
+      folderId: body.folderId && body.folderId !== 'all' ? body.folderId : 'cs-ai',
+      sourceType: body.sourceType || 'text',
+      sourceMeta: body.sourceMeta || { fileName: 'Paste Text', pages: 1, layout: 'single-column', citationId: 'Direct Input' },
+      sourceLang: body.sourceLang || 'auto',
+      targetLang: body.targetLang || 'vi',
+      domain: body.domain || 'cs-ai',
+      tone: body.tone || 'formal',
+      updatedAt: new Date().toISOString(),
+      summary: body.summary || null,
+      blocks: Array.isArray(body.blocks) ? body.blocks : []
+    };
+
+    const idx = store.documents.findIndex((d) => d.id === id);
+    if (idx >= 0) {
+      store.documents[idx] = doc;
+    } else {
+      store.documents.unshift(doc);
+    }
+    writeStore(store);
+    return sendJson(res, 200, doc);
+  }
+
+  // DELETE /api/documents/:id
+  if (method === 'DELETE' && pathname.startsWith('/api/documents/')) {
+    const id = pathname.replace('/api/documents/', '');
+    const store = readStore();
+    store.documents = store.documents.filter((d) => d.id !== id);
+    writeStore(store);
+    return sendJson(res, 200, { deleted: id });
+  }
+
+  // POST /api/summarize -> AI Summary extraction
+  if (method === 'POST' && pathname === '/api/summarize') {
+    const body = await readRequestBody(req);
+    const summary = generateAcademicSummary(body.document || {});
+    return sendJson(res, 200, { summary });
+  }
+
+  // POST /api/explain-term -> Explain highlighted term
+  if (method === 'POST' && pathname === '/api/explain-term') {
+    const body = await readRequestBody(req);
+    const info = explainAcademicTerm(body.phrase || '', body.domain || 'cs-ai');
+    return sendJson(res, 200, info);
+  }
+
+  // POST /api/export -> Export MD / Bilingual MD / DOCX (Word HTML)
+  if (method === 'POST' && pathname === '/api/export') {
+    const body = await readRequestBody(req);
+    const doc = body.document || {};
+    const format = body.format || 'markdown';
+    const safeName = (doc.title || 'academic-translation')
+      .replace(/[^a-zA-Z0-9\u00C0-\u024F\u1E00-\u1EFF_-]+/g, '_')
+      .slice(0, 60);
+
+    if (format === 'markdown') {
+      const content = exportMarkdown(doc);
+      return sendJson(res, 200, { filename: `${safeName}.md`, mime: 'text/markdown;charset=utf-8', content });
+    }
+    if (format === 'bilingual-md') {
+      const content = exportBilingualMarkdown(doc);
+      return sendJson(res, 200, { filename: `${safeName}_bilingual.md`, mime: 'text/markdown;charset=utf-8', content });
+    }
+    if (format === 'docx') {
+      const content = exportWordDoc(doc, false);
+      return sendJson(res, 200, { filename: `${safeName}.doc`, mime: 'application/msword;charset=utf-8', content });
+    }
+    if (format === 'bilingual-docx') {
+      const content = exportWordDoc(doc, true);
+      return sendJson(res, 200, { filename: `${safeName}_bilingual.doc`, mime: 'application/msword;charset=utf-8', content });
+    }
+    return sendJson(res, 400, { error: 'Định dạng xuất không hỗ trợ' });
+  }
+
+  return sendJson(res, 404, { error: 'API endpoint not found' });
+}
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    if (urlObj.pathname.startsWith('/api/')) {
+      await handleApi(req, res, urlObj.pathname);
+    } else {
+      serveStatic(req, res, urlObj.pathname);
+    }
+  } catch (err) {
+    sendJson(res, 500, { error: err.message || 'Internal Server Error' });
+  }
+});
+
+if (require.main === module) {
+  server.listen(PORT, () => {
+    console.log(`ScholarLingo Academic Translation Studio running at http://localhost:${PORT}`);
+  });
+}
+
+module.exports = server;

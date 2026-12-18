@@ -1,0 +1,592 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="light" data-font="serif">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ScholarLingo — Studio Dịch Thuật Tài Liệu Học Thuật Đa Ngôn Ngữ</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;0,8..60,700;1,8..60,400&display=swap" rel="stylesheet" />
+  <!-- Optional progressive KaTeX enhancement (gracefully falls back to built-in offline math renderer) -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous" />
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <link rel="stylesheet" href="/css/styles.css" />
+</head>
+<body>
+  <div class="app-shell" id="appShell">
+    <!-- Mobile/Tablet Sidebar Backdrop -->
+    <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
+
+    <!-- =========================================================
+         LEFT SIDEBAR: Navigation, Folders & Document History
+    ========================================================== -->
+    <aside class="sidebar" id="sidebar" aria-label="Quản lý tài liệu và thư mục">
+      <div class="sidebar-header">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+              <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+              <path d="M9 7h6M9 11h4" />
+            </svg>
+          </div>
+          <div class="brand-text">
+            <span class="brand-name">ScholarLingo</span>
+            <span class="brand-tag">Academic Studio</span>
+          </div>
+        </div>
+        <button class="icon-btn sidebar-close-mobile" id="closeSidebarBtn" title="Đóng thanh điều hướng">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M18 6 6 18M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="sidebar-actions">
+        <button class="btn-new-doc" id="newDocBtn">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+          <span>Tài liệu mới</span>
+        </button>
+        <div class="sidebar-search">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="8" /><path d="m21 21-4.3-4.3" />
+          </svg>
+          <input type="text" id="historySearchInput" placeholder="Tìm bài báo, arXiv, DOI..." autocomplete="off" />
+        </div>
+      </div>
+
+      <div class="sidebar-scroll">
+        <!-- Folders Section -->
+        <section class="sidebar-section">
+          <div class="sidebar-section-header">
+            <span>Thư mục nghiên cứu</span>
+            <button class="icon-btn-xs" id="addFolderBtn" title="Tạo thư mục mới">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M12 5v14M5 12h14" />
+              </svg>
+            </button>
+          </div>
+          <ul class="folder-list" id="folderList"></ul>
+        </section>
+
+        <!-- History Section -->
+        <section class="sidebar-section">
+          <div class="sidebar-section-header">
+            <span>Lịch sử bản dịch</span>
+            <span class="count-pill" id="docCountPill">0</span>
+          </div>
+          <ul class="history-list" id="historyList"></ul>
+        </section>
+      </div>
+
+      <div class="sidebar-footer">
+        <button class="sidebar-footer-btn" id="sidebarGlossaryBtn">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />
+            <path d="M8 7h6" />
+          </svg>
+          <span>Từ điển thuật ngữ</span>
+          <span class="badge-soft" id="sidebarGlossaryCount">0</span>
+        </button>
+        <div class="engine-status" id="engineStatusBadge" title="Trạng thái bộ máy dịch học thuật">
+          <span class="status-dot"></span>
+          <span>Academic Engine · LaTeX Ready</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- =========================================================
+         MAIN WORKSPACE AREA
+    ========================================================== -->
+    <div class="main-area">
+      <!-- TOP BAR 1: Document Title, Mode Switcher, AI Summary, Export, Theme -->
+      <header class="top-header">
+        <div class="header-left">
+          <button class="icon-btn" id="toggleSidebarBtn" title="Ẩn/hiện thanh điều hướng">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="3" width="18" height="18" rx="2" /><path d="M9 3v18" />
+            </svg>
+          </button>
+
+          <div class="doc-title-wrap">
+            <input type="text" id="docTitleInput" class="doc-title-input" value="Attention Is All You Need" aria-label="Tiêu đề tài liệu" />
+            <div class="doc-meta-chips" id="docMetaChips">
+              <span class="meta-chip accent">PDF 2 cột</span>
+              <span class="meta-chip">15 trang</span>
+              <span class="meta-chip">LaTeX · Bảo toàn bố cục</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="header-right">
+          <!-- Input mode toggle -->
+          <div class="segmented-control" role="tablist" aria-label="Chế độ nhập liệu">
+            <button class="seg-btn active" id="modeDocumentBtn" data-mode="document" role="tab">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" />
+              </svg>
+              <span>Tài liệu / Link</span>
+            </button>
+            <button class="seg-btn" id="modePasteBtn" data-mode="paste" role="tab">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
+                <rect x="8" y="2" width="8" height="4" rx="1" />
+              </svg>
+              <span>Dán văn bản</span>
+            </button>
+          </div>
+
+          <!-- Upload/Import Trigger -->
+          <button class="btn-outline" id="openUploadBtn" title="Tải file PDF, DOCX, TXT, MD hoặc dán link arXiv/DOI">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="17 8 12 3 7 8" /><line x1="12" y1="3" x2="12" y2="15" />
+            </svg>
+            <span class="hide-sm">Tải file / Link</span>
+          </button>
+
+          <!-- AI Summary Button -->
+          <button class="btn-ai-summary" id="openSummaryBtn" title="Tóm tắt nhanh AI: Mục tiêu, Phương pháp, Kết quả, Hạn chế">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z" />
+            </svg>
+            <span class="hide-md">Tóm tắt nhanh AI</span>
+          </button>
+
+          <!-- Export Dropdown -->
+          <div class="dropdown" id="exportDropdown">
+            <button class="btn-outline" id="exportMenuBtn">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+              <span class="hide-sm">Xuất file</span>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </button>
+            <div class="dropdown-menu" id="exportMenu">
+              <div class="dropdown-label">Định dạng bản dịch</div>
+              <button class="dropdown-item" data-export="pdf">
+                <span class="item-title">PDF (Giữ nguyên bố cục)</span>
+                <span class="item-sub">Bảo toàn bảng biểu, trích dẫn & công thức LaTeX</span>
+              </button>
+              <button class="dropdown-item" data-export="docx">
+                <span class="item-title">Word (.DOCX / .DOC)</span>
+                <span class="item-sub">Tối ưu chỉnh sửa tiếp trong Microsoft Word</span>
+              </button>
+              <button class="dropdown-item" data-export="markdown">
+                <span class="item-title">Markdown (.MD)</span>
+                <span class="item-sub">Giữ nguyên cú pháp LaTeX ($...$, $$...$$)</span>
+              </button>
+              <div class="dropdown-divider"></div>
+              <div class="dropdown-label">Định dạng đối chiếu song ngữ</div>
+              <button class="dropdown-item" data-export="bilingual-docx">
+                <span class="item-title">Song ngữ 2 cột (Word / HTML)</span>
+                <span class="item-sub">Đối chiếu từng đoạn Gốc ↔ Dịch</span>
+              </button>
+              <button class="dropdown-item" data-export="bilingual-md">
+                <span class="item-title">Song ngữ Markdown (.MD)</span>
+                <span class="item-sub">Bảng đối chiếu chuẩn cho Notion / Obsidian</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Reading Typography & Theme Controls -->
+          <button class="icon-btn" id="toggleFontBtn" title="Chuyển phông đọc Serif / Sans-serif">
+            <span class="font-toggle-glyph">Aa</span>
+          </button>
+          <button class="icon-btn" id="toggleThemeBtn" title="Chuyển chế độ Sáng / Tối">
+            <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+            </svg>
+            <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- TOP BAR 2: Academic Translation Settings Toolbar -->
+      <section class="settings-toolbar" aria-label="Tùy chỉnh dịch thuật học thuật">
+        <div class="settings-group lang-group">
+          <div class="select-wrap">
+            <label for="sourceLangSelect" class="sr-only">Ngôn ngữ nguồn</label>
+            <select id="sourceLangSelect" class="toolbar-select">
+              <option value="auto">Tự động nhận diện</option>
+              <option value="en" selected>English (Anh)</option>
+              <option value="vi">Tiếng Việt</option>
+              <option value="zh">中文 (Trung)</option>
+              <option value="ja">日本語 (Nhật)</option>
+              <option value="fr">Français (Pháp)</option>
+              <option value="de">Deutsch (Đức)</option>
+              <option value="ko">한국어 (Hàn)</option>
+            </select>
+          </div>
+
+          <button class="icon-btn-sm swap-btn" id="swapLangBtn" title="Đảo ngược ngôn ngữ">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="m17 2 4 4-4 4" /><path d="M3 6h18" />
+              <path d="m7 22-4-4 4-4" /><path d="M21 18H3" />
+            </svg>
+          </button>
+
+          <div class="select-wrap">
+            <label for="targetLangSelect" class="sr-only">Ngôn ngữ đích</label>
+            <select id="targetLangSelect" class="toolbar-select highlight-select">
+              <option value="vi" selected>Tiếng Việt</option>
+              <option value="en">English (Anh)</option>
+              <option value="zh">中文 (Trung)</option>
+              <option value="ja">日本語 (Nhật)</option>
+              <option value="fr">Français (Pháp)</option>
+              <option value="de">Deutsch (Đức)</option>
+              <option value="ko">한국어 (Hàn)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="toolbar-divider"></div>
+
+        <div class="settings-group academic-group">
+          <div class="control-pill">
+            <span class="control-label">Chuyên ngành</span>
+            <select id="domainSelect" class="inline-select">
+              <option value="cs-ai">Công nghệ thông tin & AI</option>
+              <option value="education">Khoa học giáo dục</option>
+              <option value="biomed">Y sinh & Lâm sàng</option>
+              <option value="economics">Kinh tế & Tài chính</option>
+              <option value="engineering">Kỹ thuật & Vật lý</option>
+              <option value="law">Luật & Chính sách</option>
+            </select>
+          </div>
+
+          <div class="control-pill">
+            <span class="control-label">Văn phong</span>
+            <select id="toneSelect" class="inline-select">
+              <option value="formal">Học thuật nghiêm túc</option>
+              <option value="concise">Tóm tắt súc tích</option>
+              <option value="accessible">Giải thích dễ hiểu</option>
+            </select>
+          </div>
+
+          <button class="btn-glossary" id="openGlossaryBtn">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M12 20h9" /><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+            </svg>
+            <span>Glossary</span>
+            <span class="badge-soft" id="toolbarGlossaryCount">7</span>
+          </button>
+        </div>
+
+        <div class="settings-group action-group">
+          <label class="sync-toggle" title="Đồng bộ vị trí cuộn giữa bản gốc và bản dịch">
+            <input type="checkbox" id="syncScrollCheckbox" checked />
+            <span class="toggle-track"><span class="toggle-thumb"></span></span>
+            <span class="toggle-text">Cuộn đồng bộ</span>
+          </label>
+
+          <button class="btn-primary" id="translateBtn">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="m5 8 6 6" /><path d="m4 14 6-6 2-3" /><path d="M2 5h12" /><path d="M7 2h1" />
+              <path d="m22 22-5-10-5 10" /><path d="M14 18h6" />
+            </svg>
+            <span>Dịch tài liệu</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- Responsive View Switcher (visible on narrow tablets/mobile) -->
+      <div class="mobile-pane-tabs" id="mobilePaneTabs">
+        <button class="pane-tab active" data-pane="both">Song song</button>
+        <button class="pane-tab" data-pane="source">Văn bản gốc</button>
+        <button class="pane-tab" data-pane="target">Bản dịch</button>
+      </div>
+
+      <!-- =========================================================
+           CENTRAL BILINGUAL SPLIT-SCREEN WORKSPACE
+      ========================================================== -->
+      <main class="workspace" id="workspace">
+        <!-- Global Drag & Drop Overlay -->
+        <div class="drag-overlay" id="dragOverlay">
+          <div class="drag-overlay-card">
+            <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="17 8 12 3 7 8" /><line x1="12" y1="3" x2="12" y2="15" />
+            </svg>
+            <h3>Thả tài liệu học thuật vào đây</h3>
+            <p>Hỗ trợ PDF (kể cả paper 2 cột), DOCX, TXT, Markdown — tự động bảo toàn công thức LaTeX & bảng biểu</p>
+          </div>
+        </div>
+
+        <!-- Heavy PDF Multi-Stage Processing Overlay -->
+        <div class="pdf-loading-overlay hidden" id="pdfLoadingOverlay" role="status" aria-live="polite">
+          <div class="pdf-loading-card">
+            <div class="loader-header">
+              <div class="spinner-ring"></div>
+              <div>
+                <h3 id="loaderTitle">Đang xử lý tài liệu PDF học thuật...</h3>
+                <p id="loaderSubtitle">Phát hiện bố cục 2 cột & bảo toàn công thức LaTeX</p>
+              </div>
+            </div>
+            <div class="progress-bar-wrap">
+              <div class="progress-bar-fill" id="loaderProgressBar" style="width: 12%"></div>
+            </div>
+            <ul class="loader-steps" id="loaderSteps">
+              <li data-step="0" class="active"><span class="step-dot"></span>Phân tích cấu trúc trang & nhận diện cột (2-Column Layout)</li>
+              <li data-step="1"><span class="step-dot"></span>Trích xuất bảng biểu, trích dẫn [n] & bảo vệ công thức LaTeX</li>
+              <li data-step="2"><span class="step-dot"></span>Áp dụng bộ thuật ngữ chuyên ngành & Từ điển Glossary</li>
+              <li data-step="3"><span class="step-dot"></span>Biên dịch ngữ cảnh học thuật & căn chỉnh đối chiếu song ngữ</li>
+            </ul>
+          </div>
+        </div>
+
+        <!-- LEFT PANE: Source Document / Direct Paste Editor -->
+        <section class="pane pane-source" id="sourcePaneWrapper" aria-label="Văn bản gốc">
+          <div class="pane-header">
+            <div class="pane-title-group">
+              <span class="pane-dot source"></span>
+              <span class="pane-title">Văn bản gốc (Source)</span>
+              <span class="pane-badge" id="sourceLangBadge">EN</span>
+            </div>
+            <div class="pane-tools">
+              <span class="word-counter" id="sourceStats">0 từ · 0 ký tự</span>
+              <div class="font-size-stepper" title="Cỡ chữ đọc">
+                <button id="fontMinusBtn" aria-label="Giảm cỡ chữ">A-</button>
+                <button id="fontPlusBtn" aria-label="Tăng cỡ chữ">A+</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Mode A: Structured Paper View -->
+          <div class="pane-body academic-canvas" id="sourcePane"></div>
+
+          <!-- Mode B: Direct Paste Text Editor -->
+          <div class="paste-editor hidden" id="pasteEditorPane">
+            <div class="paste-editor-bar">
+              <span>Dán đoạn văn, Abstract, Markdown hoặc công thức LaTeX (<code>$...$</code>, <code>$$...$$</code>)</span>
+              <div class="paste-quick-actions">
+                <button class="link-btn" id="loadSamplePasteBtn">Dán mẫu Abstract có LaTeX</button>
+                <button class="link-btn" id="clearPasteBtn">Xóa trắng</button>
+              </div>
+            </div>
+            <textarea
+              id="pasteTextarea"
+              class="paste-textarea"
+              placeholder="Dán nội dung bài báo khoa học, tóm tắt (Abstract), hoặc Markdown vào đây...&#10;&#10;Ví dụ hỗ trợ công thức:&#10;$$ \mathcal{L}(\theta) = -\sum_{i=1}^{N} y_i \log p_\theta(y_i \mid x_i) $$"
+            ></textarea>
+            <div class="paste-editor-footer">
+              <span id="pasteWordCount">0 từ · 0 ký tự</span>
+              <button class="btn-primary btn-sm" id="parseAndTranslatePasteBtn">Phân tích cấu trúc & Dịch ngay</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- DRAGGABLE SPLIT RESIZER -->
+        <div class="split-resizer" id="splitResizer" role="separator" aria-orientation="vertical" title="Kéo để thay đổi tỷ lệ khung đối chiếu">
+          <div class="resizer-grip"></div>
+        </div>
+
+        <!-- RIGHT PANE: Academic Translation (Editable + Highlighted Glossary + Term Lookup) -->
+        <section class="pane pane-target" id="targetPaneWrapper" aria-label="Bản dịch học thuật">
+          <div class="pane-header">
+            <div class="pane-title-group">
+              <span class="pane-dot target"></span>
+              <span class="pane-title">Bản dịch học thuật</span>
+              <span class="pane-badge accent" id="targetLangBadge">VI</span>
+              <span class="save-indicator" id="saveIndicator">Đã lưu lịch sử</span>
+            </div>
+            <div class="pane-tools">
+              <span class="hint-pill hide-md">Bôi đen từ để tra cứu · Nhấp đoạn để sửa</span>
+              <button class="icon-btn-sm" id="copyTranslationBtn" title="Sao chép toàn bộ bản dịch (Markdown)">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="pane-body academic-canvas" id="targetPane"></div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       FLOATING POPOVER: Contextual Academic Term Lookup
+  ========================================================== -->
+  <div class="selection-popover hidden" id="selectionPopover" role="dialog" aria-label="Tra cứu thuật ngữ học thuật">
+    <div class="popover-header">
+      <div>
+        <span class="popover-eyebrow" id="popoverDomain">Thuật ngữ chuyên ngành</span>
+        <h4 id="popoverTermTitle">Attention Mechanism</h4>
+      </div>
+      <button class="icon-btn-xs" id="closePopoverBtn" aria-label="Đóng">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M18 6 6 18M6 6l12 12" />
+        </svg>
+      </button>
+    </div>
+    <p class="popover-def" id="popoverDefinition"></p>
+    <p class="popover-usage" id="popoverUsage"></p>
+    <div class="popover-actions">
+      <button class="btn-outline btn-xs" id="popoverPinKeepBtn">Ghim giữ tiếng Anh</button>
+      <button class="btn-primary btn-xs" id="popoverPinCustomBtn">Ghim dịch cố định...</button>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       MODAL: Upload File (PDF 2-col, DOCX, TXT, MD) & arXiv/DOI
+  ========================================================== -->
+  <div class="modal-backdrop hidden" id="uploadModal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h3>Nhập tài liệu học thuật</h3>
+          <p>Tải lên bài báo khoa học hoặc dán liên kết arXiv / mã DOI để dịch đối chiếu song ngữ</p>
+        </div>
+        <button class="icon-btn" id="closeUploadModalBtn" aria-label="Đóng">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M18 6 6 18M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="modal-body">
+        <!-- Drag & Drop Zone -->
+        <div class="dropzone" id="modalDropzone">
+          <input type="file" id="fileInput" accept=".pdf,.docx,.txt,.md,.tex" hidden />
+          <div class="dropzone-icon">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+              <polyline points="14 2 14 8 20 8" /><path d="M12 18v-6" /><path d="m9 15 3-3 3 3" />
+            </svg>
+          </div>
+          <h4>Kéo thả file vào đây hoặc <span class="text-accent">chọn từ máy tính</span></h4>
+          <p>Hỗ trợ <strong>PDF (kể cả paper 2 cột)</strong>, DOCX, TXT, Markdown (.md)</p>
+          <div class="format-chips">
+            <span>PDF 2-Column</span>
+            <span>DOCX</span>
+            <span>Markdown</span>
+            <span>LaTeX Math</span>
+          </div>
+        </div>
+
+        <div class="modal-divider"><span>HOẶC DÁN LIÊN KẾT BÀI BÁO</span></div>
+
+        <!-- arXiv / DOI Input -->
+        <form class="url-import-form" id="urlImportForm">
+          <div class="url-input-wrap">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+              <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+            </svg>
+            <input
+              type="text"
+              id="paperUrlInput"
+              placeholder="VD: https://arxiv.org/abs/2401.04088 hoặc 10.1038/s41586-021-03819-2"
+              autocomplete="off"
+            />
+          </div>
+          <button type="submit" class="btn-primary">Tải & Dịch</button>
+        </form>
+
+        <div class="quick-links">
+          <span>Thử nhanh:</span>
+          <button type="button" class="quick-chip" data-url="https://arxiv.org/abs/2401.04088">arXiv:2401.04088 (MoE)</button>
+          <button type="button" class="quick-chip" data-url="10.1093/ectj/utx004">DOI: Double ML</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       DRAWER: AI Quick Summary (Tóm tắt nhanh AI)
+  ========================================================== -->
+  <aside class="side-drawer hidden" id="summaryDrawer" aria-label="Tóm tắt nhanh AI">
+    <div class="drawer-header">
+      <div class="drawer-title-wrap">
+        <span class="ai-spark-badge">AI Summary</span>
+        <h3>Tóm tắt nhanh bài báo</h3>
+      </div>
+      <button class="icon-btn" id="closeSummaryDrawerBtn" aria-label="Đóng">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M18 6 6 18M6 6l12 12" />
+        </svg>
+      </button>
+    </div>
+    <div class="drawer-body" id="summaryDrawerBody">
+      <!-- Populated dynamically -->
+    </div>
+    <div class="drawer-footer">
+      <button class="btn-outline" id="copySummaryBtn">Sao chép bản tóm tắt (Markdown)</button>
+    </div>
+  </aside>
+
+  <!-- =========================================================
+       DRAWER: Glossary Manager (Quản lý Từ điển thuật ngữ)
+  ========================================================== -->
+  <aside class="side-drawer hidden" id="glossaryDrawer" aria-label="Quản lý Từ điển thuật ngữ">
+    <div class="drawer-header">
+      <div>
+        <h3>Từ điển thuật ngữ (Glossary)</h3>
+        <p class="drawer-sub">Ghim từ chuyên ngành giữ nguyên tiếng Anh hoặc dịch cố định</p>
+      </div>
+      <button class="icon-btn" id="closeGlossaryDrawerBtn" aria-label="Đóng">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M18 6 6 18M6 6l12 12" />
+        </svg>
+      </button>
+    </div>
+
+    <div class="drawer-body">
+      <form class="glossary-form" id="glossaryForm">
+        <div class="form-row">
+          <label for="glossarySourceInput">Thuật ngữ gốc</label>
+          <input type="text" id="glossarySourceInput" placeholder="VD: Overfitting, Fine-tuning, p-value..." required />
+        </div>
+        <div class="form-row-2">
+          <div class="form-row">
+            <label for="glossaryModeSelect">Quy tắc xử lý</label>
+            <select id="glossaryModeSelect">
+              <option value="keep">Giữ nguyên gốc (Keep Original)</option>
+              <option value="fixed">Dịch cố định theo ý muốn</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label for="glossaryDomainSelect">Chuyên ngành</label>
+            <select id="glossaryDomainSelect">
+              <option value="cs-ai">CNTT & AI</option>
+              <option value="biomed">Y sinh</option>
+              <option value="education">Giáo dục</option>
+              <option value="economics">Kinh tế</option>
+              <option value="engineering">Kỹ thuật</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row hidden" id="glossaryTargetWrap">
+          <label for="glossaryTargetInput">Bản dịch cố định</label>
+          <input type="text" id="glossaryTargetInput" placeholder="VD: Quá khớp (Overfitting)" />
+        </div>
+        <button type="submit" class="btn-primary btn-full">+ Ghim vào Từ điển</button>
+      </form>
+
+      <div class="glossary-list-header">
+        <span>Danh sách thuật ngữ đã ghim</span>
+        <input type="text" id="glossaryFilterInput" placeholder="Lọc từ..." />
+      </div>
+      <ul class="glossary-list" id="glossaryList"></ul>
+    </div>
+
+    <div class="drawer-footer">
+      <button class="btn-primary btn-full" id="applyGlossaryRetranslateBtn">Áp dụng Glossary & Dịch lại tài liệu</button>
+    </div>
+  </aside>
+
+  <!-- Toast Notification -->
+  <div class="toast-container" id="toastContainer" aria-live="polite"></div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

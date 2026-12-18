@@ -1,0 +1,21 @@
+{
+  "name": "scholarlingo-academic-translator",
+  "version": "1.0.0",
+  "description": "Minimalist Full-Stack Academic Paper Translation Studio (DeepL x Notion x Overleaf)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "academic-translation",
+    "paper-translator",
+    "latex",
+    "bilingual",
+    "ui-ux"
+  ],
+  "license": "MIT"
+}

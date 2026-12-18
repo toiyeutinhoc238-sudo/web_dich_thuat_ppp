@@ -1,0 +1,40 @@
+# ScholarLingo — Ứng dụng Web Dịch Thuật Tài Liệu Học Thuật Đa Ngôn Ngữ
+
+Ứng dụng Full-stack (Node.js + Modular Web UI) thiết kế theo phong cách tối giản học thuật (**DeepL × Notion × Overleaf**), tối ưu cho việc đọc, đối chiếu song ngữ và biên dịch bài báo khoa học (paper PDF 2 cột, abstract, luận văn, báo cáo nghiên cứu).
+
+## Kiến trúc hệ thống
+
+```text
+web phien dich paper/
+├── server.js                  # Node.js HTTP Server & REST API
+├── lib/
+│   ├── store.js               # Lưu trữ JSON (thư mục, lịch sử dịch, Glossary) + dữ liệu mẫu
+│   ├── parser.js              # Phân tích văn bản học thuật, PDF/DOCX/MD/TXT, arXiv/DOI, bảng & LaTeX
+│   ├── translator.js          # Bộ máy dịch học thuật (hỗ trợ Gemini API + fallback nội bộ theo Glossary & Văn phong)
+│   └── exporter.js            # Xuất file Markdown, Word (.DOC/.DOCX), Song ngữ 2 cột
+├── public/
+│   ├── index.html             # Bố cục 3 vùng responsive (Sidebar, Toolbar, Split Workspace, Drawers)
+│   ├── css/styles.css         # Design System Light/Dark Mode (Academic Blue / Indigo)
+│   └── js/
+│       ├── math-renderer.js   # Render công thức LaTeX (KaTeX + fallback offline không vỡ ký hiệu)
+│       ├── api.js             # Frontend REST Client
+│       └── app.js             # Sync Scroll, Split Resizer, Inline Edit, Term Popover, Heavy PDF Loader
+└── data/
+    └── store.json             # Tự động tạo khi chạy server
+```
+
+## Khởi chạy ứng dụng
+
+```bash
+npm start
+```
+
+Mở trình duyệt tại: `http://localhost:3000`
+
+### Kết nối mô hình AI trực tiếp (Tùy chọn)
+Ứng dụng chạy mượt ngay lập tức với bộ máy dịch học thuật tích hợp sẵn. Nếu muốn kết nối trực tiếp Gemini API cho bản dịch thời gian thực:
+
+```powershell
+$env:GEMINI_API_KEY="YOUR_API_KEY"
+npm start
+```

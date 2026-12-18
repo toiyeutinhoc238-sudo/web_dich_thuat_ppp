@@ -1,0 +1,149 @@
+export function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function fallbackLatexToHtml(tex) {
+  let out = escapeHtml(tex.trim());
+
+  // Fractions: \frac{a}{b}
+  out = out.replace(
+    /\\frac\{([^{}]+)\}\{([^{}]+)\}/g,
+    '<span class="math-frac"><span class="num">$1</span><span class="den">$2</span></span>'
+  );
+
+  // Square roots: \sqrt{x}
+  out = out.replace(/\\sqrt\{([^{}]+)\}/g, '√($1)');
+
+  // Common LaTeX commands & academic symbols
+  const replacements = [
+    [/\\mathrm\{([^{}]+)\}/g, '<span style="font-style:normal">$1</span>'],
+    [/\\mathcal\{L\}/g, '𝓛'],
+    [/\\mathbb\{E\}/g, '𝔼'],
+    [/\\mathbb\{R\}/g, 'ℝ'],
+    [/\\hat\{([^{}]+)\}/g, '$1̂'],
+    [/\\tilde\{([^{}]+)\}/g, '$1̃'],
+    [/\\arg\\min/g, '<span style="font-style:normal">arg min</span>'],
+    [/\\sum/g, '∑'],
+    [/\\exp/g, '<span style="font-style:normal">exp</span>'],
+    [/\\log/g, '<span style="font-style:normal">log</span>'],
+    [/\\ell/g, 'ℓ'],
+    [/\\theta/g, 'θ'],
+    [/\\beta/g, 'β'],
+    [/\\alpha/g, 'α'],
+    [/\\lambda/g, 'λ'],
+    [/\\eta/g, 'η'],
+    [/\\psi/g, 'ψ'],
+    [/\\cdot/g, '·'],
+    [/\\mid/g, '|'],
+    [/\\in/g, '∈'],
+    [/\\quad/g, '&emsp;'],
+    [/\\left|\\right/g, ''],
+    [/\\left/g, ''],
+    [/\\right/g, ''],
+    [/\\\{/g, '{'],
+    [/\\\}/g, '}'],
+    [/\\\|/g, '‖']
+  ];
+
+  for (const [pattern, repl] of replacements) {
+    out = out.replace(pattern, repl);
+  }
+
+  // Subscripts and superscripts: _{...}, ^{...}, _x, ^x
+  out = out.replace(/_\{([^{}]+)\}/g, '<sub>$1</sub>');
+  out = out.replace(/\^\{([^{}]+)\}/g, '<sup>$1</sup>');
+  out = out.replace(/_([A-Za-z0-9])/g, '<sub>$1</sub>');
+  out = out.replace(/\^([A-Za-z0-9])/g, '<sup>$1</sup>');
+
+  return out;
+}
+
+export function renderLatex(tex, displayMode = false) {
+  const cleanTex = String(tex || '')
+    .trim()
+    .replace(/^\$\$/, '')
+    .replace(/\$\$$/, '')
+    .replace(/^\$/, '')
+    .replace(/\$$/, '')
+    .trim();
+
+  if (typeof window !== 'undefined' && window.katex) {
+    try {
+      return window.katex.renderToString(cleanTex, {
+        displayMode,
+        throwOnError: false,
+        strict: false
+      });
+    } catch {
+      // Fallback below
+    }
+  }
+
+  const formatted = fallbackLatexToHtml(cleanTex);
+  return displayMode
+    ? `<span class="display-math-fallback">${formatted}</span>`
+    : `<span class="inline-math-fallback">${formatted}</span>`;
+}
+
+/**
+ * Renders an academic paragraph preserving:
+ * - Inline LaTeX math ($...$)
+ * - Citation pills ([1], [2, 3])
+ * - Highlighted Glossary terms (with tooltips)
+ */
+export function renderRichAcademicText(rawText, glossary = [], highlightGlossary = false) {
+  const text = String(rawText || '');
+  const tokens = [];
+
+  // 1. Protect inline math $...$
+  let working = text.replace(/\$([^$\n]+?)\$/g, (_, mathExpr) => {
+    const idx = tokens.length;
+    tokens.push(renderLatex(mathExpr, false));
+    return `@@RICH_TOK_${idx}@@`;
+  });
+
+  // Escape HTML on plain text portion
+  working = escapeHtml(working);
+
+  // 2. Style citations [1], [2, 3]
+  working = working.replace(/\[(\d+(?:[\s,–-]+\d+)*)\]/g, (_, nums) => {
+    const idx = tokens.length;
+    tokens.push(`<span class="cite-pill" title="Trích dẫn tài liệu tham khảo">[${nums}]</span>`);
+    return `@@RICH_TOK_${idx}@@`;
+  });
+
+  // 3. Highlight active glossary terms in translation pane
+  if (highlightGlossary && Array.isArray(glossary) && glossary.length > 0) {
+    const termsToMatch = [];
+    for (const g of glossary) {
+      if (g.target) termsToMatch.push({ term: g.target, entry: g });
+      if (g.source && g.source !== g.target) termsToMatch.push({ term: g.source, entry: g });
+    }
+    termsToMatch.sort((a, b) => b.term.length - a.term.length);
+
+    for (const item of termsToMatch) {
+      const escaped = item.term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const regex = new RegExp(`(${escaped})`, 'gi');
+      working = working.replace(regex, (match) => {
+        const idx = tokens.length;
+        const ruleText =
+          item.entry.mode === 'keep'
+            ? `Glossary: Giữ nguyên gốc (${item.entry.source})`
+            : `Glossary: ${item.entry.source} → ${item.entry.target}`;
+        tokens.push(`<mark class="gloss-term" title="${escapeHtml(ruleText)}">${match}</mark>`);
+        return `@@RICH_TOK_${idx}@@`;
+      });
+    }
+  }
+
+  // 4. Restore protected HTML tokens
+  for (let i = tokens.length - 1; i >= 0; i--) {
+    working = working.split(`@@RICH_TOK_${i}@@`).join(tokens[i]);
+  }
+
+  return working;
+}
