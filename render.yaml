@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: scholarlingo-academic-translator
+    runtime: node
+    plan: free
+    region: singapore
+    branch: main
+    buildCommand: ""
+    startCommand: npm start
+    healthCheckPath: /api/state
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: GEMINI_API_KEY
+        sync: false

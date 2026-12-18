@@ -279,8 +279,8 @@ const server = http.createServer(async (req, res) => {
 });
 
 if (require.main === module) {
-  server.listen(PORT, () => {
-    console.log(`ScholarLingo Academic Translation Studio running at http://localhost:${PORT}`);
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`ScholarLingo Academic Translation Studio running at http://0.0.0.0:${PORT}`);
   });
 }
 
