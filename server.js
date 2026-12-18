@@ -25,8 +25,9 @@ const {
   getStorageStatus
 } = require('./lib/store');
 const {
+  SESSION_TTL_MS,
   getGoogleClientId,
-  getAuthenticatedUser,
+  getSessionInfo,
   buildSessionCookie,
   buildClearSessionCookie,
   verifyGoogleIdToken
@@ -115,27 +116,43 @@ function serveStatic(req, res, pathname) {
 
 async function handleApi(req, res, pathname) {
   const method = req.method;
-  const user = getAuthenticatedUser(req);
+  const sessionInfo = getSessionInfo(req);
+  const user = sessionInfo.user;
   const userId = user ? user.sub : null;
+  const clearExpiredHeader = sessionInfo.expired
+    ? { 'Set-Cookie': buildClearSessionCookie(isHttpsRequest(req)) }
+    : {};
 
-  // GET /api/auth/me -> current Google user + public Google Client ID
+  // GET /api/auth/me -> current Google user + 24h session expiry + public Google Client ID
   if (method === 'GET' && pathname === '/api/auth/me') {
-    return sendJson(res, 200, {
-      user,
-      googleClientId: getGoogleClientId()
-    });
+    return sendJson(
+      res,
+      200,
+      {
+        user,
+        sessionExpiresAt: sessionInfo.expiresAt,
+        sessionExpired: sessionInfo.expired,
+        sessionTtlMs: SESSION_TTL_MS,
+        googleClientId: getGoogleClientId()
+      },
+      clearExpiredHeader
+    );
   }
 
-  // POST /api/auth/google -> verify Google ID token & set signed HttpOnly session cookie
+  // POST /api/auth/google -> verify Google ID token & set signed 24h HttpOnly session cookie
   if (method === 'POST' && pathname === '/api/auth/google') {
     const body = await readRequestBody(req);
     const verifiedUser = await verifyGoogleIdToken(body.credential);
     await upsertUserProfile(verifiedUser).catch(() => {});
-    const cookie = buildSessionCookie(verifiedUser, isHttpsRequest(req));
+    const { cookie, expiresAt } = buildSessionCookie(verifiedUser, isHttpsRequest(req));
     return sendJson(
       res,
       200,
-      { user: verifiedUser },
+      {
+        user: verifiedUser,
+        sessionExpiresAt: expiresAt,
+        sessionTtlMs: SESSION_TTL_MS
+      },
       { 'Set-Cookie': cookie }
     );
   }
@@ -150,16 +167,49 @@ async function handleApi(req, res, pathname) {
     );
   }
 
-  // GET /api/state -> returns per-user folders, documents, glossary + auth + MongoDB status
+  // GET /api/state -> returns per-user folders, documents, glossary (empty when unauthenticated) + 24h session status
   if (method === 'GET' && pathname === '/api/state') {
-    const [store, storage] = await Promise.all([readStore(userId), getStorageStatus()]);
-    return sendJson(res, 200, {
-      ...store,
-      user,
-      storage,
-      googleClientId: getGoogleClientId(),
-      liveLlmConfigured: Boolean(process.env.GEMINI_API_KEY)
-    });
+    const [store, storage] = await Promise.all([
+      userId
+        ? readStore(userId)
+        : Promise.resolve({
+            folders: [{ id: 'all', name: 'Tất cả tài liệu', icon: 'layers', system: true }],
+            documents: [],
+            glossary: []
+          }),
+      getStorageStatus()
+    ]);
+    return sendJson(
+      res,
+      200,
+      {
+        ...store,
+        user,
+        sessionExpiresAt: sessionInfo.expiresAt,
+        sessionExpired: sessionInfo.expired,
+        sessionTtlMs: SESSION_TTL_MS,
+        storage,
+        googleClientId: getGoogleClientId(),
+        liveLlmConfigured: Boolean(process.env.GEMINI_API_KEY)
+      },
+      clearExpiredHeader
+    );
+  }
+
+  // Mandatory authentication guard for ALL upload, parse, translation, document, glossary & export APIs
+  if (!user) {
+    return sendJson(
+      res,
+      401,
+      {
+        error: sessionInfo.expired
+          ? 'Phiên đăng nhập 24 giờ đã hết hạn. Vui lòng đăng nhập lại để tiếp tục dịch thuật.'
+          : 'Vui lòng đăng nhập tài khoản Google trước khi đưa bài lên và sử dụng chức năng dịch thuật.',
+        code: sessionInfo.expired ? 'SESSION_EXPIRED' : 'AUTH_REQUIRED',
+        sessionExpired: sessionInfo.expired
+      },
+      clearExpiredHeader
+    );
   }
 
   // POST /api/folders -> create folder

@@ -13,7 +13,22 @@ async function requestJson(url, options = {}) {
   });
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
-    throw new Error(data.error || `Request failed (${res.status})`);
+    const err = new Error(data.error || `Request failed (${res.status})`);
+    err.status = res.status;
+    err.code = data.code || '';
+    err.sessionExpired = Boolean(data.sessionExpired);
+    err.isHttpError = true;
+    if (res.status === 401 && typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('ppp:auth-required', {
+          detail: {
+            expired: Boolean(data.sessionExpired || data.code === 'SESSION_EXPIRED'),
+            message: err.message
+          }
+        })
+      );
+    }
+    throw err;
   }
   return res.json();
 }
@@ -24,7 +39,11 @@ async function withFallback(serverCall, localCall) {
   }
   try {
     return await serverCall();
-  } catch {
+  } catch (err) {
+    // NEVER bypass backend HTTP errors (especially 401 Auth Required / Session Expired) via local fallback!
+    if (err?.isHttpError || err?.status) {
+      throw err;
+    }
     useLocalFallback = true;
     return localCall();
   }

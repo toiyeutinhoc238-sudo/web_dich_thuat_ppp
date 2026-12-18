@@ -21,6 +21,7 @@ import {
 // Bumped to v2 so previously cached mock documents are automatically cleared
 const STORAGE_KEY_PREFIX = 'ppp_translate_store_v1';
 const USER_STORAGE_KEY = 'ppp_google_user_v1';
+const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // Exact 24 hours
 const DEFAULT_GOOGLE_CLIENT_ID =
   '976502172307-q6lsed0gssm2udppc8cda0ai8u5e4alg.apps.googleusercontent.com';
 
@@ -60,13 +61,56 @@ function isPureIdentifierText(text) {
   return /^(ISSN:|DOI:|Journal Homepage:|https?:\/\/|www\.|E-?mail:)/i.test(String(text || '').trim());
 }
 
-function getLocalUser() {
+function getLocalSession() {
   try {
     const raw = localStorage.getItem(USER_STORAGE_KEY);
-    return raw ? JSON.parse(raw) : null;
+    if (!raw) return { user: null, expiresAt: null, expired: false };
+    const parsed = JSON.parse(raw);
+    if (!parsed || !parsed.sub) return { user: null, expiresAt: null, expired: false };
+    const exp = Number(parsed.expiresAt || 0);
+    if (!exp || Date.now() >= exp) {
+      localStorage.removeItem(USER_STORAGE_KEY);
+      return { user: null, expiresAt: null, expired: true };
+    }
+    return {
+      user: {
+        sub: parsed.sub,
+        email: parsed.email || '',
+        name: parsed.name || parsed.email || 'Người dùng Google',
+        picture: parsed.picture || ''
+      },
+      expiresAt: exp,
+      expired: false
+    };
   } catch {
-    return null;
+    return { user: null, expiresAt: null, expired: false };
   }
+}
+
+function getLocalUser() {
+  return getLocalSession().user;
+}
+
+function requireLocalAuth() {
+  const sess = getLocalSession();
+  if (sess.user) return sess.user;
+  const err = new Error(
+    sess.expired
+      ? 'Phiên đăng nhập 24 giờ đã hết hạn. Vui lòng đăng nhập lại để tiếp tục dịch thuật.'
+      : 'Vui lòng đăng nhập tài khoản Google trước khi đưa bài lên và sử dụng chức năng dịch thuật.'
+  );
+  err.status = 401;
+  err.code = sess.expired ? 'SESSION_EXPIRED' : 'AUTH_REQUIRED';
+  err.sessionExpired = sess.expired;
+  err.isHttpError = true;
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('ppp:auth-required', {
+        detail: { expired: sess.expired, message: err.message }
+      })
+    );
+  }
+  throw err;
 }
 
 function getActiveStorageKey() {
@@ -241,9 +285,14 @@ function tableToHtml(tbl) {
 
 export const localEngine = {
   async getState() {
+    const sess = getLocalSession();
+    const store = sess.user ? readLocalStore() : JSON.parse(JSON.stringify(EMPTY_STORE));
     return {
-      ...readLocalStore(),
-      user: getLocalUser(),
+      ...store,
+      user: sess.user,
+      sessionExpiresAt: sess.expiresAt,
+      sessionExpired: sess.expired,
+      sessionTtlMs: SESSION_TTL_MS,
       googleClientId: DEFAULT_GOOGLE_CLIENT_ID,
       liveLlmConfigured: hasConfiguredApiKey(),
       staticMode: true
@@ -253,14 +302,15 @@ export const localEngine = {
   async loginWithGoogle(credential) {
     const payload = decodeJwtPayload(credential);
     if (!payload.sub) throw new Error('Không đọc được tài khoản Google.');
+    const expiresAt = Date.now() + SESSION_TTL_MS;
     const user = {
       sub: String(payload.sub),
       email: String(payload.email || ''),
       name: String(payload.name || payload.email || 'Người dùng Google'),
       picture: String(payload.picture || '')
     };
-    localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(user));
-    return { user };
+    localStorage.setItem(USER_STORAGE_KEY, JSON.stringify({ ...user, expiresAt }));
+    return { user, sessionExpiresAt: expiresAt, sessionTtlMs: SESSION_TTL_MS };
   },
 
   async logout() {
@@ -269,6 +319,7 @@ export const localEngine = {
   },
 
   async createFolder(name) {
+    requireLocalAuth();
     const store = readLocalStore();
     const folder = { id: makeId('fld'), name, icon: 'folder', system: false };
     store.folders.push(folder);
@@ -277,6 +328,7 @@ export const localEngine = {
   },
 
   async saveDocument(doc) {
+    requireLocalAuth();
     const store = readLocalStore();
     const saved = {
       ...doc,
@@ -292,6 +344,7 @@ export const localEngine = {
   },
 
   async deleteDocument(id) {
+    requireLocalAuth();
     const store = readLocalStore();
     store.documents = store.documents.filter((d) => d.id !== id);
     writeLocalStore(store);
@@ -299,6 +352,7 @@ export const localEngine = {
   },
 
   async addGlossaryTerm(entry) {
+    requireLocalAuth();
     const store = readLocalStore();
     const source = (entry.source || '').trim();
     const mode = entry.mode === 'keep' ? 'keep' : 'fixed';
@@ -318,6 +372,7 @@ export const localEngine = {
   },
 
   async deleteGlossaryTerm(id) {
+    requireLocalAuth();
     const store = readLocalStore();
     store.glossary = store.glossary.filter((g) => g.id !== id);
     writeLocalStore(store);
@@ -325,6 +380,7 @@ export const localEngine = {
   },
 
   async parseText(text) {
+    requireLocalAuth();
     if (isLatexSourceText(text)) {
       const parsed = parseLatexSource(text, 'pasted_source.tex');
       return { blocks: parsed.blocks, isTex: true, texMeta: parsed.sourceMeta };
@@ -333,6 +389,7 @@ export const localEngine = {
   },
 
   async uploadFile({ fileName, plainText, pages, layout }) {
+    requireLocalAuth();
     const ext = (fileName || '').split('.').pop().toLowerCase();
     if (!plainText || !plainText.trim()) {
       throw new Error(
@@ -358,6 +415,7 @@ export const localEngine = {
   },
 
   async parsePaperUrl(url) {
+    requireLocalAuth();
     const trimmed = (url || '').trim();
     const doiMatch = trimmed.match(/(10\.\d{4,9}\/[-._;()/:A-Z0-9]+)/i);
     if (doiMatch) {
@@ -387,6 +445,7 @@ export const localEngine = {
   },
 
   async translateBlocks({ blocks = [], sourceLang = 'auto', targetLang = 'vi', domain = 'cs-ai', tone = 'formal', glossary = [], forceRetranslateFromSource = false }) {
+    requireLocalAuth();
     if (hasConfiguredApiKey()) {
       const geminiBlocks = await translateBlocksWithGemini(blocks, {
         sourceLang,
@@ -470,6 +529,7 @@ export const localEngine = {
   },
 
   async summarizeDocument(doc) {
+    requireLocalAuth();
     if (hasConfiguredApiKey()) {
       const summary = await summarizeDocumentWithGemini(doc);
       return { summary };
@@ -498,6 +558,7 @@ export const localEngine = {
   },
 
   async explainTerm(phrase, domain = 'cs-ai') {
+    requireLocalAuth();
     const clean = (phrase || '').trim();
     if (hasConfiguredApiKey()) {
       return explainTermWithGemini(clean, domain);
@@ -513,6 +574,7 @@ export const localEngine = {
   },
 
   async exportDocument(doc, format) {
+    requireLocalAuth();
     const safeName = (doc?.title || 'academic-translation').replace(/[^a-zA-Z0-9\u00C0-\u024F\u1E00-\u1EFF_-]+/g, '_').slice(0, 60);
 
     if (format === 'latex') {

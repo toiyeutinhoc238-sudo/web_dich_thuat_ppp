@@ -4,8 +4,15 @@ import { extractDocxFile } from './doc-extractor.js';
 import { extractPdfWithVisualLayout } from './pdf-layout-engine.js';
 import { LANGUAGES_19, runQualityAudit } from './rosettex-pipeline.js';
 
+const SESSION_EXP_STORAGE_KEY = 'ppp_last_session_exp';
+const DEFAULT_SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+
 const state = {
   user: null,
+  sessionExpiresAt: null,
+  sessionTimerId: null,
+  sessionIntervalId: null,
+  pendingAuthAction: null,
   storageEngine: 'local-json',
   storageDb: 'local',
   googleClientId: '',
@@ -53,7 +60,17 @@ const els = {
   authUserAvatar: $('authUserAvatar'),
   authUserName: $('authUserName'),
   authUserEmail: $('authUserEmail'),
+  authSessionTimer: $('authSessionTimer'),
   logoutBtn: $('logoutBtn'),
+  welcomeAuthNotice: $('welcomeAuthNotice'),
+  welcomeLoginBtn: $('welcomeLoginBtn'),
+  authGateModal: $('authGateModal'),
+  authGateTitle: $('authGateTitle'),
+  authGateSubtitle: $('authGateSubtitle'),
+  authGateMessage: $('authGateMessage'),
+  authExpiredBanner: $('authExpiredBanner'),
+  authGateGoogleSlot: $('authGateGoogleSlot'),
+  closeAuthGateBtn: $('closeAuthGateBtn'),
   engineStatusBadge: $('engineStatusBadge'),
   engineStatusText: $('engineStatusText'),
 
@@ -1186,6 +1203,7 @@ function upsertLocalGlossary(entry) {
    AI SUMMARY DRAWER
    ========================================================================== */
 async function openAiSummary() {
+  if (!requireAuth('xem Tóm tắt nhanh AI')) return;
   if (!state.activeDoc) return;
   els.glossaryDrawer.classList.add('hidden');
   els.summaryDrawer.classList.remove('hidden');
@@ -1265,13 +1283,15 @@ async function translateBlocksProgressively(blocks, options, onProgress = null) 
     try {
       const res = await api.translateBlocks({ blocks: slice, ...options });
       out.push(...(res.blocks || slice));
-    } catch {
+    } catch (err) {
+      if (err?.status === 401) throw err;
       // Retry slice once after short pause
       await new Promise((r) => setTimeout(r, 800));
       try {
         const retryRes = await api.translateBlocks({ blocks: slice, ...options });
         out.push(...(retryRes.blocks || slice));
-      } catch {
+      } catch (retryErr) {
+        if (retryErr?.status === 401) throw retryErr;
         out.push(...slice);
       }
     }
@@ -1326,6 +1346,7 @@ async function translateBlocksProgressively(blocks, options, onProgress = null) 
 }
 
 async function translateActiveDocument(forceRetranslateFromSource = true) {
+  if (!requireAuth('dịch tài liệu học thuật')) return;
   if (!state.activeDoc) return;
 
   // If in paste mode, first parse textarea content
@@ -1386,6 +1407,7 @@ async function translateActiveDocument(forceRetranslateFromSource = true) {
 
 async function handleFileUpload(file) {
   if (!file) return;
+  if (!requireAuth('tải tài liệu lên để dịch thuật', () => openUploadModalGuarded())) return;
   els.uploadModal.classList.add('hidden');
   setInputMode('document');
 
@@ -1440,6 +1462,7 @@ async function handleFileUpload(file) {
               blocks: translatedBlocks
             };
           } catch (pdfErr) {
+            if (pdfErr?.status === 401) throw pdfErr;
             console.warn('Visual PDF fallback:', pdfErr);
           }
         }
@@ -1510,6 +1533,7 @@ async function handleFileUpload(file) {
 
 async function handleUrlImport(url) {
   if (!url.trim()) return;
+  if (!requireAuth('nhập bài báo từ arXiv / DOI để dịch thuật', () => openUploadModalGuarded(true))) return;
   els.uploadModal.classList.add('hidden');
   setInputMode('document');
 
@@ -1553,6 +1577,7 @@ async function handleUrlImport(url) {
 }
 
 async function handleParseAndTranslatePaste() {
+  if (!requireAuth('dán văn bản và dịch thuật', () => setInputMode('paste'))) return;
   const raw = els.pasteTextarea.value.trim();
   if (!raw) {
     showToast('Vui lòng dán văn bản học thuật cần dịch');
@@ -1811,6 +1836,7 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
 }
 
 async function handleExport(format) {
+  if (!requireAuth('xuất file bản dịch')) return;
   if (!state.activeDoc) return;
   els.exportDropdown.classList.remove('open');
 
@@ -1887,6 +1913,7 @@ function bindEvents() {
 
   // New folder
   els.addFolderBtn.addEventListener('click', async () => {
+    if (!requireAuth('tạo thư mục nghiên cứu')) return;
     const name = window.prompt('Nhập tên thư mục nghiên cứu mới (VD: NLP 2026, Luận văn Thạc sĩ):');
     if (!name || !name.trim()) return;
     try {
@@ -1899,14 +1926,17 @@ function bindEvents() {
     }
   });
 
-  // New Document button -> opens Upload/Link modal or switches cleanly
+  // New Document button -> requires Google login before uploading/importing
   els.newDocBtn.addEventListener('click', () => {
-    els.uploadModal.classList.remove('hidden');
+    openUploadModalGuarded();
   });
 
   // Input mode switcher
   els.modeDocumentBtn.addEventListener('click', () => setInputMode('document'));
-  els.modePasteBtn.addEventListener('click', () => setInputMode('paste'));
+  els.modePasteBtn.addEventListener('click', () => {
+    if (!requireAuth('dán văn bản trực tiếp để dịch thuật', () => setInputMode('paste'))) return;
+    setInputMode('paste');
+  });
 
   // Paste editor live word/char counter
   const updatePasteStats = () => {
@@ -1938,6 +1968,7 @@ function bindEvents() {
     const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
     document.documentElement.setAttribute('data-theme', next);
     localStorage.setItem('ppp-theme', next);
+    if (!state.user) initGoogleSignInButton();
     showToast(next === 'dark' ? 'Đã bật Chế độ Tối (Dark Mode)' : 'Đã bật Chế độ Sáng (Light Mode)');
   });
 
@@ -2034,14 +2065,17 @@ function bindEvents() {
     btn.addEventListener('click', () => handleExport(btn.dataset.export));
   });
 
-  // Upload modal & Drag-and-drop
-  els.openUploadBtn.addEventListener('click', () => els.uploadModal.classList.remove('hidden'));
+  // Upload modal & Drag-and-drop (strictly gated by login)
+  els.openUploadBtn.addEventListener('click', () => openUploadModalGuarded());
   els.closeUploadModalBtn.addEventListener('click', () => els.uploadModal.classList.add('hidden'));
   els.uploadModal.addEventListener('click', (e) => {
     if (e.target === els.uploadModal) els.uploadModal.classList.add('hidden');
   });
 
-  els.modalDropzone.addEventListener('click', () => els.fileInput.click());
+  els.modalDropzone.addEventListener('click', () => {
+    if (!requireAuth('chọn tài liệu từ máy tính để dịch', () => openUploadModalGuarded())) return;
+    els.fileInput.click();
+  });
   els.fileInput.addEventListener('change', (e) => {
     if (e.target.files?.[0]) handleFileUpload(e.target.files[0]);
     e.target.value = '';
@@ -2105,6 +2139,7 @@ function bindEvents() {
 
   // Glossary Drawer
   const openGlossary = () => {
+    if (!requireAuth('quản lý Từ điển thuật ngữ (Glossary)')) return;
     els.summaryDrawer.classList.add('hidden');
     els.glossaryDrawer.classList.remove('hidden');
   };
@@ -2248,6 +2283,7 @@ function renderAuditDrawer() {
 
 function bindAuditEvents() {
   els.openAuditBtn.addEventListener('click', () => {
+    if (!requireAuth('kiểm tra chất lượng bản dịch (PPP Check)')) return;
     els.summaryDrawer.classList.add('hidden');
     els.glossaryDrawer.classList.add('hidden');
     els.auditDrawer.classList.remove('hidden');
@@ -2260,17 +2296,211 @@ function bindAuditEvents() {
   });
 }
 
+/* ==========================================================================
+   MANDATORY LOGIN GATE & 24-HOUR SESSION LIFECYCLE MANAGEMENT
+   ========================================================================== */
+function isSessionActive() {
+  if (!state.user) return false;
+  if (state.sessionExpiresAt && Date.now() >= state.sessionExpiresAt) {
+    return false;
+  }
+  return true;
+}
+
+function formatRemainingSession(ms) {
+  const safeMs = Math.max(0, ms);
+  const totalMins = Math.ceil(safeMs / 60000);
+  const hrs = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  if (hrs > 0) return `Phiên còn ${hrs}g ${String(mins).padStart(2, '0')}p`;
+  if (mins > 0) return `Phiên còn ${mins} phút`;
+  return 'Sắp hết phiên...';
+}
+
+function updateSessionCountdownUi() {
+  if (!els.authSessionTimer) return;
+  if (!state.user || !state.sessionExpiresAt) {
+    els.authSessionTimer.textContent = '';
+    return;
+  }
+  const remaining = state.sessionExpiresAt - Date.now();
+  if (remaining <= 0) {
+    handleSessionExpired();
+    return;
+  }
+  els.authSessionTimer.textContent = formatRemainingSession(remaining);
+  els.authSessionTimer.classList.toggle('expiring-soon', remaining < 60 * 60 * 1000);
+}
+
+function clearSessionTimers() {
+  if (state.sessionTimerId) {
+    clearTimeout(state.sessionTimerId);
+    state.sessionTimerId = null;
+  }
+  if (state.sessionIntervalId) {
+    clearInterval(state.sessionIntervalId);
+    state.sessionIntervalId = null;
+  }
+}
+
+function scheduleSessionExpiryWatcher() {
+  clearSessionTimers();
+  if (!state.user || !state.sessionExpiresAt) return;
+
+  const remaining = state.sessionExpiresAt - Date.now();
+  if (remaining <= 0) {
+    handleSessionExpired();
+    return;
+  }
+
+  try {
+    localStorage.setItem(SESSION_EXP_STORAGE_KEY, String(state.sessionExpiresAt));
+  } catch {
+    // ignore
+  }
+
+  updateSessionCountdownUi();
+
+  // Exact timer firing right when the 24-hour window expires (capped safely below 32-bit setTimeout max)
+  const delay = Math.min(remaining + 250, 2147483000);
+  state.sessionTimerId = setTimeout(() => {
+    if (state.user && state.sessionExpiresAt && Date.now() >= state.sessionExpiresAt) {
+      handleSessionExpired();
+    } else {
+      scheduleSessionExpiryWatcher();
+    }
+  }, delay);
+
+  // Periodic check every 30s (also updates countdown badge & catches system sleep/wake)
+  state.sessionIntervalId = setInterval(() => {
+    if (state.user && state.sessionExpiresAt && Date.now() >= state.sessionExpiresAt) {
+      handleSessionExpired();
+    } else {
+      updateSessionCountdownUi();
+    }
+  }, 30000);
+}
+
+let sessionExpiryInProgress = false;
+
+async function handleSessionExpired(customMessage = '') {
+  if (sessionExpiryInProgress) return;
+  sessionExpiryInProgress = true;
+  clearSessionTimers();
+
+  try {
+    localStorage.removeItem(SESSION_EXP_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+
+  state.user = null;
+  state.sessionExpiresAt = null;
+  state.activeDoc = null;
+  state.documents = [];
+  state.glossary = [];
+  state.folders = [{ id: 'all', name: 'Tất cả tài liệu', icon: 'layers', system: true }];
+  state.pdfVisualCache.clear();
+  state.pdfAssetCache.clear();
+  state.editingBlockId = null;
+  state.inputMode = 'document';
+
+  els.uploadModal?.classList.add('hidden');
+  els.summaryDrawer?.classList.add('hidden');
+  els.glossaryDrawer?.classList.add('hidden');
+  els.auditDrawer?.classList.add('hidden');
+  els.pdfLoadingOverlay?.classList.add('hidden');
+
+  try {
+    await api.logout();
+  } catch {
+    // ignore
+  }
+
+  renderAuthUi();
+  renderAll();
+  openAuthGateModal(
+    'expired',
+    customMessage ||
+      'Phiên đăng nhập 24 giờ của bạn đã hết hạn. Vui lòng đăng nhập lại bằng tài khoản Google để tiếp tục đưa bài lên và dịch thuật.'
+  );
+  showToast('Phiên đăng nhập 24 giờ đã hết hạn — vui lòng đăng nhập lại', 4200);
+
+  setTimeout(() => {
+    sessionExpiryInProgress = false;
+  }, 600);
+}
+
+function openAuthGateModal(mode = 'required', customMessage = '') {
+  if (!els.authGateModal) return;
+  const isExpired = mode === 'expired';
+  els.authExpiredBanner?.classList.toggle('hidden', !isExpired);
+  if (els.authGateTitle) {
+    els.authGateTitle.textContent = isExpired
+      ? 'Phiên đăng nhập đã hết hạn'
+      : 'Đăng nhập để bắt đầu dịch thuật';
+  }
+  if (els.authGateSubtitle) {
+    els.authGateSubtitle.textContent = isExpired
+      ? 'Phiên 24 giờ đã kết thúc · Vui lòng đăng nhập lại để tiếp tục'
+      : 'Xác thực bằng tài khoản Google · Duy trì phiên làm việc 24 giờ';
+  }
+  if (els.authGateMessage) {
+    els.authGateMessage.textContent =
+      customMessage ||
+      (isExpired
+        ? 'Phiên đăng nhập 24 giờ của bạn đã hết hạn. Hãy nhấn đăng nhập lại bằng Google bên dưới để tiếp tục sử dụng và xem lại toàn bộ lịch sử tài liệu của bạn.'
+        : 'Hệ thống yêu cầu đăng nhập tài khoản Google trước khi đưa bài lên (PDF, DOCX, LaTeX, arXiv/DOI hoặc dán văn bản) để dịch thuật và lưu lịch sử bản dịch của riêng bạn.');
+  }
+  els.authGateModal.classList.remove('hidden');
+  initGoogleSignInButton();
+}
+
+function closeAuthGateModal() {
+  els.authGateModal?.classList.add('hidden');
+}
+
+function requireAuth(actionLabel = 'đưa bài lên và dịch thuật', onAuthed = null) {
+  if (state.user && state.sessionExpiresAt && Date.now() >= state.sessionExpiresAt) {
+    state.pendingAuthAction = onAuthed || null;
+    handleSessionExpired();
+    return false;
+  }
+  if (isSessionActive()) return true;
+
+  state.pendingAuthAction = onAuthed || null;
+  openAuthGateModal(
+    'required',
+    `Vui lòng đăng nhập bằng tài khoản Google để ${actionLabel}. Phiên đăng nhập thành công sẽ được duy trì liên tục trong 24 giờ.`
+  );
+  return false;
+}
+
+function openUploadModalGuarded(focusUrl = false) {
+  const openFn = () => {
+    els.uploadModal.classList.remove('hidden');
+    if (focusUrl) {
+      setTimeout(() => els.paperUrlInput?.focus(), 80);
+    }
+  };
+  if (!requireAuth('tải bài báo lên và dịch thuật', openFn)) return;
+  openFn();
+}
+
 function renderAuthUi() {
   if (state.user) {
     els.authSignedOutBox.classList.add('hidden');
     els.authSignedInBox.classList.remove('hidden');
+    els.welcomeAuthNotice?.classList.add('hidden');
     els.authUserName.textContent = state.user.name || 'Người dùng Google';
     els.authUserEmail.textContent = state.user.email || '';
     els.authUserAvatar.src = state.user.picture || '';
     els.authUserAvatar.style.display = state.user.picture ? 'block' : 'none';
+    updateSessionCountdownUi();
   } else {
     els.authSignedInBox.classList.add('hidden');
     els.authSignedOutBox.classList.remove('hidden');
+    els.welcomeAuthNotice?.classList.remove('hidden');
     initGoogleSignInButton();
   }
 }
@@ -2278,7 +2508,7 @@ function renderAuthUi() {
 let gisInitialized = false;
 
 function initGoogleSignInButton() {
-  if (!state.googleClientId || !els.googleSignInSlot) return;
+  if (!state.googleClientId) return;
 
   const tryRender = () => {
     if (!window.google?.accounts?.id) return false;
@@ -2288,10 +2518,17 @@ function initGoogleSignInButton() {
         callback: async (response) => {
           if (!response?.credential) return;
           try {
-            const { user } = await api.loginWithGoogle(response.credential);
-            state.user = user;
+            const res = await api.loginWithGoogle(response.credential);
+            state.user = res.user;
+            state.sessionExpiresAt = res.sessionExpiresAt || Date.now() + DEFAULT_SESSION_TTL_MS;
+            closeAuthGateModal();
             await reloadWorkspaceState();
-            showToast(`Xin chào ${user.name}! Đã đồng bộ dữ liệu theo tài khoản Google.`);
+            showToast(`Xin chào ${res.user.name}! Phiên đăng nhập có hiệu lực trong 24 giờ.`);
+            const pending = state.pendingAuthAction;
+            state.pendingAuthAction = null;
+            if (typeof pending === 'function') {
+              pending();
+            }
           } catch (err) {
             showToast(`Đăng nhập Google thất bại: ${err.message}`);
           }
@@ -2300,17 +2537,32 @@ function initGoogleSignInButton() {
       gisInitialized = true;
     }
 
-    els.googleSignInSlot.innerHTML = '';
     const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-    window.google.accounts.id.renderButton(els.googleSignInSlot, {
+    const baseOpts = {
       type: 'standard',
       theme: isDark ? 'filled_black' : 'outline',
-      size: 'medium',
       text: 'signin_with',
       shape: 'rectangular',
-      width: 224,
       locale: 'vi'
-    });
+    };
+
+    if (els.googleSignInSlot) {
+      els.googleSignInSlot.innerHTML = '';
+      window.google.accounts.id.renderButton(els.googleSignInSlot, {
+        ...baseOpts,
+        size: 'medium',
+        width: 224
+      });
+    }
+
+    if (els.authGateGoogleSlot) {
+      els.authGateGoogleSlot.innerHTML = '';
+      window.google.accounts.id.renderButton(els.authGateGoogleSlot, {
+        ...baseOpts,
+        size: 'large',
+        width: 290
+      });
+    }
     return true;
   };
 
@@ -2326,11 +2578,19 @@ function initGoogleSignInButton() {
 function bindAuthEvents() {
   els.logoutBtn?.addEventListener('click', async () => {
     try {
+      clearSessionTimers();
+      try {
+        localStorage.removeItem(SESSION_EXP_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
       await api.logout();
       if (window.google?.accounts?.id) {
         window.google.accounts.id.disableAutoSelect();
       }
       state.user = null;
+      state.sessionExpiresAt = null;
+      state.pendingAuthAction = null;
       state.pdfVisualCache.clear();
       state.pdfAssetCache.clear();
       await reloadWorkspaceState();
@@ -2339,11 +2599,41 @@ function bindAuthEvents() {
       showToast(`Lỗi đăng xuất: ${err.message}`);
     }
   });
+
+  els.closeAuthGateBtn?.addEventListener('click', closeAuthGateModal);
+  els.authGateModal?.addEventListener('click', (e) => {
+    if (e.target === els.authGateModal) closeAuthGateModal();
+  });
+  els.welcomeLoginBtn?.addEventListener('click', () => openAuthGateModal('required'));
+
+  // Listen to backend/localEngine HTTP 401 auth events
+  window.addEventListener('ppp:auth-required', (e) => {
+    const detail = e?.detail || {};
+    if (detail.expired) {
+      handleSessionExpired(detail.message);
+    } else {
+      openAuthGateModal('required', detail.message);
+    }
+  });
+
+  // Immediately verify 24h expiry whenever user returns to the tab or wakes laptop from sleep
+  const checkExpiryOnWake = () => {
+    if (state.user && state.sessionExpiresAt && Date.now() >= state.sessionExpiresAt) {
+      handleSessionExpired();
+    } else if (state.user) {
+      updateSessionCountdownUi();
+    }
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') checkExpiryOnWake();
+  });
+  window.addEventListener('focus', checkExpiryOnWake);
 }
 
 async function reloadWorkspaceState() {
   const data = await api.getState();
   state.user = data.user || null;
+  state.sessionExpiresAt = data.user ? (data.sessionExpiresAt || Date.now() + DEFAULT_SESSION_TTL_MS) : null;
   state.storageEngine = data.storage?.engine || 'local-json';
   state.storageDb = data.storage?.database || 'local';
   state.googleClientId = data.googleClientId || state.googleClientId;
@@ -2353,21 +2643,48 @@ async function reloadWorkspaceState() {
   state.activeFolderId = 'all';
   state.activeDoc = state.documents[0] || null;
 
+  // Detect whether a previous 24-hour session expired while the browser was closed or cookie evicted
+  let hadPreviouslyExpiredSession = Boolean(data.sessionExpired);
+  if (!state.user) {
+    clearSessionTimers();
+    try {
+      const lastExp = Number(localStorage.getItem(SESSION_EXP_STORAGE_KEY) || 0);
+      if (lastExp > 0 && Date.now() >= lastExp) {
+        hadPreviouslyExpiredSession = true;
+      }
+      if (lastExp > 0) localStorage.removeItem(SESSION_EXP_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  } else {
+    scheduleSessionExpiryWatcher();
+  }
+
   setSaveStatus('saved');
   updateApiKeyUi(Boolean(data.liveLlmConfigured));
   renderAuthUi();
   renderAll();
+
+  if (hadPreviouslyExpiredSession) {
+    openAuthGateModal(
+      'expired',
+      'Phiên đăng nhập 24 giờ trước đó của bạn đã hết hạn. Vui lòng đăng nhập lại bằng Google để tiếp tục dịch thuật.'
+    );
+  }
 }
 
 function setupHero3dInteractions() {
-  els.heroUploadBtn?.addEventListener('click', () => els.uploadModal.classList.remove('hidden'));
-  els.tileUploadPdf?.addEventListener('click', () => els.uploadModal.classList.remove('hidden'));
-  els.tileImportLink?.addEventListener('click', () => {
-    els.uploadModal.classList.remove('hidden');
-    setTimeout(() => els.paperUrlInput?.focus(), 80);
+  els.heroUploadBtn?.addEventListener('click', () => openUploadModalGuarded(false));
+  els.tileUploadPdf?.addEventListener('click', () => openUploadModalGuarded(false));
+  els.tileImportLink?.addEventListener('click', () => openUploadModalGuarded(true));
+  els.heroPasteBtn?.addEventListener('click', () => {
+    if (!requireAuth('dán văn bản trực tiếp để dịch thuật', () => setInputMode('paste'))) return;
+    setInputMode('paste');
   });
-  els.heroPasteBtn?.addEventListener('click', () => setInputMode('paste'));
-  els.tilePasteDirect?.addEventListener('click', () => setInputMode('paste'));
+  els.tilePasteDirect?.addEventListener('click', () => {
+    if (!requireAuth('dán văn bản trực tiếp để dịch thuật', () => setInputMode('paste'))) return;
+    setInputMode('paste');
+  });
 
   // Subtle interactive 3D perspective tilt on the studio hero card
   if (els.hero3dFrame && els.hero3dCard) {
