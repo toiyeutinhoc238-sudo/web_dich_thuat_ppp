@@ -1,17 +1,21 @@
 <!DOCTYPE html>
 <html lang="vi" data-theme="light" data-font="serif">
+
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ScholarLingo — Studio Dịch Thuật Tài Liệu Học Thuật Đa Ngôn Ngữ</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;0,8..60,700;1,8..60,400&display=swap" rel="stylesheet" />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;0,8..60,700;1,8..60,400&display=swap"
+    rel="stylesheet" />
   <!-- Optional progressive KaTeX enhancement (gracefully falls back to built-in offline math renderer) -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous" />
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
-  <link rel="stylesheet" href="/css/styles.css" />
+  <link rel="stylesheet" href="./css/styles.css" />
 </head>
+
 <body>
   <div class="app-shell" id="appShell">
     <!-- Mobile/Tablet Sidebar Backdrop -->
@@ -51,7 +55,8 @@
         </button>
         <div class="sidebar-search">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <circle cx="11" cy="11" r="8" /><path d="m21 21-4.3-4.3" />
+            <circle cx="11" cy="11" r="8" />
+            <path d="m21 21-4.3-4.3" />
           </svg>
           <input type="text" id="historySearchInput" placeholder="Tìm bài báo, arXiv, DOI..." autocomplete="off" />
         </div>
@@ -106,12 +111,14 @@
         <div class="header-left">
           <button class="icon-btn" id="toggleSidebarBtn" title="Ẩn/hiện thanh điều hướng">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <rect x="3" y="3" width="18" height="18" rx="2" /><path d="M9 3v18" />
+              <rect x="3" y="3" width="18" height="18" rx="2" />
+              <path d="M9 3v18" />
             </svg>
           </button>
 
           <div class="doc-title-wrap">
-            <input type="text" id="docTitleInput" class="doc-title-input" value="Attention Is All You Need" aria-label="Tiêu đề tài liệu" />
+            <input type="text" id="docTitleInput" class="doc-title-input" value="Attention Is All You Need"
+              aria-label="Tiêu đề tài liệu" />
             <div class="doc-meta-chips" id="docMetaChips">
               <span class="meta-chip accent">PDF 2 cột</span>
               <span class="meta-chip">15 trang</span>
@@ -125,7 +132,8 @@
           <div class="segmented-control" role="tablist" aria-label="Chế độ nhập liệu">
             <button class="seg-btn active" id="modeDocumentBtn" data-mode="document" role="tab">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" />
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                <path d="M14 2v6h6" />
               </svg>
               <span>Tài liệu / Link</span>
             </button>
@@ -142,15 +150,18 @@
           <button class="btn-outline" id="openUploadBtn" title="Tải file PDF, DOCX, TXT, MD hoặc dán link arXiv/DOI">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="17 8 12 3 7 8" /><line x1="12" y1="3" x2="12" y2="15" />
+              <polyline points="17 8 12 3 7 8" />
+              <line x1="12" y1="3" x2="12" y2="15" />
             </svg>
             <span class="hide-sm">Tải file / Link</span>
           </button>
 
           <!-- AI Summary Button -->
-          <button class="btn-ai-summary" id="openSummaryBtn" title="Tóm tắt nhanh AI: Mục tiêu, Phương pháp, Kết quả, Hạn chế">
+          <button class="btn-ai-summary" id="openSummaryBtn"
+            title="Tóm tắt nhanh AI: Mục tiêu, Phương pháp, Kết quả, Hạn chế">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z" />
+              <path
+                d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z" />
             </svg>
             <span class="hide-md">Tóm tắt nhanh AI</span>
           </button>
@@ -160,7 +171,8 @@
             <button class="btn-outline" id="exportMenuBtn">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                <polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
               </svg>
               <span class="hide-sm">Xuất file</span>
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -199,10 +211,14 @@
             <span class="font-toggle-glyph">Aa</span>
           </button>
           <button class="icon-btn" id="toggleThemeBtn" title="Chuyển chế độ Sáng / Tối">
-            <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+            <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              stroke-width="2">
+              <circle cx="12" cy="12" r="4" />
+              <path
+                d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
             </svg>
-            <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              stroke-width="2">
               <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
             </svg>
           </button>
@@ -228,8 +244,10 @@
 
           <button class="icon-btn-sm swap-btn" id="swapLangBtn" title="Đảo ngược ngôn ngữ">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="m17 2 4 4-4 4" /><path d="M3 6h18" />
-              <path d="m7 22-4-4 4-4" /><path d="M21 18H3" />
+              <path d="m17 2 4 4-4 4" />
+              <path d="M3 6h18" />
+              <path d="m7 22-4-4 4-4" />
+              <path d="M21 18H3" />
             </svg>
           </button>
 
@@ -273,7 +291,8 @@
 
           <button class="btn-glossary" id="openGlossaryBtn">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M12 20h9" /><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+              <path d="M12 20h9" />
+              <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
             </svg>
             <span>Glossary</span>
             <span class="badge-soft" id="toolbarGlossaryCount">7</span>
@@ -289,8 +308,12 @@
 
           <button class="btn-primary" id="translateBtn">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="m5 8 6 6" /><path d="m4 14 6-6 2-3" /><path d="M2 5h12" /><path d="M7 2h1" />
-              <path d="m22 22-5-10-5 10" /><path d="M14 18h6" />
+              <path d="m5 8 6 6" />
+              <path d="m4 14 6-6 2-3" />
+              <path d="M2 5h12" />
+              <path d="M7 2h1" />
+              <path d="m22 22-5-10-5 10" />
+              <path d="M14 18h6" />
             </svg>
             <span>Dịch tài liệu</span>
           </button>
@@ -313,7 +336,8 @@
           <div class="drag-overlay-card">
             <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="17 8 12 3 7 8" /><line x1="12" y1="3" x2="12" y2="15" />
+              <polyline points="17 8 12 3 7 8" />
+              <line x1="12" y1="3" x2="12" y2="15" />
             </svg>
             <h3>Thả tài liệu học thuật vào đây</h3>
             <p>Hỗ trợ PDF (kể cả paper 2 cột), DOCX, TXT, Markdown — tự động bảo toàn công thức LaTeX & bảng biểu</p>
@@ -334,10 +358,13 @@
               <div class="progress-bar-fill" id="loaderProgressBar" style="width: 12%"></div>
             </div>
             <ul class="loader-steps" id="loaderSteps">
-              <li data-step="0" class="active"><span class="step-dot"></span>Phân tích cấu trúc trang & nhận diện cột (2-Column Layout)</li>
-              <li data-step="1"><span class="step-dot"></span>Trích xuất bảng biểu, trích dẫn [n] & bảo vệ công thức LaTeX</li>
+              <li data-step="0" class="active"><span class="step-dot"></span>Phân tích cấu trúc trang & nhận diện cột
+                (2-Column Layout)</li>
+              <li data-step="1"><span class="step-dot"></span>Trích xuất bảng biểu, trích dẫn [n] & bảo vệ công thức
+                LaTeX</li>
               <li data-step="2"><span class="step-dot"></span>Áp dụng bộ thuật ngữ chuyên ngành & Từ điển Glossary</li>
-              <li data-step="3"><span class="step-dot"></span>Biên dịch ngữ cảnh học thuật & căn chỉnh đối chiếu song ngữ</li>
+              <li data-step="3"><span class="step-dot"></span>Biên dịch ngữ cảnh học thuật & căn chỉnh đối chiếu song
+                ngữ</li>
             </ul>
           </div>
         </div>
@@ -365,17 +392,15 @@
           <!-- Mode B: Direct Paste Text Editor -->
           <div class="paste-editor hidden" id="pasteEditorPane">
             <div class="paste-editor-bar">
-              <span>Dán đoạn văn, Abstract, Markdown hoặc công thức LaTeX (<code>$...$</code>, <code>$$...$$</code>)</span>
+              <span>Dán đoạn văn, Abstract, Markdown hoặc công thức LaTeX (<code>$...$</code>,
+                <code>$$...$$</code>)</span>
               <div class="paste-quick-actions">
                 <button class="link-btn" id="loadSamplePasteBtn">Dán mẫu Abstract có LaTeX</button>
                 <button class="link-btn" id="clearPasteBtn">Xóa trắng</button>
               </div>
             </div>
-            <textarea
-              id="pasteTextarea"
-              class="paste-textarea"
-              placeholder="Dán nội dung bài báo khoa học, tóm tắt (Abstract), hoặc Markdown vào đây...&#10;&#10;Ví dụ hỗ trợ công thức:&#10;$$ \mathcal{L}(\theta) = -\sum_{i=1}^{N} y_i \log p_\theta(y_i \mid x_i) $$"
-            ></textarea>
+            <textarea id="pasteTextarea" class="paste-textarea"
+              placeholder="Dán nội dung bài báo khoa học, tóm tắt (Abstract), hoặc Markdown vào đây...&#10;&#10;Ví dụ hỗ trợ công thức:&#10;$$ \mathcal{L}(\theta) = -\sum_{i=1}^{N} y_i \log p_\theta(y_i \mid x_i) $$"></textarea>
             <div class="paste-editor-footer">
               <span id="pasteWordCount">0 từ · 0 ký tự</span>
               <button class="btn-primary btn-sm" id="parseAndTranslatePasteBtn">Phân tích cấu trúc & Dịch ngay</button>
@@ -384,7 +409,8 @@
         </section>
 
         <!-- DRAGGABLE SPLIT RESIZER -->
-        <div class="split-resizer" id="splitResizer" role="separator" aria-orientation="vertical" title="Kéo để thay đổi tỷ lệ khung đối chiếu">
+        <div class="split-resizer" id="splitResizer" role="separator" aria-orientation="vertical"
+          title="Kéo để thay đổi tỷ lệ khung đối chiếu">
           <div class="resizer-grip"></div>
         </div>
 
@@ -401,7 +427,8 @@
               <span class="hint-pill hide-md">Bôi đen từ để tra cứu · Nhấp đoạn để sửa</span>
               <button class="icon-btn-sm" id="copyTranslationBtn" title="Sao chép toàn bộ bản dịch (Markdown)">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                  <rect x="9" y="9" width="13" height="13" rx="2" />
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
                 </svg>
               </button>
             </div>
@@ -460,7 +487,9 @@
           <div class="dropzone-icon">
             <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
               <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-              <polyline points="14 2 14 8 20 8" /><path d="M12 18v-6" /><path d="m9 15 3-3 3 3" />
+              <polyline points="14 2 14 8 20 8" />
+              <path d="M12 18v-6" />
+              <path d="m9 15 3-3 3 3" />
             </svg>
           </div>
           <h4>Kéo thả file vào đây hoặc <span class="text-accent">chọn từ máy tính</span></h4>
@@ -482,19 +511,16 @@
               <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
               <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
             </svg>
-            <input
-              type="text"
-              id="paperUrlInput"
-              placeholder="VD: https://arxiv.org/abs/2401.04088 hoặc 10.1038/s41586-021-03819-2"
-              autocomplete="off"
-            />
+            <input type="text" id="paperUrlInput"
+              placeholder="VD: https://arxiv.org/abs/2401.04088 hoặc 10.1038/s41586-021-03819-2" autocomplete="off" />
           </div>
           <button type="submit" class="btn-primary">Tải & Dịch</button>
         </form>
 
         <div class="quick-links">
           <span>Thử nhanh:</span>
-          <button type="button" class="quick-chip" data-url="https://arxiv.org/abs/2401.04088">arXiv:2401.04088 (MoE)</button>
+          <button type="button" class="quick-chip" data-url="https://arxiv.org/abs/2401.04088">arXiv:2401.04088
+            (MoE)</button>
           <button type="button" class="quick-chip" data-url="10.1093/ectj/utx004">DOI: Double ML</button>
         </div>
       </div>
@@ -580,13 +606,15 @@
     </div>
 
     <div class="drawer-footer">
-      <button class="btn-primary btn-full" id="applyGlossaryRetranslateBtn">Áp dụng Glossary & Dịch lại tài liệu</button>
+      <button class="btn-primary btn-full" id="applyGlossaryRetranslateBtn">Áp dụng Glossary & Dịch lại tài
+        liệu</button>
     </div>
   </aside>
 
   <!-- Toast Notification -->
   <div class="toast-container" id="toastContainer" aria-live="polite"></div>
 
-  <script type="module" src="/js/app.js"></script>
+  <script type="module" src="./js/app.js"></script>
 </body>
+
 </html>

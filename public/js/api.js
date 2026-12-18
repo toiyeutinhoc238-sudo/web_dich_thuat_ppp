@@ -1,85 +1,105 @@
+import { localEngine } from './local-engine.js';
+
+let useLocalFallback =
+  typeof window !== 'undefined' &&
+  (window.location.hostname.endsWith('github.io') || window.location.protocol === 'file:');
+
 async function requestJson(url, options = {}) {
   const res = await fetch(url, {
     headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
     ...options
   });
-  const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
     throw new Error(data.error || `Request failed (${res.status})`);
   }
-  return data;
+  return res.json();
+}
+
+async function withFallback(serverCall, localCall) {
+  if (useLocalFallback) {
+    return localCall();
+  }
+  try {
+    return await serverCall();
+  } catch {
+    useLocalFallback = true;
+    return localCall();
+  }
 }
 
 export const api = {
-  getState: () => requestJson('/api/state'),
+  getState: () => withFallback(() => requestJson('/api/state'), () => localEngine.getState()),
 
   createFolder: (name) =>
-    requestJson('/api/folders', {
-      method: 'POST',
-      body: JSON.stringify({ name })
-    }),
+    withFallback(
+      () => requestJson('/api/folders', { method: 'POST', body: JSON.stringify({ name }) }),
+      () => localEngine.createFolder(name)
+    ),
 
   saveDocument: (doc) =>
-    requestJson('/api/documents', {
-      method: 'POST',
-      body: JSON.stringify(doc)
-    }),
+    withFallback(
+      () => requestJson('/api/documents', { method: 'POST', body: JSON.stringify(doc) }),
+      () => localEngine.saveDocument(doc)
+    ),
 
   deleteDocument: (id) =>
-    requestJson(`/api/documents/${encodeURIComponent(id)}`, {
-      method: 'DELETE'
-    }),
+    withFallback(
+      () => requestJson(`/api/documents/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+      () => localEngine.deleteDocument(id)
+    ),
 
   addGlossaryTerm: (entry) =>
-    requestJson('/api/glossary', {
-      method: 'POST',
-      body: JSON.stringify(entry)
-    }),
+    withFallback(
+      () => requestJson('/api/glossary', { method: 'POST', body: JSON.stringify(entry) }),
+      () => localEngine.addGlossaryTerm(entry)
+    ),
 
   deleteGlossaryTerm: (id) =>
-    requestJson(`/api/glossary/${encodeURIComponent(id)}`, {
-      method: 'DELETE'
-    }),
+    withFallback(
+      () => requestJson(`/api/glossary/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+      () => localEngine.deleteGlossaryTerm(id)
+    ),
 
   parseText: (text) =>
-    requestJson('/api/parse-text', {
-      method: 'POST',
-      body: JSON.stringify({ text })
-    }),
+    withFallback(
+      () => requestJson('/api/parse-text', { method: 'POST', body: JSON.stringify({ text }) }),
+      () => localEngine.parseText(text)
+    ),
 
   uploadFile: (payload) =>
-    requestJson('/api/upload', {
-      method: 'POST',
-      body: JSON.stringify(payload)
-    }),
+    withFallback(
+      () => requestJson('/api/upload', { method: 'POST', body: JSON.stringify(payload) }),
+      () => localEngine.uploadFile(payload)
+    ),
 
   parsePaperUrl: (url) =>
-    requestJson('/api/parse-url', {
-      method: 'POST',
-      body: JSON.stringify({ url })
-    }),
+    withFallback(
+      () => requestJson('/api/parse-url', { method: 'POST', body: JSON.stringify({ url }) }),
+      () => localEngine.parsePaperUrl(url)
+    ),
 
   translateBlocks: (payload) =>
-    requestJson('/api/translate', {
-      method: 'POST',
-      body: JSON.stringify(payload)
-    }),
+    withFallback(
+      () => requestJson('/api/translate', { method: 'POST', body: JSON.stringify(payload) }),
+      () => localEngine.translateBlocks(payload)
+    ),
 
   summarizeDocument: (doc) =>
-    requestJson('/api/summarize', {
-      method: 'POST',
-      body: JSON.stringify({ document: doc })
-    }),
+    withFallback(
+      () => requestJson('/api/summarize', { method: 'POST', body: JSON.stringify({ document: doc }) }),
+      () => localEngine.summarizeDocument(doc)
+    ),
 
   explainTerm: (phrase, domain) =>
-    requestJson('/api/explain-term', {
-      method: 'POST',
-      body: JSON.stringify({ phrase, domain })
-    }),
+    withFallback(
+      () => requestJson('/api/explain-term', { method: 'POST', body: JSON.stringify({ phrase, domain }) }),
+      () => localEngine.explainTerm(phrase, domain)
+    ),
 
   exportDocument: (doc, format) =>
-    requestJson('/api/export', {
-      method: 'POST',
-      body: JSON.stringify({ document: doc, format })
-    })
+    withFallback(
+      () => requestJson('/api/export', { method: 'POST', body: JSON.stringify({ document: doc, format }) }),
+      () => localEngine.exportDocument(doc, format)
+    )
 };

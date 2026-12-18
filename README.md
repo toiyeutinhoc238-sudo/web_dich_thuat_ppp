@@ -23,7 +23,12 @@ web phien dich paper/
     └── store.json             # Tự động tạo khi chạy server
 ```
 
-## Khởi chạy ứng dụng
+## Bản chạy Public (GitHub Pages)
+
+- **Live URL:** https://toiyeutinhoc238-sudo.github.io/web_dich_thuat_ppp/
+- Tự động triển khai qua GitHub Actions ([deploy-pages.yml](.github/workflows/deploy-pages.yml)) mỗi khi đẩy code lên nhánh `main`, hỗ trợ lưu lịch sử & Glossary trực tiếp trên trình duyệt (`localStorage`).
+
+## Khởi chạy cục bộ (Full-stack Node.js)
 
 ```bash
 npm start
