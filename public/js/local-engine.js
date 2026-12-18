@@ -7,6 +7,13 @@
  * - AI Summary, Term Lookup Popover & Multi-format Exporters (MD, Word, Bilingual)
  */
 
+import {
+  hasConfiguredApiKey,
+  translateBlocksWithGemini,
+  summarizeDocumentWithGemini,
+  explainTermWithGemini
+} from './gemini-client.js';
+
 const STORAGE_KEY = 'scholarlingo_store_v1';
 
 const SEED_DATA = {
@@ -416,7 +423,7 @@ function tableToHtml(tbl) {
 
 export const localEngine = {
   async getState() {
-    return { ...readLocalStore(), liveLlmConfigured: false, staticMode: true };
+    return { ...readLocalStore(), liveLlmConfigured: hasConfiguredApiKey(), staticMode: true };
   },
 
   async createFolder(name) {
@@ -479,7 +486,7 @@ export const localEngine = {
     return { blocks: parseAcademicText(text) };
   },
 
-  async uploadFile({ fileName, plainText }) {
+  async uploadFile({ fileName, plainText, pages, layout }) {
     const ext = (fileName || 'paper.pdf').split('.').pop().toLowerCase();
     const text =
       plainText && plainText.trim()
@@ -502,11 +509,11 @@ export const localEngine = {
 
     return {
       title: (fileName || 'Untitled Paper').replace(/\.[^.]+$/, ''),
-      sourceType: ext === 'pdf' ? 'pdf-2col' : ext || 'txt',
+      sourceType: ext === 'pdf' ? (layout === '2-column' ? 'pdf-2col' : 'pdf') : ext || 'txt',
       sourceMeta: {
         fileName: fileName || 'document.pdf',
-        pages: Math.max(2, Math.ceil(text.length / 1800)),
-        layout: ext === 'pdf' ? '2-column' : 'single-column',
+        pages: pages || Math.max(2, Math.ceil(text.length / 1800)),
+        layout: layout || (ext === 'pdf' ? '2-column' : 'single-column'),
         citationId: `Local ${ext.toUpperCase()}`
       },
       blocks: parseAcademicText(text)
@@ -561,7 +568,18 @@ export const localEngine = {
     };
   },
 
-  async translateBlocks({ blocks = [], targetLang = 'vi', domain = 'cs-ai', tone = 'formal', glossary = [], forceRetranslateFromSource = false }) {
+  async translateBlocks({ blocks = [], sourceLang = 'auto', targetLang = 'vi', domain = 'cs-ai', tone = 'formal', glossary = [], forceRetranslateFromSource = false }) {
+    if (hasConfiguredApiKey()) {
+      const geminiBlocks = await translateBlocksWithGemini(blocks, {
+        sourceLang,
+        targetLang,
+        domain,
+        tone,
+        glossary
+      });
+      return { blocks: geminiBlocks, engine: 'gemini-live-api' };
+    }
+
     const out = blocks.map((b) => {
       if (b.type === 'math') return { ...b, translated: b.source, edited: false };
       if (b.type === 'table' && b.source) {
@@ -584,6 +602,10 @@ export const localEngine = {
   },
 
   async summarizeDocument(doc) {
+    if (hasConfiguredApiKey()) {
+      const summary = await summarizeDocumentWithGemini(doc);
+      return { summary };
+    }
     if (doc?.summary?.objective) return { summary: doc.summary };
     const domainLabel = DOMAIN_LABELS[doc?.domain] || 'Nghiên cứu học thuật';
     return {
@@ -598,6 +620,13 @@ export const localEngine = {
   },
 
   async explainTerm(phrase, domain = 'cs-ai') {
+    if (hasConfiguredApiKey()) {
+      try {
+        return await explainTermWithGemini(phrase, domain);
+      } catch {
+        // Fallback to local academic dictionary below
+      }
+    }
     const clean = (phrase || '').trim();
     const key = clean.toLowerCase();
     for (const [k, v] of Object.entries(TERM_DICTIONARY)) {

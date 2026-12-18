@@ -1,0 +1,257 @@
+/**
+ * Safe Client-Side Google AI Studio / Vertex AI Gemini Client (BYOK)
+ * - Stores API key strictly in the user's own browser localStorage (never committed to GitHub).
+ * - Supports both Google AI Studio keys (AIza...) and Vertex AI Express keys (AQ....).
+ * - Powers Academic Translation (LaTeX + Citations + Tables + Glossary), AI Summary, and Term Lookup.
+ */
+
+const KEY_STORAGE = 'scholarlingo_gemini_api_key';
+const MODEL_STORAGE = 'scholarlingo_gemini_model';
+
+const LANG_NAMES = {
+  auto: 'Auto-detect source language',
+  en: 'English',
+  vi: 'Vietnamese (Tiếng Việt)',
+  zh: 'Chinese (Simplified)',
+  ja: 'Japanese',
+  fr: 'French',
+  de: 'German',
+  ko: 'Korean'
+};
+
+const DOMAIN_NAMES = {
+  'cs-ai': 'Computer Science & Artificial Intelligence',
+  biomed: 'Biomedical Sciences & Clinical Medicine',
+  education: 'Educational Sciences & Pedagogy',
+  economics: 'Economics, Econometrics & Finance',
+  engineering: 'Engineering & Applied Physics',
+  law: 'Law & Public Policy'
+};
+
+const TONE_INSTRUCTIONS = {
+  formal: 'Formal Academic style: rigorous, scholarly, precise domain terminology suitable for peer-reviewed journals.',
+  concise: 'Concise Abstract style: compact, high information density, removing filler words while preserving every finding and metric.',
+  accessible: 'Accessible Academic style: clear, intuitive explanation for readers entering the field while keeping technical accuracy.'
+};
+
+export function getSavedApiKey() {
+  try {
+    return (localStorage.getItem(KEY_STORAGE) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function saveApiKey(key) {
+  try {
+    const clean = (key || '').trim();
+    if (clean) localStorage.setItem(KEY_STORAGE, clean);
+    else localStorage.removeItem(KEY_STORAGE);
+  } catch {
+    // ignore
+  }
+}
+
+export function getSavedModel() {
+  try {
+    return localStorage.getItem(MODEL_STORAGE) || 'gemini-2.5-flash';
+  } catch {
+    return 'gemini-2.5-flash';
+  }
+}
+
+export function saveModel(model) {
+  try {
+    if (model) localStorage.setItem(MODEL_STORAGE, model);
+  } catch {
+    // ignore
+  }
+}
+
+export function hasConfiguredApiKey() {
+  return Boolean(getSavedApiKey());
+}
+
+function getEndpointCandidates(apiKey, model) {
+  const m = encodeURIComponent(model || 'gemini-2.5-flash');
+  const k = encodeURIComponent(apiKey);
+  const aiStudio = `https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${k}`;
+  const vertexExpress = `https://aiplatform.googleapis.com/v1/publishers/google/models/${m}:generateContent?key=${k}`;
+
+  if (apiKey.startsWith('AQ.')) {
+    return [vertexExpress, aiStudio];
+  }
+  return [aiStudio, vertexExpress];
+}
+
+function extractJsonText(rawText) {
+  const trimmed = String(rawText || '').trim();
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : trimmed;
+  return JSON.parse(candidate);
+}
+
+async function callGemini(prompt, { expectJson = true, apiKeyOverride = null, modelOverride = null } = {}) {
+  const apiKey = (apiKeyOverride ?? getSavedApiKey()).trim();
+  if (!apiKey) throw new Error('Chưa cấu hình Google AI Studio API Key.');
+
+  const primaryModel = modelOverride || getSavedModel();
+  const modelsToTry = primaryModel === 'gemini-2.0-flash'
+    ? ['gemini-2.0-flash', 'gemini-2.5-flash']
+    : [primaryModel, 'gemini-2.0-flash'];
+
+  const body = {
+    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    generationConfig: {
+      temperature: 0.2,
+      ...(expectJson ? { responseMimeType: 'application/json' } : {})
+    }
+  };
+
+  let lastError = null;
+
+  for (const model of modelsToTry) {
+    const urls = getEndpointCandidates(apiKey, model);
+    for (const url of urls) {
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        });
+
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const msg = data?.error?.message || `HTTP ${res.status}`;
+          lastError = new Error(msg);
+          continue;
+        }
+
+        const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
+        if (!text) {
+          lastError = new Error('Mô hình không trả về nội dung.');
+          continue;
+        }
+
+        return expectJson ? extractJsonText(text) : text.trim();
+      } catch (err) {
+        lastError = err;
+      }
+    }
+  }
+
+  throw lastError || new Error('Không thể kết nối tới Google Gemini API.');
+}
+
+export async function testGeminiConnection(apiKey, model) {
+  const reply = await callGemini('Reply with the single word: OK', {
+    expectJson: false,
+    apiKeyOverride: apiKey,
+    modelOverride: model
+  });
+  return { ok: true, reply };
+}
+
+export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', targetLang = 'vi', domain = 'cs-ai', tone = 'formal', glossary = [] }) {
+  const translatable = blocks.filter((b) => b.type !== 'math' && b.type !== 'meta');
+  if (translatable.length === 0) return blocks;
+
+  const glossaryRules = (glossary || [])
+    .map((g) => `- "${g.source}" => ${g.mode === 'keep' ? `KEEP EXACTLY "${g.source}"` : `TRANSLATE FIXED AS "${g.target}"`}`)
+    .join('\n');
+
+  const translatedMap = new Map();
+  const CHUNK_SIZE = 10;
+
+  for (let i = 0; i < translatable.length; i += CHUNK_SIZE) {
+    const chunk = translatable.slice(i, i + CHUNK_SIZE).map((b) => ({
+      id: b.id,
+      type: b.type,
+      source: b.source
+    }));
+
+    const prompt = [
+      'You are an expert academic paper translator specializing in high-precision scholarly translation.',
+      `Source language: ${LANG_NAMES[sourceLang] || sourceLang}.`,
+      `Target language: ${LANG_NAMES[targetLang] || targetLang}.`,
+      `Academic field: ${DOMAIN_NAMES[domain] || domain}.`,
+      `Style & Tone: ${TONE_INSTRUCTIONS[tone] || TONE_INSTRUCTIONS.formal}`,
+      '',
+      'STRICT PRESERVATION RULES:',
+      '1. Keep EVERY inline LaTeX expression ($...$) and display LaTeX expression ($$...$$) 100% verbatim without changing symbols or backslashes.',
+      '2. Keep EVERY citation marker such as [1], [2, 3], (Vaswani et al., 2017) verbatim.',
+      '3. For blocks with type "table", keep the exact object shape {"headers": [...], "rows": [[...]]}, translating labels accurately while keeping numbers/units intact.',
+      '4. Strictly obey the user Glossary below:',
+      glossaryRules || '(No custom glossary rules)',
+      '',
+      'OUTPUT FORMAT:',
+      'Return ONLY a valid JSON array where each element has {"id": string, "translated": string | {"headers": string[], "rows": string[][]}} matching the input ids.',
+      '',
+      'INPUT BLOCKS:',
+      JSON.stringify(chunk)
+    ].join('\n');
+
+    const result = await callGemini(prompt, { expectJson: true });
+    if (Array.isArray(result)) {
+      for (const item of result) {
+        if (item && item.id) translatedMap.set(item.id, item.translated);
+      }
+    }
+  }
+
+  return blocks.map((b) => {
+    if (b.type === 'math' || b.type === 'meta') {
+      return { ...b, translated: b.source, edited: false };
+    }
+    return {
+      ...b,
+      translated: translatedMap.has(b.id) ? translatedMap.get(b.id) : (b.translated || b.source),
+      edited: false
+    };
+  });
+}
+
+export async function summarizeDocumentWithGemini(doc) {
+  const fullText = (doc?.blocks || [])
+    .map((b) => {
+      if (b.type === 'table' && b.source) {
+        return [...(b.source.headers || []), ...(b.source.rows || []).flat()].join(' | ');
+      }
+      return b.source || '';
+    })
+    .join('\n\n')
+    .slice(0, 14000);
+
+  const prompt = [
+    'Bạn là chuyên gia phân tích bài báo khoa học. Hãy đọc tài liệu dưới đây và trả về bản tóm tắt cấu trúc bằng tiếng Việt học thuật chuẩn xác.',
+    'Trả về DUY NHẤT một JSON object theo cấu trúc:',
+    '{',
+    '  "objective": "Mục tiêu nghiên cứu chính (2-3 câu súc tích)",',
+    '  "methodology": "Phương pháp / kiến trúc / thiết kế thực nghiệm (2-3 câu)",',
+    '  "findings": "Kết quả định lượng nổi bật nhất (2-3 câu)",',
+    '  "limitations": "Hạn chế và hướng nghiên cứu mở rộng (1-2 câu)",',
+    '  "keywords": ["từ khóa 1", "từ khóa 2", "từ khóa 3", "từ khóa 4"]',
+    '}',
+    '',
+    `Tiêu đề: ${doc?.title || 'Academic Paper'}`,
+    `Nội dung:\n${fullText}`
+  ].join('\n');
+
+  return callGemini(prompt, { expectJson: true });
+}
+
+export async function explainTermWithGemini(phrase, domain = 'cs-ai') {
+  const prompt = [
+    `Giải thích ngắn gọn, chuẩn xác thuật ngữ học thuật "${phrase}" trong chuyên ngành ${DOMAIN_NAMES[domain] || domain} bằng tiếng Việt.`,
+    'Trả về DUY NHẤT một JSON object:',
+    '{',
+    '  "term": "Tên thuật ngữ chuẩn (kèm tiếng Anh nếu cần)",',
+    '  "domain": "Tên chuyên ngành tiếng Việt",',
+    '  "definition": "Định nghĩa học thuật dễ hiểu nhưng chính xác (2-3 câu)",',
+    '  "usage": "Gợi ý nên giữ nguyên tiếng Anh hay dịch cố định trong bài báo khoa học (1 câu)"',
+    '}'
+  ].join('\n');
+
+  const res = await callGemini(prompt, { expectJson: true });
+  return { phrase, ...res, matchedDictionary: true };
+}

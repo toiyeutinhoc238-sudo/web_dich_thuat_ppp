@@ -1,5 +1,14 @@
 import { api } from './api.js';
 import { escapeHtml, renderLatex, renderRichAcademicText } from './math-renderer.js';
+import {
+  getSavedApiKey,
+  saveApiKey,
+  getSavedModel,
+  saveModel,
+  hasConfiguredApiKey,
+  testGeminiConnection
+} from './gemini-client.js';
+import { extractPdfFile, extractDocxFile } from './doc-extractor.js';
 
 const SAMPLE_PASTE_PAPER = `# Retrieval-Augmented Generation for Knowledge-Intensive Academic QA
 
@@ -53,6 +62,17 @@ const els = {
   sidebarGlossaryCount: $('sidebarGlossaryCount'),
   toolbarGlossaryCount: $('toolbarGlossaryCount'),
   engineStatusBadge: $('engineStatusBadge'),
+  engineStatusText: $('engineStatusText'),
+  openApiSettingsBtn: $('openApiSettingsBtn'),
+  apiBtnLabel: $('apiBtnLabel'),
+  apiSettingsModal: $('apiSettingsModal'),
+  closeApiSettingsBtn: $('closeApiSettingsBtn'),
+  apiSettingsForm: $('apiSettingsForm'),
+  geminiApiKeyInput: $('geminiApiKeyInput'),
+  geminiModelSelect: $('geminiModelSelect'),
+  apiTestStatus: $('apiTestStatus'),
+  testApiKeyBtn: $('testApiKeyBtn'),
+  clearApiKeyBtn: $('clearApiKeyBtn'),
 
   docTitleInput: $('docTitleInput'),
   docMetaChips: $('docMetaChips'),
@@ -852,27 +872,44 @@ async function handleFileUpload(file) {
   setInputMode('document');
 
   const isTextLike = /\.(txt|md|tex)$/i.test(file.name);
-  const readPromise = new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result);
-    reader.onerror = reject;
-    if (isTextLike) reader.readAsText(file);
-    else reader.readAsDataURL(file);
-  });
+  const isPdf = /\.pdf$/i.test(file.name);
+  const isDocx = /\.docx$/i.test(file.name);
 
   try {
-    const fileResult = await readPromise;
     const parsedDoc = await runHeavyLoader(
       `Đang phân tích file "${file.name}"...`,
       'Nhận diện bố cục 2 cột, bảng biểu, trích dẫn & công thức LaTeX',
       async () => {
-        const payload = isTextLike
-          ? { fileName: file.name, mimeType: file.type, plainText: fileResult }
-          : {
-              fileName: file.name,
-              mimeType: file.type,
-              contentBase64: String(fileResult).split(',')[1] || ''
-            };
+        let payload = { fileName: file.name, mimeType: file.type };
+
+        if (isTextLike) {
+          payload.plainText = await file.text();
+        } else if (isPdf) {
+          try {
+            const extracted = await extractPdfFile(file);
+            payload.plainText = extracted.plainText;
+            payload.pages = extracted.pages;
+            payload.layout = extracted.layout;
+          } catch {
+            // Fallback to base64 if PDF.js unavailable
+            const dataUrl = await new Promise((resolve, reject) => {
+              const r = new FileReader();
+              r.onload = () => resolve(r.result);
+              r.onerror = reject;
+              r.readAsDataURL(file);
+            });
+            payload.contentBase64 = String(dataUrl).split(',')[1] || '';
+          }
+        } else if (isDocx) {
+          try {
+            const extracted = await extractDocxFile(file);
+            payload.plainText = extracted.plainText;
+            payload.pages = extracted.pages;
+            payload.layout = extracted.layout;
+          } catch {
+            payload.plainText = '';
+          }
+        }
 
         const parsed = await api.uploadFile(payload);
         const translated = await api.translateBlocks({
@@ -1382,8 +1419,80 @@ function bindEvents() {
   });
 }
 
+function updateApiKeyUi(serverLiveConfigured = false) {
+  const active = hasConfiguredApiKey() || serverLiveConfigured;
+  els.openApiSettingsBtn.classList.toggle('connected', active);
+  els.apiBtnLabel.textContent = active ? 'Gemini: Đã kết nối' : 'Gemini API';
+  if (els.engineStatusText) {
+    els.engineStatusText.textContent = active
+      ? `Gemini Live (${getSavedModel()})`
+      : 'Gắn Gemini AI Key để dịch thật';
+  }
+}
+
+function openApiSettingsModal() {
+  els.geminiApiKeyInput.value = getSavedApiKey();
+  els.geminiModelSelect.value = getSavedModel();
+  els.apiTestStatus.classList.add('hidden');
+  els.apiSettingsModal.classList.remove('hidden');
+}
+
+function bindApiSettingsEvents() {
+  els.openApiSettingsBtn.addEventListener('click', openApiSettingsModal);
+  els.engineStatusBadge.addEventListener('click', openApiSettingsModal);
+  els.closeApiSettingsBtn.addEventListener('click', () => els.apiSettingsModal.classList.add('hidden'));
+  els.apiSettingsModal.addEventListener('click', (e) => {
+    if (e.target === els.apiSettingsModal) els.apiSettingsModal.classList.add('hidden');
+  });
+
+  els.testApiKeyBtn.addEventListener('click', async () => {
+    const key = els.geminiApiKeyInput.value.trim();
+    const model = els.geminiModelSelect.value;
+    if (!key) {
+      els.apiTestStatus.className = 'api-test-status err';
+      els.apiTestStatus.textContent = 'Vui lòng dán khóa API trước khi kiểm tra.';
+      return;
+    }
+    els.apiTestStatus.className = 'api-test-status';
+    els.apiTestStatus.textContent = 'Đang kiểm tra kết nối tới Google Gemini...';
+    els.testApiKeyBtn.disabled = true;
+    try {
+      await testGeminiConnection(key, model);
+      els.apiTestStatus.className = 'api-test-status ok';
+      els.apiTestStatus.textContent = `Kết nối thành công tới ${model}! Bạn có thể nhấn "Lưu & Kích hoạt Gemini".`;
+    } catch (err) {
+      els.apiTestStatus.className = 'api-test-status err';
+      els.apiTestStatus.textContent = `Kết nối thất bại: ${err.message}`;
+    } finally {
+      els.testApiKeyBtn.disabled = false;
+    }
+  });
+
+  els.clearApiKeyBtn.addEventListener('click', () => {
+    saveApiKey('');
+    els.geminiApiKeyInput.value = '';
+    els.apiTestStatus.classList.add('hidden');
+    updateApiKeyUi(false);
+    showToast('Đã xóa Gemini API Key khỏi trình duyệt');
+  });
+
+  els.apiSettingsForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    saveApiKey(els.geminiApiKeyInput.value.trim());
+    saveModel(els.geminiModelSelect.value);
+    updateApiKeyUi(false);
+    els.apiSettingsModal.classList.add('hidden');
+    showToast(
+      hasConfiguredApiKey()
+        ? `Đã kích hoạt Gemini AI (${getSavedModel()})`
+        : 'Đã chuyển về bộ máy dịch nội bộ'
+    );
+  });
+}
+
 async function init() {
   bindEvents();
+  bindApiSettingsEvents();
   setupSyncScroll();
   setupSplitResizer();
   setupSelectionTermLookup();
@@ -1395,10 +1504,7 @@ async function init() {
     state.glossary = data.glossary || [];
     state.activeDoc = state.documents[0] || null;
 
-    if (data.liveLlmConfigured) {
-      els.engineStatusBadge.innerHTML = `<span class="status-dot"></span><span>Gemini Live API · LaTeX Ready</span>`;
-    }
-
+    updateApiKeyUi(Boolean(data.liveLlmConfigured));
     renderAll();
 
     // Re-render math once KaTeX script finishes defer loading

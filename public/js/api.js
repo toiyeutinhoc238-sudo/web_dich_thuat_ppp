@@ -1,4 +1,5 @@
 import { localEngine } from './local-engine.js';
+import { hasConfiguredApiKey } from './gemini-client.js';
 
 let useLocalFallback =
   typeof window !== 'undefined' &&
@@ -80,22 +81,28 @@ export const api = {
     ),
 
   translateBlocks: (payload) =>
-    withFallback(
-      () => requestJson('/api/translate', { method: 'POST', body: JSON.stringify(payload) }),
-      () => localEngine.translateBlocks(payload)
-    ),
+    hasConfiguredApiKey()
+      ? localEngine.translateBlocks(payload)
+      : withFallback(
+          () => requestJson('/api/translate', { method: 'POST', body: JSON.stringify(payload) }),
+          () => localEngine.translateBlocks(payload)
+        ),
 
   summarizeDocument: (doc) =>
-    withFallback(
-      () => requestJson('/api/summarize', { method: 'POST', body: JSON.stringify({ document: doc }) }),
-      () => localEngine.summarizeDocument(doc)
-    ),
+    hasConfiguredApiKey()
+      ? localEngine.summarizeDocument(doc)
+      : withFallback(
+          () => requestJson('/api/summarize', { method: 'POST', body: JSON.stringify({ document: doc }) }),
+          () => localEngine.summarizeDocument(doc)
+        ),
 
   explainTerm: (phrase, domain) =>
-    withFallback(
-      () => requestJson('/api/explain-term', { method: 'POST', body: JSON.stringify({ phrase, domain }) }),
-      () => localEngine.explainTerm(phrase, domain)
-    ),
+    hasConfiguredApiKey()
+      ? localEngine.explainTerm(phrase, domain)
+      : withFallback(
+          () => requestJson('/api/explain-term', { method: 'POST', body: JSON.stringify({ phrase, domain }) }),
+          () => localEngine.explainTerm(phrase, domain)
+        ),
 
   exportDocument: (doc, format) =>
     withFallback(
