@@ -663,6 +663,8 @@ function renderVisualPdfPanes(doc, visualPages) {
       trgBox.dataset.blockId = block.id;
       trgBox.dataset.baseFontPx = String(l.fontSizePxAtBase);
       trgBox.dataset.basePageW = String(l.basePageW);
+      trgBox.dataset.hPct = String(l.hPct);
+      trgBox.dataset.maxSafeHPct = String(l.maxSafeHPct || l.hPct);
       trgBox.dataset.isTableCell = l.isTableCell ? '1' : '0';
       trgBox.style.left = `${l.xPct}%`;
       trgBox.style.top = `${l.yPct}%`;
@@ -743,14 +745,19 @@ function highlightPdfPair(blockId, active) {
 function recomputePdfOverlaySizes() {
   els.targetPane.querySelectorAll('.pdf-page-sheet').forEach((sheet) => {
     const renderedW = sheet.clientWidth;
-    if (!renderedW) return;
+    const renderedH = sheet.clientHeight;
+    if (!renderedW || !renderedH) return;
     sheet.querySelectorAll('.pdf-overlay-box').forEach((box) => {
       if (box.classList.contains('is-editing')) return;
       const baseFont = parseFloat(box.dataset.baseFontPx || '14');
       const baseW = parseFloat(box.dataset.basePageW || '1000');
+      const hPct = parseFloat(box.dataset.hPct || '0');
+      const maxSafeHPct = parseFloat(box.dataset.maxSafeHPct || String(hPct));
       const isTableCell = box.dataset.isTableCell === '1';
       const scaledFont = Math.max(7, baseFont * (renderedW / baseW) * 0.96);
-      fitOverlayText(box, scaledFont, isTableCell);
+      const baseHPx = hPct ? (hPct / 100) * renderedH : null;
+      const maxSafeHPx = maxSafeHPct ? (maxSafeHPct / 100) * renderedH : baseHPx;
+      fitOverlayText(box, scaledFont, isTableCell, maxSafeHPx, baseHPx);
     });
   });
 }
@@ -1457,7 +1464,7 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
                 ? '"Source Serif 4", Georgia, "Times New Roman", serif'
                 : 'Calibri, "Segoe UI", Inter, Arial, sans-serif');
           const text = escapeHtml(b.translated || b.source);
-          return `<div class="ov" data-bf="${l.fontSizePxAtBase}" data-bw="${l.basePageW}" style="left:${l.xPct}%;top:${l.yPct}%;width:${l.wPct}%;height:${l.hPct}%;background:${l.bgColor};color:${l.textColor};font-weight:${l.isBold ? 700 : 400};font-style:${l.isItalic ? 'italic' : 'normal'};text-align:${l.align};font-family:${fontFam};">${text}</div>`;
+          return `<div class="ov" data-bf="${l.fontSizePxAtBase}" data-bw="${l.basePageW}" data-hp="${l.hPct}" data-mhp="${l.maxSafeHPct || l.hPct}" data-tc="${l.isTableCell ? 1 : 0}" style="left:${l.xPct}%;top:${l.yPct}%;width:${l.wPct}%;height:${l.hPct}%;background:${l.bgColor};color:${l.textColor};font-weight:${l.isBold ? 700 : 400};font-style:${l.isItalic ? 'italic' : 'normal'};text-align:${l.align};font-family:${fontFam};">${text}</div>`;
         })
         .join('');
       return `<div class="sheet"><img src="${page.imageUrl}" />${overlays}</div>`;
@@ -1486,22 +1493,30 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
       window.onload = () => {
         document.querySelectorAll('.sheet').forEach((sheet) => {
           const w = sheet.clientWidth;
+          const h = sheet.clientHeight;
           sheet.querySelectorAll('.ov').forEach((el) => {
             const baseF = parseFloat(el.dataset.bf || '14');
             const baseW = parseFloat(el.dataset.bw || '1000');
-            let sz = Math.max(7.5, baseF * (w / baseW) * 0.96);
-            const minSz = Math.max(7.5, sz * 0.84);
+            const hp = parseFloat(el.dataset.hp || '0');
+            const mhp = parseFloat(el.dataset.mhp || String(hp));
+            const tc = el.dataset.tc === '1';
+            let sz = Math.max(7, baseF * (w / baseW) * 0.96);
+            const hardMin = Math.max(6.2, sz * 0.62);
+            const maxH = (mhp / 100) * h;
             el.style.fontSize = sz.toFixed(2) + 'px';
-            el.style.lineHeight = '1.22';
-            if (el.scrollHeight > el.clientHeight + 2) {
-              for (const lh of ['1.17', '1.13', '1.09']) {
+            el.style.lineHeight = tc ? '1.18' : '1.22';
+            if (el.scrollHeight > el.clientHeight + 1 && maxH > el.clientHeight) {
+              el.style.height = Math.min(el.scrollHeight + 2, maxH).toFixed(1) + 'px';
+            }
+            if (el.scrollHeight > el.clientHeight + 1) {
+              for (const lh of tc ? ['1.13', '1.08', '1.04'] : ['1.17', '1.13', '1.09', '1.05']) {
                 el.style.lineHeight = lh;
-                if (el.scrollHeight <= el.clientHeight + 2) break;
+                if (el.scrollHeight <= el.clientHeight + 1) break;
               }
             }
             let g = 0;
-            while (el.scrollHeight > el.clientHeight + 2 && sz > minSz && g < 12) {
-              sz -= 0.35;
+            while (el.scrollHeight > el.clientHeight + 1 && sz > hardMin && g < 24) {
+              sz -= 0.3;
               el.style.fontSize = sz.toFixed(2) + 'px';
               g++;
             }

@@ -104,7 +104,7 @@ async function callGemini(prompt, { expectJson = true, apiKeyOverride = null, mo
   const body = {
     contents: [{ role: 'user', parts: [{ text: prompt }] }],
     generationConfig: {
-      temperature: 0.2,
+      temperature: 0.1,
       ...(expectJson ? { responseMimeType: 'application/json' } : {})
     }
   };

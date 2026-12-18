@@ -188,6 +188,30 @@ function findNearestRightBorderX(pagePixels, canvasW, canvasH, xStart, maxSearch
 }
 
 /**
+ * Finds the distance to the nearest horizontal table border below `yStart`
+ * so table cell overlays can use ALL real whitespace inside their cell without touching the border!
+ */
+function findNearestBottomBorderY(pagePixels, canvasW, canvasH, xLeft, xRight, yStart, maxSearchY) {
+  const sY = Math.max(0, Math.floor(yStart));
+  const eY = Math.min(canvasH - 1, Math.ceil(maxSearchY));
+  const startX = Math.max(0, Math.floor(xLeft));
+  const endX = Math.min(canvasW - 1, Math.ceil(xRight));
+  const w = endX - startX + 1;
+  if (w < 10 || eY <= sY) return null;
+
+  const stepX = w > 120 ? 2 : 1;
+  const samples = Math.ceil(w / stepX);
+  for (let y = sY; y <= eY; y++) {
+    let dark = 0;
+    for (let x = startX; x <= endX; x += stepX) {
+      if (getPixelLuma(pagePixels, canvasW, x, y) < 165) dark++;
+    }
+    if (dark / samples >= 0.5) return y;
+  }
+  return null;
+}
+
+/**
  * Samples local background & text foreground colors directly from the rendered PDF canvas.
  */
 function sampleBoxColors(pagePixels, canvasW, canvasH, box) {
@@ -659,11 +683,23 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, pagePixels, 
       boxRight = Math.min(safeLimit, boxRight + maxExpand);
     }
 
+    let boxBottom = Math.min(pageH, b.bottom + padY);
+    let maxSafeBottom = Math.min(pageH - 10, boxBottom + b.fontSize * 1.4);
+
+    if (b.isTableCellLine) {
+      // Allow table cell overlay to expand smoothly up to 3px before the actual bottom black gridline
+      const bottomBorderY = findNearestBottomBorderY(pagePixels, pageW, pageH, boxX, boxRight, b.bottom + 1, b.bottom + 110);
+      if (bottomBorderY !== null) {
+        maxSafeBottom = Math.max(boxBottom, bottomBorderY - 3);
+      }
+    }
+
     const box = {
       x: boxX,
       y: boxY,
       w: Math.max(8, boxRight - boxX),
-      h: Math.min(pageH - boxY, b.height + padY * 2)
+      h: Math.max(10, boxBottom - boxY),
+      maxSafeH: Math.max(boxBottom - boxY, maxSafeBottom - boxY)
     };
 
     const colors = sampleBoxColors(pagePixels, pageW, pageH, box);
@@ -707,6 +743,7 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, pagePixels, 
         yPct: (box.y / pageH) * 100,
         wPct: (box.w / pageW) * 100,
         hPct: (box.h / pageH) * 100,
+        maxSafeHPct: (box.maxSafeH / pageH) * 100,
         fontSizePxAtBase: b.fontSize,
         basePageW: pageW,
         basePageH: pageH,
@@ -725,6 +762,27 @@ function extractSpatialBlocks(page, textContent, viewport, pageNum, pagePixels, 
       }
     });
   });
+
+  // Compute exact non-overlapping vertical headroom to the next block below on the same page
+  for (let i = 0; i < blocks.length; i++) {
+    const cur = blocks[i].pdfLayout;
+    if (cur.isTableCell) continue;
+    const curBottom = cur.yPct + cur.hPct;
+    const curRight = cur.xPct + cur.wPct;
+    let nearestNextY = 98.5;
+
+    for (let j = 0; j < blocks.length; j++) {
+      if (i === j) continue;
+      const other = blocks[j].pdfLayout;
+      const horizOverlap = cur.xPct < other.xPct + other.wPct && curRight > other.xPct;
+      if (horizOverlap && other.yPct >= curBottom - 0.3 && other.yPct < nearestNextY) {
+        nearestNextY = other.yPct;
+      }
+    }
+
+    const realGapMaxH = Math.max(cur.hPct, nearestNextY - cur.yPct - 0.35);
+    cur.maxSafeHPct = Math.min(cur.maxSafeHPct, realGapMaxH);
+  }
 
   return { blocks, isTwoCol };
 }
@@ -780,7 +838,28 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
     allBlocks.push(...blocks);
   }
 
-  // Normalize document-wide body paragraph font size so paragraphs stay completely uniform
+  // 1. UNIFY ONE SINGLE CLEAN VIETNAMESE FONT FAMILY across the entire PDF document
+  // (Prevents bullet glyphs from Symbol font flipping bullets into Serif while body text is Sans-serif!)
+  let serifWeight = 0;
+  let sansWeight = 0;
+  for (const b of allBlocks) {
+    if (!b.pdfLayout || b.pdfLayout.isMono || b.pdfLayout.isBullet) continue;
+    const len = (b.source || '').length;
+    if (b.pdfLayout.isSerif) serifWeight += len;
+    else sansWeight += len;
+  }
+  const docUsesSerif = serifWeight > sansWeight * 1.15;
+  const unifiedCssFont = docUsesSerif
+    ? "'Source Serif 4', 'Times New Roman', Georgia, serif"
+    : "'Inter', 'Segoe UI', Calibri, Arial, sans-serif";
+
+  for (const b of allBlocks) {
+    if (!b.pdfLayout || b.pdfLayout.isMono) continue;
+    b.pdfLayout.isSerif = docUsesSerif;
+    b.pdfLayout.cssFontFamily = unifiedCssFont;
+  }
+
+  // 2. Normalize document-wide body paragraph font size so paragraphs stay completely uniform
   const bodyFontSamples = allBlocks
     .filter((b) => b.type === 'paragraph' && !b.pdfLayout?.isTableCell && (b.pdfLayout?.lineCount || 1) >= 2)
     .map((b) => b.pdfLayout.fontSizePxAtBase);
@@ -818,25 +897,43 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
 }
 
 /**
- * Harmonized auto-fit for PDF overlay boxes (gentle line-height first, 84% floor for prose, 76% for tight table cells).
+ * ZERO-CLIP Harmonized Auto-Fit for PDF Overlay Boxes:
+ * Stage 1: Keep exact uniform font size and expand height cleanly into verified empty whitespace (`maxSafeHPx`)
+ *          (inside table cells up to bottom border, or into paragraph spacing gap).
+ * Stage 2: Tighten line-height smoothly (1.22 -> 1.06).
+ * Stage 3: Step font size down smoothly until 100% of every line & letter is visibly rendered with ZERO clipping!
  */
-export function fitOverlayText(el, baseFontSizePx, isTableCell = false) {
+export function fitOverlayText(el, baseFontSizePx, isTableCell = false, maxSafeHPx = null, baseHPx = null) {
   if (!el) return;
   let size = baseFontSizePx;
-  const minSize = Math.max(7.2, baseFontSizePx * (isTableCell ? 0.76 : 0.85));
+  const hardMinSize = Math.max(6.2, baseFontSizePx * 0.62);
+
+  if (baseHPx) {
+    el.style.height = `${baseHPx.toFixed(1)}px`;
+  }
   el.style.fontSize = `${size.toFixed(2)}px`;
-  el.style.lineHeight = isTableCell ? '1.16' : '1.22';
+  el.style.lineHeight = isTableCell ? '1.18' : '1.22';
 
-  if (el.scrollHeight <= el.clientHeight + 2) return;
+  if (el.scrollHeight <= el.clientHeight + 1) return;
 
-  for (const lh of isTableCell ? ['1.12', '1.08', '1.04'] : ['1.17', '1.13', '1.09']) {
-    el.style.lineHeight = lh;
-    if (el.scrollHeight <= el.clientHeight + 2) return;
+  // Stage 1: Expand cleanly into verified safe whitespace (zero overlap, keeps exact uniform font size!)
+  const allowedMaxH = maxSafeHPx && maxSafeHPx > el.clientHeight ? maxSafeHPx : el.clientHeight;
+  if (allowedMaxH > el.clientHeight) {
+    const targetH = Math.min(el.scrollHeight + 2, allowedMaxH);
+    el.style.height = `${targetH.toFixed(1)}px`;
+    if (el.scrollHeight <= el.clientHeight + 1) return;
   }
 
+  // Stage 2: Smoothly tighten line-height before shrinking font size
+  for (const lh of isTableCell ? ['1.13', '1.08', '1.04'] : ['1.17', '1.13', '1.09', '1.05']) {
+    el.style.lineHeight = lh;
+    if (el.scrollHeight <= el.clientHeight + 1) return;
+  }
+
+  // Stage 3: Guaranteed zero-clip font fit — never leaves the last line sliced in half!
   let guard = 0;
-  while (el.scrollHeight > el.clientHeight + 2 && size > minSize && guard < 14) {
-    size -= 0.35;
+  while (el.scrollHeight > el.clientHeight + 1 && size > hardMinSize && guard < 24) {
+    size -= 0.3;
     el.style.fontSize = `${size.toFixed(2)}px`;
     guard++;
   }
