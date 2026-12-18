@@ -84,6 +84,14 @@ const els = {
 
   mobilePaneTabs: $('mobilePaneTabs'),
   workspace: $('workspace'),
+  studioWelcome: $('studioWelcome'),
+  hero3dFrame: $('hero3dFrame'),
+  hero3dCard: $('hero3dCard'),
+  heroUploadBtn: $('heroUploadBtn'),
+  heroPasteBtn: $('heroPasteBtn'),
+  tileUploadPdf: $('tileUploadPdf'),
+  tileImportLink: $('tileImportLink'),
+  tilePasteDirect: $('tilePasteDirect'),
   sourcePaneWrapper: $('sourcePaneWrapper'),
   targetPaneWrapper: $('targetPaneWrapper'),
   splitResizer: $('splitResizer'),
@@ -498,35 +506,21 @@ async function commitInlineEdit(block) {
 
 function renderWorkspacePanes() {
   const doc = state.activeDoc;
-  if (!doc) {
+  if (!doc && state.inputMode !== 'paste') {
     els.docTitleInput.value = '';
     els.docMetaChips.innerHTML = `<span class="meta-chip">Sẵn sàng nhận PDF · .TEX · DOCX · Markdown</span>`;
     els.sourceStats.textContent = '0 từ · 0 ký tự';
     els.pdfViewSwitch.classList.add('hidden');
-    els.sourcePane.classList.remove('pdf-visual-mode');
-    els.targetPane.classList.remove('pdf-visual-mode');
-    els.sourcePane.innerHTML = `
-      <div class="empty-workspace-card">
-        <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="1.6">
-          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-          <polyline points="14 2 14 8 20 8" /><path d="M12 18v-6" /><path d="m9 15 3-3 3 3" />
-        </svg>
-        <h3>Bắt đầu dịch tài liệu học thuật</h3>
-        <p>Kéo thả trực tiếp file <strong>PDF (giữ nguyên style gốc)</strong>, mã nguồn <strong>LaTeX (.tex)</strong>, <strong>DOCX</strong>, <strong>Markdown</strong>, hoặc dán liên kết arXiv / DOI vào đây.</p>
-        <div class="empty-workspace-actions">
-          <button class="btn-primary" id="emptyUploadBtn">Tải file / Dán link</button>
-          <button class="btn-outline" id="emptyPasteBtn">Dán văn bản trực tiếp</button>
-        </div>
-      </div>
-    `;
-    els.targetPane.innerHTML = `
-      <div class="empty-workspace-card">
-        <h3>Bản dịch học thuật song ngữ</h3>
-        <p>Bản dịch giữ nguyên bố cục, kiểu chữ, bảng biểu, trích dẫn và công thức LaTeX sẽ hiển thị đối chiếu song song tại đây sau khi bạn tải tài liệu lên.</p>
-      </div>
-    `;
-    els.sourcePane.querySelector('#emptyUploadBtn')?.addEventListener('click', () => els.uploadModal.classList.remove('hidden'));
-    els.sourcePane.querySelector('#emptyPasteBtn')?.addEventListener('click', () => setInputMode('paste'));
+    els.workspace.classList.add('is-welcome-state');
+    els.studioWelcome?.classList.remove('hidden');
+    return;
+  }
+
+  els.workspace.classList.remove('is-welcome-state');
+  els.studioWelcome?.classList.add('hidden');
+
+  if (!doc) {
+    els.targetPane.innerHTML = `<p style="color:var(--text-muted);text-align:center;margin-top:64px;font-family:var(--font-ui);font-size:13.5px;">Bản dịch đối chiếu song ngữ sẽ hiển thị tại đây sau khi bạn nhấn <strong>Phân tích cấu trúc &amp; Dịch ngay</strong>.</p>`;
     return;
   }
 
@@ -1553,6 +1547,7 @@ function setInputMode(mode) {
   els.modePasteBtn.classList.toggle('active', mode === 'paste');
   els.sourcePane.classList.toggle('hidden', mode === 'paste');
   els.pasteEditorPane.classList.toggle('hidden', mode !== 'paste');
+  renderWorkspacePanes();
   if (mode === 'paste') {
     els.pasteTextarea.focus();
   }
@@ -2057,11 +2052,38 @@ async function reloadWorkspaceState() {
   renderAll();
 }
 
+function setupHero3dInteractions() {
+  els.heroUploadBtn?.addEventListener('click', () => els.uploadModal.classList.remove('hidden'));
+  els.tileUploadPdf?.addEventListener('click', () => els.uploadModal.classList.remove('hidden'));
+  els.tileImportLink?.addEventListener('click', () => {
+    els.uploadModal.classList.remove('hidden');
+    setTimeout(() => els.paperUrlInput?.focus(), 80);
+  });
+  els.heroPasteBtn?.addEventListener('click', () => setInputMode('paste'));
+  els.tilePasteDirect?.addEventListener('click', () => setInputMode('paste'));
+
+  // Subtle interactive 3D perspective tilt on the studio hero card
+  if (els.hero3dFrame && els.hero3dCard) {
+    els.hero3dFrame.addEventListener('mousemove', (e) => {
+      const rect = els.hero3dFrame.getBoundingClientRect();
+      const x = (e.clientX - rect.left) / rect.width - 0.5;
+      const y = (e.clientY - rect.top) / rect.height - 0.5;
+      els.hero3dCard.style.animation = 'none';
+      els.hero3dCard.style.transform = `rotateY(${(x * 11).toFixed(2)}deg) rotateX(${(-y * 9).toFixed(2)}deg) translateY(-4px)`;
+    });
+    els.hero3dFrame.addEventListener('mouseleave', () => {
+      els.hero3dCard.style.transform = '';
+      els.hero3dCard.style.animation = '';
+    });
+  }
+}
+
 async function init() {
   populate19Languages();
   bindEvents();
   bindAuditEvents();
   bindAuthEvents();
+  setupHero3dInteractions();
   setupSyncScroll();
   setupSplitResizer();
   setupSelectionTermLookup();
