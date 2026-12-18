@@ -63,8 +63,6 @@ const els = {
   authUserEmail: $('authUserEmail'),
   authSessionTimer: $('authSessionTimer'),
   logoutBtn: $('logoutBtn'),
-  welcomeAuthNotice: $('welcomeAuthNotice'),
-  welcomeLoginBtn: $('welcomeLoginBtn'),
   authGateModal: $('authGateModal'),
   authGateTitle: $('authGateTitle'),
   authGateSubtitle: $('authGateSubtitle'),
@@ -2501,7 +2499,6 @@ function renderAuthUi() {
   if (state.user) {
     els.authSignedOutBox.classList.add('hidden');
     els.authSignedInBox.classList.remove('hidden');
-    els.welcomeAuthNotice?.classList.add('hidden');
     els.authUserName.textContent = state.user.name || 'Người dùng Google';
     els.authUserEmail.textContent = state.user.email || '';
     els.authUserAvatar.src = state.user.picture || '';
@@ -2510,7 +2507,6 @@ function renderAuthUi() {
   } else {
     els.authSignedInBox.classList.add('hidden');
     els.authSignedOutBox.classList.remove('hidden');
-    els.welcomeAuthNotice?.classList.remove('hidden');
     initGoogleSignInButton();
   }
 }
@@ -2614,7 +2610,6 @@ function bindAuthEvents() {
   els.authGateModal?.addEventListener('click', (e) => {
     if (e.target === els.authGateModal) closeAuthGateModal();
   });
-  els.welcomeLoginBtn?.addEventListener('click', () => openAuthGateModal('required'));
 
   // Listen to backend/localEngine HTTP 401 auth events
   window.addEventListener('ppp:auth-required', (e) => {
