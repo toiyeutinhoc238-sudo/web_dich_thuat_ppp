@@ -991,15 +991,22 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 11px 18px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 10px 16px;
   border-bottom: 1px solid var(--border);
   background: var(--bg-surface-subtle);
   flex-shrink: 0;
 }
 
-.pane-title-group { display: flex; align-items: center; gap: 8px; }
-.pane-dot { width: 8px; height: 8px; border-radius: 50%; }
+.pane-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.pane-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 .pane-dot.source { background: #64748B; }
 .pane-dot.target { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 
@@ -1020,9 +1027,20 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
 }
 .pane-badge.accent { background: var(--accent-soft); color: var(--accent); }
 
-.save-indicator { font-size: 11.5px; color: var(--success); font-weight: 600; }
-.pane-tools { display: flex; align-items: center; gap: 8px; }
-.word-counter { font-size: 11.5px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.save-indicator { font-size: 11.5px; color: var(--success); font-weight: 600; white-space: nowrap; }
+.pane-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
+}
+.word-counter {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .hint-pill {
   font-size: 11px;
   color: var(--text-muted);
@@ -1034,22 +1052,49 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
 
 .font-size-stepper {
   display: inline-flex;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  overflow: hidden;
+  align-items: center;
+  flex-shrink: 0;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 9px;
   background: var(--bg-surface);
+  box-shadow: var(--shadow-xs);
+  padding: 2px;
+  gap: 2px;
 }
 .font-size-stepper button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 38px;
+  height: 28px;
+  padding: 0 10px;
   border: none;
+  border-radius: 6px;
   background: transparent;
-  padding: 3px 8px;
-  font-size: 11px;
+  font-family: var(--font-ui);
+  font-size: 13px;
   font-weight: 700;
-  color: var(--text-secondary);
+  letter-spacing: -0.01em;
+  line-height: 1;
+  color: var(--text-primary);
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, transform 0.1s ease;
 }
-.font-size-stepper button:hover { background: var(--bg-hover); color: var(--accent); }
-.font-size-stepper button + button { border-left: 1px solid var(--border); }
+.font-size-stepper button:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.font-size-stepper button:active {
+  transform: scale(0.95);
+}
+.font-size-stepper .stepper-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--border-strong);
+  flex-shrink: 0;
+}
 
 /* ==========================================================================
    BESPOKE 3D STUDIO WELCOME HERO (Canva × Apple Editorial Empty State)

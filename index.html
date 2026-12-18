@@ -465,9 +465,10 @@
                   title="Chuyển sang dạng đoạn văn đối chiếu để đọc & kiểm tra PPP Check">Dạng đoạn văn</button>
               </div>
               <span class="word-counter" id="sourceStats">0 từ · 0 ký tự</span>
-              <div class="font-size-stepper" title="Cỡ chữ đọc / Thu phóng PDF">
-                <button id="fontMinusBtn" aria-label="Giảm cỡ chữ">A-</button>
-                <button id="fontPlusBtn" aria-label="Tăng cỡ chữ">A+</button>
+              <div class="font-size-stepper" role="group" aria-label="Thu nhỏ / Phóng to cỡ chữ & trang PDF">
+                <button type="button" id="fontMinusBtn" title="Thu nhỏ cỡ chữ / trang PDF" aria-label="Thu nhỏ">A−</button>
+                <span class="stepper-divider" aria-hidden="true"></span>
+                <button type="button" id="fontPlusBtn" title="Phóng to cỡ chữ / trang PDF" aria-label="Phóng to">A+</button>
               </div>
             </div>
           </div>
