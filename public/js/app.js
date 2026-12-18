@@ -54,7 +54,6 @@ const els = {
   docCountPill: $('docCountPill'),
   sidebarGlossaryBtn: $('sidebarGlossaryBtn'),
   sidebarGlossaryCount: $('sidebarGlossaryCount'),
-  toolbarGlossaryCount: $('toolbarGlossaryCount'),
   authSignedOutBox: $('authSignedOutBox'),
   authSignedInBox: $('authSignedInBox'),
   googleSignInSlot: $('googleSignInSlot'),
@@ -88,7 +87,6 @@ const els = {
   swapLangBtn: $('swapLangBtn'),
   domainSelect: $('domainSelect'),
   toneSelect: $('toneSelect'),
-  openGlossaryBtn: $('openGlossaryBtn'),
   openAuditBtn: $('openAuditBtn'),
   auditBadgeText: $('auditBadgeText'),
   auditDrawer: $('auditDrawer'),
@@ -1058,7 +1056,6 @@ function setupSplitResizer() {
 function renderGlossary() {
   const count = state.glossary.length;
   els.sidebarGlossaryCount.textContent = String(count);
-  els.toolbarGlossaryCount.textContent = String(count);
 
   const q = state.glossaryFilter.trim().toLowerCase();
   const list = state.glossary.filter(
@@ -2138,7 +2135,6 @@ function bindEvents() {
     els.summaryDrawer.classList.add('hidden');
     els.glossaryDrawer.classList.remove('hidden');
   };
-  els.openGlossaryBtn.addEventListener('click', openGlossary);
   els.sidebarGlossaryBtn.addEventListener('click', openGlossary);
   els.closeGlossaryDrawerBtn.addEventListener('click', () => els.glossaryDrawer.classList.add('hidden'));
 
