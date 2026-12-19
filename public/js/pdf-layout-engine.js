@@ -168,6 +168,7 @@ function cropCanvasRegion(sourceCanvas, x, y, w, h, pad = 4) {
    ========================================================================== */
 async function extractImageRegions(page, viewport) {
   const raw = [];
+  const thin = [];
   const OPS = window.pdfjsLib?.OPS;
   const Util = window.pdfjsLib?.Util;
   if (!OPS || !Util) return raw;
@@ -215,11 +216,22 @@ async function extractImageRegions(page, viewport) {
         const isFullPageBg = w > viewport.width * 0.88 && h > viewport.height * 0.88;
         if (w >= 26 && h >= 22 && !isFullPageBg) {
           raw.push({ x, y, right, bottom, w, h });
+        } else if (w >= 60 && h >= 6 && !isFullPageBg) {
+          // thin raster strip (e.g. a caption baked into an image): kept only if it touches a real figure (see below)
+          thin.push({ x, y, right, bottom, w, h });
         }
       }
     }
   } catch {
     // ignore
+  }
+
+  // Thin strips glued to a figure (caption image under a chart) join that figure so it is cropped & OCR-translated with it
+  for (const t of thin) {
+    const host = raw.find(
+      (r) => r.h >= 58 && t.x <= r.right + 6 && t.right >= r.x - 6 && t.y <= r.bottom + 24 && t.bottom >= r.y - 6
+    );
+    if (host) raw.push(t);
   }
 
   // Merge overlapping or tightly adjacent image tiles (common in exported charts/logos)
@@ -2714,7 +2726,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
-export const EXTRACT_VERSION = 3;
+export const EXTRACT_VERSION = 4;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null) {
   const pdfjs = await ensurePdfJs();
