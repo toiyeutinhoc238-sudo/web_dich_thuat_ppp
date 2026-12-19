@@ -1,5 +1,6 @@
 import { api, clearSavedSessionToken } from './api.js';
 import { escapeHtml, renderLatex, renderRichAcademicText } from './math-renderer.js';
+import { detectLanguageFromBlocks } from './lang-detect.js';
 import { extractDocxFile } from './doc-extractor.js';
 import { extractPdfWithVisualLayout, renderOriginalPdfVisualsFromBuffer } from './pdf-layout-engine.js';
 import { LANGUAGES_19, runQualityAudit } from './rosettex-pipeline.js';
@@ -38,6 +39,8 @@ const state = {
   pdfZoom: 1,
   pdfFontOverride: null, // null = match PDF's single native font ('sans' | 'serif')
   pdfViewMode: 'visual', // 'visual' (reflowable A4 paper mirror) | 'text' (structured paragraphs)
+  srcLangTouched: false,
+  tgtLangTouched: false,
   pdfVisualCache: new Map(), // docId -> [{ pageNum, width, height, aspectRatio, imageUrl, runningHeader, runningFooterPage, isTwoCol }]
   pdfAssetCache: new Map(), // docId -> Map(blockId -> { imageUrl, logoUrl }) — strictly scoped per document!
   pdfLoadingDocs: new Set(), // docIds currently restoring original PDF binary from IndexedDB/MongoDB
@@ -1992,6 +1995,7 @@ async function handleFileUpload(file) {
             extractedAssetsMap = assetsMap;
 
             els.loaderSubtitle.textContent = `Đang biên dịch toàn bộ ${leanBlocks.length} khối học thuật giữ nguyên bố cục chuẩn xuất bản...`;
+            applyAutoLanguages(leanBlocks);
             const translatedBlocks = await translateBlocksProgressively(
               leanBlocks,
               {
@@ -2050,6 +2054,7 @@ async function handleFileUpload(file) {
         }
 
         const parsed = await api.uploadFile(payload);
+        applyAutoLanguages(parsed.blocks);
         const translatedBlocks = await translateBlocksProgressively(
           parsed.blocks,
           {
@@ -2102,6 +2107,8 @@ async function handleFileUpload(file) {
     );
   } catch (err) {
     showToast(`Không thể xử lý file: ${err.message}`);
+  } finally {
+    resetLangTouched();
   }
 }
 
@@ -2117,6 +2124,7 @@ async function handleUrlImport(url) {
       `Nguồn: ${url.trim()}`,
       async () => {
         const parsed = await api.parsePaperUrl(url.trim());
+        applyAutoLanguages(parsed.blocks);
         const translatedBlocks = await translateBlocksProgressively(
           parsed.blocks,
           {
@@ -2149,6 +2157,8 @@ async function handleUrlImport(url) {
     showToast('Đã tải & dịch bài báo từ liên kết học thuật');
   } catch (err) {
     showToast(`Lỗi tải liên kết: ${err.message}`);
+  } finally {
+    resetLangTouched();
   }
 }
 
@@ -2163,6 +2173,7 @@ async function handleParseAndTranslatePaste() {
   try {
     els.parseAndTranslatePasteBtn.disabled = true;
     const { blocks } = await api.parseText(raw);
+    applyAutoLanguages(blocks);
     const translatedBlocks = await translateBlocksProgressively(blocks, {
       sourceLang: els.sourceLangSelect.value,
       targetLang: els.targetLangSelect.value,
@@ -2194,6 +2205,7 @@ async function handleParseAndTranslatePaste() {
     showToast(`Lỗi dịch văn bản: ${err.message}`);
   } finally {
     els.parseAndTranslatePasteBtn.disabled = false;
+    resetLangTouched();
   }
 }
 
@@ -2728,6 +2740,8 @@ function bindEvents() {
 
   // Academic translation controls
   els.swapLangBtn.addEventListener('click', () => {
+    state.srcLangTouched = true;
+    state.tgtLangTouched = true;
     const src = els.sourceLangSelect.value;
     const trg = els.targetLangSelect.value;
     if (src === 'auto') {
@@ -2743,7 +2757,13 @@ function bindEvents() {
   els.translateBtn.addEventListener('click', () => translateActiveDocument(true));
   els.toneSelect.addEventListener('change', () => translateActiveDocument(false));
   els.domainSelect.addEventListener('change', () => translateActiveDocument(false));
-  els.targetLangSelect.addEventListener('change', () => translateActiveDocument(true));
+  els.targetLangSelect.addEventListener('change', () => {
+    state.tgtLangTouched = true;
+    translateActiveDocument(true);
+  });
+  els.sourceLangSelect.addEventListener('change', () => {
+    state.srcLangTouched = true;
+  });
 
   els.syncScrollCheckbox.addEventListener('change', (e) => {
     state.syncScroll = e.target.checked;
@@ -2900,6 +2920,25 @@ function updateApiKeyUi(serverLiveConfigured = false) {
       ? 'PPP Gemini AI · Đã kích hoạt'
       : 'PPP AI Engine · Sẵn sàng';
   }
+}
+
+/**
+ * Default language pair for a freshly uploaded document: any language other than Vietnamese -> Vietnamese,
+ * Vietnamese -> English. Whatever the user already picked by hand in the toolbar is respected.
+ */
+function applyAutoLanguages(blocks) {
+  const det = detectLanguageFromBlocks(blocks);
+  if (!state.srcLangTouched && det) els.sourceLangSelect.value = det;
+  const src = els.sourceLangSelect.value;
+  if (!state.tgtLangTouched) els.targetLangSelect.value = src === 'vi' ? 'en' : 'vi';
+  const label = (code) => (LANGUAGES_19.find((l) => l.code === code)?.label || code).split(' (')[0];
+  const srcLabel = src === 'auto' ? 'tự động' : label(src);
+  showToast(`Ngôn ngữ: ${srcLabel} → ${label(els.targetLangSelect.value)} (bạn có thể đổi ở thanh công cụ rồi dịch lại)`);
+}
+
+function resetLangTouched() {
+  state.srcLangTouched = false;
+  state.tgtLangTouched = false;
 }
 
 function populate19Languages() {
