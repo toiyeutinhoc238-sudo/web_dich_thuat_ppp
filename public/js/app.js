@@ -49,6 +49,8 @@ const els = {
   sidebarBackdrop: $('sidebarBackdrop'),
   toggleSidebarBtn: $('toggleSidebarBtn'),
   closeSidebarBtn: $('closeSidebarBtn'),
+  brandHomeBtn: $('brandHomeBtn'),
+  closeActiveDocBtn: $('closeActiveDocBtn'),
   newDocBtn: $('newDocBtn'),
   historySearchInput: $('historySearchInput'),
   addFolderBtn: $('addFolderBtn'),
@@ -653,12 +655,9 @@ async function attachOriginalPdfToExistingDoc(doc, file) {
 }
 
 function updateCloseDocButtonState() {
-  if (!els.closeSidebarBtn) return;
+  if (!els.closeActiveDocBtn) return;
   const hasOpenWork = Boolean(state.activeDoc || state.inputMode === 'paste');
-  els.closeSidebarBtn.classList.toggle('is-idle', !hasOpenWork && window.innerWidth > 960);
-  els.closeSidebarBtn.title = hasOpenWork
-    ? 'Đóng tài liệu đang mở (ẩn về màn hình chính, không xóa file)'
-    : 'Chưa có tài liệu nào đang mở';
+  els.closeActiveDocBtn.classList.toggle('hidden', !hasOpenWork);
 }
 
 function closeActiveDocument() {
@@ -2273,11 +2272,22 @@ function bindEvents() {
     }
   });
   els.closeSidebarBtn.addEventListener('click', () => {
-    if (window.innerWidth <= 960 && els.appShell.classList.contains('sidebar-mobile-open')) {
-      els.appShell.classList.remove('sidebar-mobile-open');
-      return;
-    }
+    els.appShell.classList.remove('sidebar-mobile-open');
+  });
+  els.closeActiveDocBtn?.addEventListener('click', () => {
     closeActiveDocument();
+  });
+  els.brandHomeBtn?.addEventListener('click', () => {
+    els.appShell.classList.remove('sidebar-mobile-open');
+    if (state.activeDoc || state.inputMode === 'paste') {
+      closeActiveDocument();
+    }
+  });
+  els.brandHomeBtn?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      els.brandHomeBtn.click();
+    }
   });
   els.sidebarBackdrop.addEventListener('click', () => els.appShell.classList.remove('sidebar-mobile-open'));
 

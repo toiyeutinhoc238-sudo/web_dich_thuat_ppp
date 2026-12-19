@@ -36,7 +36,8 @@
     ========================================================== -->
     <aside class="sidebar" id="sidebar" aria-label="Quản lý tài liệu và thư mục">
       <div class="sidebar-header">
-        <div class="brand">
+        <div class="brand is-clickable" id="brandHomeBtn" role="button" tabindex="0"
+          title="Về màn hình chính (ẩn tài liệu đang mở, không xóa file)">
           <div class="brand-mark" aria-hidden="true">
             <img src="./assets/logo-3d-mark.jpg" alt="PPP Translate" class="brand-3d-icon" />
           </div>
@@ -45,9 +46,8 @@
             <span class="brand-tag">Trang hỗ trợ dịch thuật</span>
           </div>
         </div>
-        <button class="icon-btn sidebar-close-doc" id="closeSidebarBtn"
-          title="Đóng tài liệu đang mở (ẩn về màn hình chính, không xóa file)"
-          aria-label="Đóng tài liệu đang mở">
+        <button class="icon-btn sidebar-mobile-close" id="closeSidebarBtn"
+          title="Đóng thanh điều hướng" aria-label="Đóng thanh điều hướng">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
             <path d="M18 6 6 18M6 6l12 12" />
           </svg>
@@ -135,8 +135,17 @@
           </button>
 
           <div class="doc-title-wrap">
-            <input type="text" id="docTitleInput" class="doc-title-input" value=""
-              placeholder="Chưa có tài liệu nào được mở..." aria-label="Tiêu đề tài liệu" />
+            <div class="doc-title-row">
+              <input type="text" id="docTitleInput" class="doc-title-input" value=""
+                placeholder="Chưa có tài liệu nào được mở..." aria-label="Tiêu đề tài liệu" />
+              <button class="doc-close-btn hidden" id="closeActiveDocBtn"
+                title="Đóng tài liệu đang mở (ẩn về màn hình chính, không xóa file)"
+                aria-label="Đóng tài liệu đang mở">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                  <path d="M18 6 6 18M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
             <div class="doc-meta-chips" id="docMetaChips">
               <span class="meta-chip">Sẵn sàng nhận PDF · .TEX · DOCX · Markdown</span>
             </div>

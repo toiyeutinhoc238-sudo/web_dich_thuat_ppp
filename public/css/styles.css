@@ -216,6 +216,15 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
   align-items: center;
   gap: 11px;
 }
+.brand.is-clickable {
+  cursor: pointer;
+  border-radius: 10px;
+  user-select: none;
+}
+.brand.is-clickable:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
 
 .brand-mark {
   width: 38px;
@@ -253,16 +262,9 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
   letter-spacing: 0.01em;
 }
 
-.sidebar-close-doc {
-  transition: opacity 0.16s ease, background 0.16s ease, color 0.16s ease;
-}
-.sidebar-close-doc.is-idle {
-  opacity: 0.34;
-  cursor: default;
-}
-.sidebar-close-doc.is-idle:hover {
-  background: transparent;
-  color: var(--text-secondary);
+/* Only show drawer close button inside Sidebar on tablets/phones (<= 960px) */
+.icon-btn.sidebar-mobile-close {
+  display: none;
 }
 
 .sidebar-actions {
@@ -575,6 +577,14 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
   gap: 2px;
 }
 
+.doc-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 560px;
+}
+
 .doc-title-input {
   font-family: var(--font-display);
   border: 1px solid transparent;
@@ -586,10 +596,36 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
   padding: 2px 7px;
   margin-left: -7px;
   border-radius: 7px;
-  width: 100%;
-  max-width: 520px;
+  flex: 1 1 auto;
+  min-width: 0;
   outline: none;
   text-overflow: ellipsis;
+}
+
+.doc-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface-subtle);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.1s ease;
+}
+.doc-close-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+.doc-close-btn:active {
+  transform: scale(0.94);
+}
+.doc-close-btn.hidden {
+  display: none;
 }
 .doc-title-input:hover { background: var(--bg-hover); }
 .doc-title-input:focus {
@@ -2833,6 +2869,7 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
 
 /* Tablet & iPad (Portrait & Landscape Compact) */
 @media (max-width: 960px) {
+  .icon-btn.sidebar-mobile-close { display: inline-flex; }
   .doc-meta-chips { display: none; }
   .sidebar {
     position: fixed;
