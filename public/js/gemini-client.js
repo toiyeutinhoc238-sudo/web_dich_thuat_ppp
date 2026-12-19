@@ -93,42 +93,50 @@ async function callGemini(prompt, { expectJson = true, apiKeyOverride = null, mo
     ? ['gemini-2.0-flash', 'gemini-2.5-flash']
     : [primaryModel, 'gemini-2.0-flash'];
 
-  const body = {
-    contents: [{ role: 'user', parts: [{ text: prompt }] }],
-    generationConfig: {
-      temperature: 0.1,
-      ...(expectJson ? { responseMimeType: 'application/json' } : {})
-    }
+  const baseGenConfig = {
+    temperature: 0.1,
+    maxOutputTokens: 8192,
+    ...(expectJson ? { responseMimeType: 'application/json' } : {})
   };
 
   let lastError = null;
 
   for (const model of modelsToTry) {
     const urls = getEndpointCandidates(apiKey, model);
+    const supportsThinking = /2\.5/i.test(model);
     for (const url of urls) {
-      try {
-        const res = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body)
-        });
+      const configs = supportsThinking
+        ? [{ ...baseGenConfig, thinkingConfig: { thinkingBudget: 0 } }, baseGenConfig]
+        : [baseGenConfig];
+      for (const generationConfig of configs) {
+        try {
+          const res = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts: [{ text: prompt }] }],
+              generationConfig
+            })
+          });
 
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          const msg = data?.error?.message || `HTTP ${res.status}`;
-          lastError = new Error(msg);
-          continue;
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            const msg = data?.error?.message || `HTTP ${res.status}`;
+            lastError = new Error(msg);
+            if (res.status === 400 && generationConfig.thinkingConfig) continue;
+            break;
+          }
+
+          const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
+          if (!text) {
+            lastError = new Error('Mô hình không trả về nội dung.');
+            break;
+          }
+
+          return expectJson ? extractJsonText(text) : text.trim();
+        } catch (err) {
+          lastError = err;
         }
-
-        const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
-        if (!text) {
-          lastError = new Error('Mô hình không trả về nội dung.');
-          continue;
-        }
-
-        return expectJson ? extractJsonText(text) : text.trim();
-      } catch (err) {
-        lastError = err;
       }
     }
   }
@@ -150,9 +158,12 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
   const isSkipped = (b) =>
     b.type === 'math' ||
     b.type === 'figure' ||
+    b.type === 'table' ||
     b.type === 'masthead' ||
     b.type === 'authors' ||
-    (b.type === 'meta' && isPureId(b.source));
+    (b.type === 'meta' && isPureId(b.source)) ||
+    typeof b.source !== 'string' ||
+    !b.source.trim();
   const translatable = blocks.filter((b) => !isSkipped(b));
   if (translatable.length === 0) return blocks;
 
@@ -161,66 +172,80 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
     .join('\n');
 
   const translatedMap = new Map();
-  const CHUNK_SIZE = 16;
   const styleGuide = getStyleGuideForLanguage(targetLang);
 
-  for (let i = 0; i < translatable.length; i += CHUNK_SIZE) {
-    const rawChunk = translatable.slice(i, i + CHUNK_SIZE);
-
-    const maskLookup = new Map();
-    const maskedChunk = rawChunk.map((b) => {
-      if (b.type === 'table' && b.source && typeof b.source === 'object') {
-        return { id: b.id, type: b.type, source: b.source };
+  const buildChunks = (list, maxBlocks, maxChars) => {
+    const chunks = [];
+    let cur = [];
+    let curChars = 0;
+    for (const b of list) {
+      const len = String(b.source || '').length;
+      if (cur.length > 0 && (cur.length >= maxBlocks || curChars + len > maxChars)) {
+        chunks.push(cur);
+        cur = [];
+        curChars = 0;
       }
-      const { masked, map } = maskAcademicPlaceholders(b.source);
-      maskLookup.set(b.id, map);
-      return { id: b.id, type: b.type, source: masked };
-    });
-
-    const prompt = [
-      'You are an expert scientific paper translator (RosetTeX-grade layout & notation fidelity).',
-      `Source language: ${LANG_NAMES[sourceLang] || sourceLang}.`,
-      `Target language: ${LANG_NAMES[targetLang] || targetLang}.`,
-      `Academic field: ${DOMAIN_NAMES[domain] || domain}.`,
-      `Style & Tone: ${TONE_INSTRUCTIONS[tone] || TONE_INSTRUCTIONS.formal}`,
-      `Language-specific academic style guide: ${styleGuide}`,
-      '',
-      'STRICT ISOLATION & LAYOUT RULES:',
-      '1. Every token wrapped in ⟦...⟧ (such as ⟦MATH_1⟧, ⟦DMATH_2⟧, ⟦CITE_3⟧, ⟦REF_4⟧, ⟦URL_5⟧) is a protected placeholder. Keep EVERY ⟦...⟧ token 100% verbatim in the exact grammatical position.',
-      '2. NEVER add new LaTeX $...$ or \\% around plain numbers, percentages, means, or sample sizes (write 88.2%, 4.35, n = 68 in plain text unless the input already had $...$).',
-      '3. For blocks with type "table", keep the exact JSON shape {"headers": [...], "rows": [[...]]}, translating labels while keeping numbers/units intact.',
-      '4. Strictly obey the user Glossary below:',
-      glossaryRules || '(No custom glossary rules)',
-      '',
-      'OUTPUT FORMAT:',
-      'Return ONLY a valid JSON array where each element has {"id": string, "translated": string | {"headers": string[], "rows": string[][]}} matching the input ids.',
-      '',
-      'INPUT SHEET BLOCKS:',
-      JSON.stringify(maskedChunk)
-    ].join('\n');
-
-    // Retry each chunk up to 2 times with backoff so transient 429s never abort the whole paper
-    let result = null;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        if (attempt > 0) await new Promise((r) => setTimeout(r, attempt * 2000));
-        result = await callGemini(prompt, { expectJson: true });
-        if (Array.isArray(result)) break;
-      } catch (err) {
-        if (attempt === 2) console.warn('Gemini chunk failed after retries:', err.message);
-      }
+      cur.push(b);
+      curChars += len;
     }
+    if (cur.length > 0) chunks.push(cur);
+    return chunks;
+  };
 
-    if (Array.isArray(result)) {
-      for (const item of result) {
-        if (!item || !item.id) continue;
-        const map = maskLookup.get(item.id);
-        let restored =
-          typeof item.translated === 'string' && map
-            ? restoreAcademicPlaceholders(item.translated, map)
-            : item.translated;
-        const origBlk = rawChunk.find((b) => b.id === item.id);
-        if (typeof restored === 'string') {
+  const translateChunkList = async (list, maxBlocks, maxChars, strictRetry = false) => {
+    const chunks = buildChunks(list, maxBlocks, maxChars);
+    for (const rawChunk of chunks) {
+      const maskLookup = new Map();
+      const maskedChunk = rawChunk.map((b) => {
+        const { masked, map } = maskAcademicPlaceholders(b.source);
+        maskLookup.set(b.id, map);
+        return { id: b.id, type: b.type, source: masked };
+      });
+
+      const prompt = [
+        'You are an expert scientific paper translator (RosetTeX-grade layout & notation fidelity).',
+        `Source language: ${LANG_NAMES[sourceLang] || sourceLang}.`,
+        `Target language: ${LANG_NAMES[targetLang] || targetLang}.`,
+        `Academic field: ${DOMAIN_NAMES[domain] || domain}.`,
+        `Style & Tone: ${TONE_INSTRUCTIONS[tone] || TONE_INSTRUCTIONS.formal}`,
+        `Language-specific academic style guide: ${styleGuide}`,
+        strictRetry
+          ? 'URGENT RETRY: Translate 100% of EVERY SINGLE sentence and heading below completely — leave ZERO untranslated sentences!'
+          : '',
+        '',
+        'STRICT ISOLATION & LAYOUT RULES:',
+        '1. Translate 100% of EVERY input item and EVERY sentence inside each item (including short headings like "Abstract", "Keywords", "1. Introduction", "References", captions, bullets, affiliations & notes).',
+        '2. Every token wrapped in ⟦...⟧ (such as ⟦MATH_1⟧, ⟦DMATH_2⟧, ⟦CITE_3⟧, ⟦REF_4⟧, ⟦URL_5⟧) is a protected placeholder. Keep EVERY ⟦...⟧ token 100% verbatim in the exact grammatical position.',
+        '3. NEVER add new LaTeX $...$ or \\% around plain numbers, percentages, means, or sample sizes (write 88.2%, 4.35, n = 68 in plain text unless the input already had $...$).',
+        '4. Strictly obey the user Glossary below:',
+        glossaryRules || '(No custom glossary rules)',
+        '',
+        'OUTPUT FORMAT:',
+        'Return ONLY a valid JSON array where each element has {"id": string, "translated": string} containing EVERY input id.',
+        '',
+        'INPUT SHEET BLOCKS:',
+        JSON.stringify(maskedChunk)
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      let result = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          if (attempt > 0) await new Promise((r) => setTimeout(r, attempt * 1500));
+          result = await callGemini(prompt, { expectJson: true });
+          if (Array.isArray(result)) break;
+        } catch (err) {
+          if (attempt === 2) console.warn('Gemini chunk failed after retries:', err.message);
+        }
+      }
+
+      if (Array.isArray(result)) {
+        for (const item of result) {
+          if (!item || !item.id || typeof item.translated !== 'string' || !item.translated.trim()) continue;
+          const map = maskLookup.get(item.id);
+          let restored = map ? restoreAcademicPlaceholders(item.translated, map) : item.translated;
+          const origBlk = rawChunk.find((b) => b.id === item.id);
           if (typeof origBlk?.source === 'string' && !origBlk.source.includes('$')) {
             restored = restored.replace(/\$([^$\n]{1,35})\$/g, (_, inner) =>
               inner.replace(/\{,\}/g, ',').replace(/\\%/g, '%').replace(/\\mathrm\{([^}]+)\}/g, '$1').trim()
@@ -229,10 +254,25 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
           if (origBlk?.pdfLayout?.isAllCaps) {
             restored = restored.toUpperCase();
           }
+          translatedMap.set(item.id, restored);
         }
-        translatedMap.set(item.id, restored);
       }
     }
+  };
+
+  await translateChunkList(translatable, 10, 3800, false);
+
+  // Automatic retry pass for any missed or echoed blocks
+  const missed = translatable.filter((b) => {
+    const val = translatedMap.get(b.id);
+    if (!val || !val.trim()) return true;
+    if (sourceLang !== targetLang && val.trim().toLowerCase() === String(b.source || '').trim().toLowerCase()) {
+      return /[a-z]{3,}/i.test(b.source);
+    }
+    return false;
+  });
+  if (missed.length > 0) {
+    await translateChunkList(missed, 4, 2000, true);
   }
 
   return blocks.map((b) => {

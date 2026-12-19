@@ -248,17 +248,40 @@ function parseAcademicText(rawText) {
 async function translateSingleBrowserFree(text, sourceLang = 'auto', targetLang = 'vi') {
   const sl = sourceLang === 'auto' ? 'auto' : sourceLang;
   const tl = targetLang || 'vi';
-  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(text.slice(0, 1800))}`;
-  try {
-    const res = await fetch(url);
-    if (!res.ok) return null;
-    const data = await res.json();
-    if (!Array.isArray(data?.[0])) return null;
-    const out = data[0].map((p) => p?.[0] || '').join('');
-    return out.trim() ? normalizeFlowingProse(out) : null;
-  } catch {
-    return null;
+  const clean = normalizeFlowingProse(text);
+  const chunks = [];
+  if (clean.length <= 1600) {
+    chunks.push(clean);
+  } else {
+    let rem = clean;
+    while (rem.length > 0) {
+      if (rem.length <= 1600) {
+        chunks.push(rem);
+        break;
+      }
+      let cut = rem.lastIndexOf('. ', 1600);
+      if (cut < 500) cut = 1600;
+      else cut += 1;
+      chunks.push(rem.slice(0, cut).trim());
+      rem = rem.slice(cut).trim();
+    }
   }
+  const outParts = [];
+  for (const ch of chunks) {
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(ch)}`;
+    try {
+      const res = await fetch(url);
+      if (!res.ok) return null;
+      const data = await res.json();
+      if (!Array.isArray(data?.[0])) return null;
+      const piece = data[0].map((p) => p?.[0] || '').join('').trim();
+      if (!piece) return null;
+      outParts.push(piece);
+    } catch {
+      return null;
+    }
+  }
+  return outParts.length ? normalizeFlowingProse(outParts.join(' ')) : null;
 }
 
 /* ---------- EXPORTERS ---------- */
@@ -453,26 +476,14 @@ export const localEngine = {
     if (forceRetranslateFromSource !== false && typeof fetch === 'function') {
       const queue = [];
       blocks.forEach((b, idx) => {
-        if (b.type === 'math' || b.type === 'figure' || b.type === 'masthead' || b.type === 'authors') return;
+        if (b.type === 'math' || b.type === 'figure' || b.type === 'table' || b.type === 'masthead' || b.type === 'authors') return;
         if (b.type === 'meta' && isPureIdentifierText(b.source)) return;
         if (typeof b.source === 'string' && b.source.trim()) {
           queue.push({ idx, kind: 'text', block: b, text: normalizeFlowingProse(b.source) });
-        } else if (b.type === 'table' && b.source && Array.isArray(b.source.headers)) {
-          b.source.headers.forEach((c, ci) => {
-            if (c && /[A-Za-zÀ-ỹ]/.test(c)) queue.push({ idx, kind: 'th', ci, block: b, text: c });
-          });
-          (b.source.rows || []).forEach((row, ri) => {
-            (row || []).forEach((c, ci) => {
-              if (c && /[A-Za-zÀ-ỹ]{2,}/.test(c) && !/^HSK\s*\d/i.test(c.trim())) {
-                queue.push({ idx, kind: 'td', ri, ci, block: b, text: c });
-              }
-            });
-          });
         }
       });
 
       const translatedMap = new Map();
-      const tableMap = new Map();
       let cursor = 0;
       let okCount = 0;
 
@@ -481,19 +492,8 @@ export const localEngine = {
           const item = queue[cursor++];
           let out = await translateSingleBrowserFree(item.text, sourceLang, targetLang);
           if (out) {
-            if (item.kind === 'text') {
-              if (item.block.pdfLayout?.isAllCaps) out = out.toUpperCase();
-              translatedMap.set(item.idx, out);
-            } else {
-              if (!tableMap.has(item.idx)) {
-                tableMap.set(item.idx, {
-                  headers: [...item.block.source.headers],
-                  rows: (item.block.source.rows || []).map((r) => [...r])
-                });
-              }
-              if (item.kind === 'th') tableMap.get(item.idx).headers[item.ci] = out;
-              else tableMap.get(item.idx).rows[item.ri][item.ci] = out;
-            }
+            if (item.block.pdfLayout?.isAllCaps) out = out.toUpperCase();
+            translatedMap.set(item.idx, out);
             okCount++;
           }
         }
@@ -503,13 +503,11 @@ export const localEngine = {
 
       if (okCount > 0) {
         const outFree = blocks.map((b, idx) =>
-          b.type === 'math' || b.type === 'figure' || b.type === 'masthead' || b.type === 'authors'
+          b.type === 'math' || b.type === 'figure' || b.type === 'table' || b.type === 'masthead' || b.type === 'authors'
             ? { ...b, translated: b.source, edited: false }
             : translatedMap.has(idx)
               ? { ...b, translated: translatedMap.get(idx), edited: false }
-              : tableMap.has(idx)
-                ? { ...b, translated: tableMap.get(idx), edited: false }
-                : { ...b, translated: b.translated || b.source, edited: false }
+              : { ...b, translated: b.translated || b.source, edited: false }
         );
         return { blocks: outFree, engine: 'browser-neural-fallback' };
       }

@@ -1496,32 +1496,115 @@ async function persistActiveDocument() {
 }
 
 /**
- * Translates large papers in safe chunks of 24 blocks so Render never hits HTTP timeouts
- * and automatically retries any untranslated blocks in a second pass for 100% completion.
+ * Translates any paper (PDF, DOCX, TeX, Markdown, TXT, Paste) in character-aware safe chunks
+ * so Render never hits HTTP timeouts, skips figures/charts/tables verbatim, and automatically
+ * audits + retries ANY missed or partially-untranslated text block for 99.9%+ sentence coverage.
  */
-async function translateBlocksProgressively(blocks, options, onProgress = null) {
-  const CHUNK_SIZE = 24;
-  const total = blocks.length;
-  if (total <= CHUNK_SIZE) {
-    const res = await api.translateBlocks({ blocks, ...options });
-    return res.blocks || blocks;
+function isClientSkippedBlock(b) {
+  if (!b) return true;
+  if (
+    b.type === 'math' ||
+    b.type === 'figure' ||
+    b.type === 'table' ||
+    b.type === 'masthead' ||
+    b.type === 'authors'
+  ) {
+    return true;
+  }
+  if (typeof b.source !== 'string' || !b.source.trim()) return true;
+  const s = b.source.trim();
+  if (/^(ISSN:|DOI:|Journal Homepage:|https?:\/\/|www\.|E-?mail:|Page\s*\|\s*\d+)/i.test(s)) return true;
+  const stripped = s
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, ' ')
+    .replace(/\b10\.\d{4,9}\/\S+/gi, ' ')
+    .replace(/[\d.,:;()[\]{}\-–—/\\|+%$@#*^~`"'!?]+/g, ' ')
+    .trim();
+  return !/[A-Za-zÀ-ỹ\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]{2,}/.test(stripped);
+}
+
+function isClientBlockUnderTranslated(b, options) {
+  if (isClientSkippedBlock(b)) return false;
+  const targetLang = options?.targetLang || 'vi';
+  const sourceLang = options?.sourceLang || 'auto';
+  if (sourceLang !== 'auto' && sourceLang === targetLang) return false;
+
+  const src = String(b.source || '').replace(/\s+/g, ' ').trim();
+  const val = String(b.translated || '').replace(/\s+/g, ' ').trim();
+  if (!val) return true;
+
+  const viRe = /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/i;
+  if (targetLang === 'vi' && (src.match(viRe) || []).length >= 3) return false;
+
+  const norm = (t) =>
+    t
+      .toLowerCase()
+      .replace(/^[\s|•\-–—.,:;!?()[\]"']+|[\s|•\-–—.,:;!?()[\]"']+$/g, '')
+      .trim();
+
+  if (norm(src).length >= 4 && norm(val) === norm(src)) {
+    const proseWords = norm(src)
+      .replace(/\b(?:hsk|tam|gbl|lms|html|pdf|doi|issn|isbn|ai|ml|nlp|api|url)\b/gi, '')
+      .match(/[a-z\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]{3,}/gi);
+    if (proseWords && proseWords.length >= 1) return true;
   }
 
+  if (targetLang === 'vi' && b.type !== 'reference') {
+    const srcWords = src
+      .replace(/https?:\/\/\S+/gi, ' ')
+      .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, ' ')
+      .match(/[A-Za-z]{3,}/g) || [];
+    if (srcWords.length >= 4 && !viRe.test(val)) return true;
+
+    const longSrc = srcWords
+      .filter((w) => w.length >= 5 && !/^[A-Z]{2,}$/.test(w))
+      .map((w) => w.toLowerCase());
+    if (longSrc.length >= 6) {
+      const vl = val.toLowerCase();
+      const retained = longSrc.filter((w) => vl.includes(w)).length;
+      if (retained / longSrc.length >= 0.55) return true;
+    }
+  }
+  return false;
+}
+
+async function translateBlocksProgressively(blocks, options, onProgress = null) {
+  const MAX_BLOCKS_PER_REQ = 18;
+  const MAX_CHARS_PER_REQ = 6500;
+  const total = blocks.length;
+
+  // Build character-aware chunks so dense long papers never hit HTTP timeouts
+  const chunks = [];
+  let cur = [];
+  let curChars = 0;
+  for (const b of blocks) {
+    const len = typeof b.source === 'string' && !isClientSkippedBlock(b) ? b.source.length : 60;
+    if (cur.length > 0 && (cur.length >= MAX_BLOCKS_PER_REQ || curChars + len > MAX_CHARS_PER_REQ)) {
+      chunks.push(cur);
+      cur = [];
+      curChars = 0;
+    }
+    cur.push(b);
+    curChars += len;
+  }
+  if (cur.length > 0) chunks.push(cur);
+
   const out = [];
-  const totalChunks = Math.ceil(total / CHUNK_SIZE);
+  let processed = 0;
+  const totalChunks = chunks.length;
 
   for (let c = 0; c < totalChunks; c++) {
-    const slice = blocks.slice(c * CHUNK_SIZE, (c + 1) * CHUNK_SIZE);
+    const slice = chunks[c];
+    processed += slice.length;
     if (onProgress) {
-      onProgress(c + 1, totalChunks, Math.min((c + 1) * CHUNK_SIZE, total), total);
+      onProgress(c + 1, totalChunks, Math.min(processed, total), total);
     }
     try {
       const res = await api.translateBlocks({ blocks: slice, ...options });
       out.push(...(res.blocks || slice));
     } catch (err) {
       if (err?.status === 401) throw err;
-      // Retry slice once after short pause
-      await new Promise((r) => setTimeout(r, 800));
+      await new Promise((r) => setTimeout(r, 900));
       try {
         const retryRes = await api.translateBlocks({ blocks: slice, ...options });
         out.push(...(retryRes.blocks || slice));
@@ -1532,40 +1615,26 @@ async function translateBlocksProgressively(blocks, options, onProgress = null) 
     }
   }
 
-  // Targeted second pass for any untranslated text or table blocks (e.g. due to transient 429)
-  const isPureId = (s) => /^(ISSN:|DOI:|Journal Homepage:|https?:\/\/|www\.|E-?mail:)/i.test(String(s || '').trim());
-  const isSkippedType = (b) =>
-    b.type === 'math' ||
-    b.type === 'figure' ||
-    b.type === 'masthead' ||
-    b.type === 'authors' ||
-    (b.type === 'meta' && isPureId(b.source));
+  // Ensure visual/table blocks preserve original verbatim
+  for (let i = 0; i < out.length; i++) {
+    if (isClientSkippedBlock(out[i])) {
+      out[i] = { ...out[i], translated: out[i].source };
+    }
+  }
 
+  // Targeted audit & retry pass for ANY missed or partially-English prose block
   const missedIndices = [];
   out.forEach((b, idx) => {
-    if (isSkippedType(b)) return;
-    if (b.type === 'table' && b.source && typeof b.source === 'object') {
-      const srcSig = JSON.stringify(b.source);
-      const trgSig = JSON.stringify(b.translated || {});
-      if (!b.translated || trgSig === srcSig) missedIndices.push(idx);
-      return;
-    }
-    if (
-      typeof b.source === 'string' &&
-      b.source.trim().length > 14 &&
-      (!b.translated || b.translated.trim() === b.source.trim())
-    ) {
-      missedIndices.push(idx);
-    }
+    if (isClientBlockUnderTranslated(b, options)) missedIndices.push(idx);
   });
 
   if (missedIndices.length > 0 && options.sourceLang !== options.targetLang) {
     if (onProgress) {
-      onProgress(totalChunks, totalChunks, total, total, `Đang dịch bổ sung ${missedIndices.length} đoạn còn sót...`);
+      onProgress(totalChunks, totalChunks, total, total, `Đang rà soát & dịch bổ sung ${missedIndices.length} câu/đoạn còn sót...`);
     }
     const missedBlocks = missedIndices.map((idx) => out[idx]);
-    for (let i = 0; i < missedBlocks.length; i += 16) {
-      const sub = missedBlocks.slice(i, i + 16);
+    for (let i = 0; i < missedBlocks.length; i += 6) {
+      const sub = missedBlocks.slice(i, i + 6);
       try {
         const res = await api.translateBlocks({ blocks: sub, ...options, forceRetranslateFromSource: true });
         (res.blocks || []).forEach((tb, j) => {
@@ -1727,15 +1796,23 @@ async function handleFileUpload(file) {
         }
 
         const parsed = await api.uploadFile(payload);
-        const translated = await api.translateBlocks({
-          blocks: parsed.blocks,
-          sourceLang: els.sourceLangSelect.value,
-          targetLang: els.targetLangSelect.value,
-          domain: els.domainSelect.value,
-          tone: els.toneSelect.value,
-          glossary: state.glossary,
-          forceRetranslateFromSource: true
-        });
+        const translatedBlocks = await translateBlocksProgressively(
+          parsed.blocks,
+          {
+            sourceLang: els.sourceLangSelect.value,
+            targetLang: els.targetLangSelect.value,
+            domain: els.domainSelect.value,
+            tone: els.toneSelect.value,
+            glossary: state.glossary,
+            forceRetranslateFromSource: true
+          },
+          (chunkIdx, totalChunks, doneBlocks, totalBlocks, customMsg) => {
+            const pct = Math.min(96, Math.round(30 + (chunkIdx / totalChunks) * 65));
+            els.loaderProgressBar.style.width = `${pct}%`;
+            els.loaderSubtitle.textContent =
+              customMsg || `Đang dịch phần ${chunkIdx}/${totalChunks} (${doneBlocks}/${totalBlocks} đoạn)...`;
+          }
+        );
 
         return {
           title: parsed.title,
@@ -1746,7 +1823,7 @@ async function handleFileUpload(file) {
           targetLang: els.targetLangSelect.value,
           domain: els.domainSelect.value,
           tone: els.toneSelect.value,
-          blocks: translated.blocks
+          blocks: translatedBlocks
         };
       }
     );
@@ -1785,15 +1862,17 @@ async function handleUrlImport(url) {
       `Nguồn: ${url.trim()}`,
       async () => {
         const parsed = await api.parsePaperUrl(url.trim());
-        const translated = await api.translateBlocks({
-          blocks: parsed.blocks,
-          sourceLang: els.sourceLangSelect.value,
-          targetLang: els.targetLangSelect.value,
-          domain: els.domainSelect.value,
-          tone: els.toneSelect.value,
-          glossary: state.glossary,
-          forceRetranslateFromSource: true
-        });
+        const translatedBlocks = await translateBlocksProgressively(
+          parsed.blocks,
+          {
+            sourceLang: els.sourceLangSelect.value,
+            targetLang: els.targetLangSelect.value,
+            domain: els.domainSelect.value,
+            tone: els.toneSelect.value,
+            glossary: state.glossary,
+            forceRetranslateFromSource: true
+          }
+        );
 
         return {
           title: parsed.title,
@@ -1804,7 +1883,7 @@ async function handleUrlImport(url) {
           targetLang: els.targetLangSelect.value,
           domain: els.domainSelect.value,
           tone: els.toneSelect.value,
-          blocks: translated.blocks
+          blocks: translatedBlocks
         };
       }
     );
@@ -1829,8 +1908,7 @@ async function handleParseAndTranslatePaste() {
   try {
     els.parseAndTranslatePasteBtn.disabled = true;
     const { blocks } = await api.parseText(raw);
-    const { blocks: translatedBlocks } = await api.translateBlocks({
-      blocks,
+    const translatedBlocks = await translateBlocksProgressively(blocks, {
       sourceLang: els.sourceLangSelect.value,
       targetLang: els.targetLangSelect.value,
       domain: els.domainSelect.value,

@@ -57,7 +57,7 @@ export async function extractPdfFile(file) {
 
   const arrayBuffer = await file.arrayBuffer();
   const pdf = await pdfjs.getDocument({ data: arrayBuffer }).promise;
-  const maxPages = Math.min(pdf.numPages, 12); // Cap initial extraction for snappy responsiveness
+  const maxPages = Math.min(pdf.numPages, 80);
   let twoColVotes = 0;
   const pageTexts = [];
 

@@ -980,7 +980,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       sortZone: 0,
       type: 'table',
       source: tbl.source,
-      translated: null,
+      translated: tbl.source,
       bbox: { x: tbl.x, y: tbl.y, w: tbl.right - tbl.x, h: tbl.bottom - tbl.y }
     });
   }
@@ -1113,7 +1113,7 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
   const arrayBuffer = await file.arrayBuffer();
   // Clone bytes before passing to PDF.js worker so the original arrayBuffer remains intact for cloud/IndexedDB storage!
   const pdf = await pdfjs.getDocument({ data: new Uint8Array(arrayBuffer.slice(0)) }).promise;
-  const maxPages = Math.min(pdf.numPages, 40);
+  const maxPages = Math.min(pdf.numPages, 80);
   const RENDER_SCALE = pdf.numPages > 15 ? 1.5 : 1.75;
 
   const pages = [];
@@ -1216,7 +1216,7 @@ export async function renderOriginalPdfVisualsFromBuffer(arrayBuffer, doc, onPro
   if (!pdfjs) throw new Error('Không thể tải thư viện PDF.js.');
 
   const pdf = await pdfjs.getDocument({ data: new Uint8Array(arrayBuffer.slice(0)) }).promise;
-  const maxPages = Math.min(pdf.numPages, 40);
+  const maxPages = Math.min(pdf.numPages, 80);
   const RENDER_SCALE = pdf.numPages > 15 ? 1.5 : 1.75;
 
   const savedPagesMeta = new Map(
