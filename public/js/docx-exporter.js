@@ -383,9 +383,25 @@ function makeTabRun(fontName, opts = {}) {
   return `<w:r>${buildRunProps(fontName, opts)}<w:tab/></w:r>`;
 }
 
+// Characters Times New Roman & co. do not carry (math alphanumerics 𝑁 𝔼 ℝ, operators ∑ ∫ ⊂ ⟨ ⟩ …): pin them to Cambria Math so Word never shows boxes
+const MATH_GLYPH_RE = /[\u{1D400}-\u{1D7FF}\u2100-\u214F\u2190-\u21FF\u2200-\u22FF\u2300-\u23FF\u27C0-\u27EF\u27F0-\u27FF\u2900-\u2AFF\u0300-\u036F\u20D0-\u20FF]/u;
 function makeTextRun(text, fontName, opts = {}) {
   const str = String(text ?? '');
   if (!str) return '';
+  if (!opts.__mathSplit && MATH_GLYPH_RE.test(str)) {
+    const pieces = [];
+    let cur = '';
+    let curMath = null;
+    for (const ch of str) {
+      const isMath = MATH_GLYPH_RE.test(ch) || (curMath && /[\u0300-\u036F\u20D0-\u20FF\uFE00-\uFE0F]/.test(ch));
+      if (curMath === null || isMath === curMath) { cur += ch; curMath = isMath; }
+      else { pieces.push([cur, curMath]); cur = ch; curMath = isMath; }
+    }
+    if (cur) pieces.push([cur, curMath]);
+    return pieces
+      .map(([t, m]) => makeTextRun(t, fontName, { ...opts, __mathSplit: true, font: m ? 'Cambria Math' : opts.font }))
+      .join('');
+  }
   const rPr = buildRunProps(fontName, opts);
   // Preserve explicit newlines inside a single block as soft line breaks <w:br/>
   const lines = str.split('\n');
@@ -400,85 +416,212 @@ function makeTextRun(text, fontName, opts = {}) {
     .join('');
 }
 
-/** Clean LaTeX command normalization into crisp Unicode academic symbols */
+/* ---- LaTeX -> Unicode (used for Word export). Unknown commands are NEVER leaked half-converted: caller falls back to the verbatim $…$ source ---- */
+const TEX_SYMBOLS = {
+  // greek
+  alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', varepsilon: 'ε', zeta: 'ζ', eta: 'η', theta: 'θ', vartheta: 'ϑ',
+  iota: 'ι', kappa: 'κ', lambda: 'λ', mu: 'μ', nu: 'ν', xi: 'ξ', omicron: 'ο', pi: 'π', varpi: 'ϖ', rho: 'ρ', varrho: 'ϱ',
+  sigma: 'σ', varsigma: 'ς', tau: 'τ', upsilon: 'υ', phi: 'φ', varphi: 'φ', chi: 'χ', psi: 'ψ', omega: 'ω',
+  Gamma: 'Γ', Delta: 'Δ', Theta: 'Θ', Lambda: 'Λ', Xi: 'Ξ', Pi: 'Π', Sigma: 'Σ', Upsilon: 'Υ', Phi: 'Φ', Psi: 'Ψ', Omega: 'Ω',
+  // big operators & calculus
+  sum: '∑', prod: '∏', coprod: '∐', int: '∫', iint: '∬', iiint: '∭', oint: '∮', bigcup: '⋃', bigcap: '⋂', bigoplus: '⨁', bigotimes: '⨂', bigvee: '⋁', bigwedge: '⋀',
+  partial: '∂', nabla: '∇', infty: '∞', hbar: 'ℏ', ell: 'ℓ', Re: 'ℜ', Im: 'ℑ', aleph: 'ℵ', wp: '℘', emptyset: '∅', varnothing: '∅',
+  prime: '′', backslash: '\\', angle: '∠', degree: '°', surd: '√', top: '⊤', bot: '⊥', perp: '⊥', parallel: '∥', mid: '|', vert: '|', Vert: '‖',
+  // operators
+  cdot: '·', times: '×', div: '÷', pm: '±', mp: '∓', ast: '∗', star: '⋆', circ: '∘', bullet: '•', oplus: '⊕', ominus: '⊖', otimes: '⊗', odot: '⊙',
+  cup: '∪', cap: '∩', setminus: '∖', wedge: '∧', land: '∧', vee: '∨', lor: '∨', neg: '¬', lnot: '¬', sqcup: '⊔', sqcap: '⊓',
+  // relations
+  leq: '≤', le: '≤', geq: '≥', ge: '≥', neq: '≠', ne: '≠', approx: '≈', equiv: '≡', sim: '∼', simeq: '≃', cong: '≅', propto: '∝', doteq: '≐',
+  ll: '≪', gg: '≫', prec: '≺', succ: '≻', preceq: '⪯', succeq: '⪰', asymp: '≍', models: '⊨', vdash: '⊢', dashv: '⊣',
+  in: '∈', ni: '∋', notin: '∉', subset: '⊂', supset: '⊃', subseteq: '⊆', supseteq: '⊇', nsubseteq: '⊈', sqsubseteq: '⊑', sqsupseteq: '⊒',
+  forall: '∀', exists: '∃', nexists: '∄', therefore: '∴', because: '∵',
+  // arrows
+  to: '→', rightarrow: '→', leftarrow: '←', gets: '←', leftrightarrow: '↔', Rightarrow: '⇒', Leftarrow: '⇐', Leftrightarrow: '⇔',
+  implies: '⟹', impliedby: '⟸', iff: '⟺', mapsto: '↦', longmapsto: '⟼', uparrow: '↑', downarrow: '↓', updownarrow: '↕', Uparrow: '⇑', Downarrow: '⇓',
+  longrightarrow: '⟶', longleftarrow: '⟵', Longrightarrow: '⟹', Longleftarrow: '⟸', hookrightarrow: '↪', nearrow: '↗', searrow: '↘', rightsquigarrow: '⇝',
+  // delimiters & dots
+  langle: '⟨', rangle: '⟩', lceil: '⌈', rceil: '⌉', lfloor: '⌊', rfloor: '⌋', lbrace: '{', rbrace: '}', lbrack: '[', rbrack: ']',
+  ldots: '…', dots: '…', cdots: '⋯', vdots: '⋮', ddots: '⋱', dotsc: '…', dotsb: '⋯',
+  // misc
+  checkmark: '✓', dag: '†', ddag: '‡', S: '§', P: '¶', copyright: '©', pounds: '£', textdegree: '°', textbackslash: '\\',
+  // spacing / sizing (dropped)
+  quad: '  ', qquad: '    ', enspace: ' ', thinspace: ' ', medspace: ' ', thickspace: ' ', displaystyle: '', textstyle: '', scriptstyle: '', limits: '', nolimits: '',
+  left: '', right: '', big: '', Big: '', bigg: '', Bigg: '', bigl: '', bigr: '', Bigl: '', Bigr: '', middle: '', hfill: ' ', noindent: '', centering: '', rm: '', bf: '', it: '', cal: '',
+  // function names (upright text)
+  sin: 'sin', cos: 'cos', tan: 'tan', cot: 'cot', sec: 'sec', csc: 'csc', arcsin: 'arcsin', arccos: 'arccos', arctan: 'arctan', sinh: 'sinh', cosh: 'cosh', tanh: 'tanh',
+  log: 'log', ln: 'ln', lg: 'lg', exp: 'exp', lim: 'lim', limsup: 'lim sup', liminf: 'lim inf', max: 'max', min: 'min', sup: 'sup', inf: 'inf', det: 'det', dim: 'dim',
+  ker: 'ker', deg: 'deg', gcd: 'gcd', Pr: 'Pr', arg: 'arg', hom: 'hom', mod: 'mod', bmod: 'mod', pmod: 'mod', trace: 'tr', tr: 'tr', rank: 'rank', var: 'Var', cov: 'Cov', E: 'E'
+};
+const TEX_ACCENTS = {
+  hat: '\u0302', widehat: '\u0302', check: '\u030C', tilde: '\u0303', widetilde: '\u0303', acute: '\u0301', grave: '\u0300', dot: '\u0307', ddot: '\u0308',
+  breve: '\u0306', bar: '\u0304', vec: '\u20D7', overline: '\u0305', underline: '\u0332', mathring: '\u030A', overrightarrow: '\u20D7'
+};
+const TEX_PLAIN_WRAP = /^(?:text|mathrm|mathbf|mathit|mathsf|mathtt|mathnormal|boldsymbol|bm|operatorname|textbf|textit|textrm|textsf|texttt|mbox|hbox|emph|mathop|mathrel|mathbin|textnormal|upright|pmb|cancel|phantom|hphantom|vphantom)$/;
+const SUP_MAP = { '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴', '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹', '+': '⁺', '-': '⁻', '=': '⁼', '(': '⁽', ')': '⁾', n: 'ⁿ', i: 'ⁱ' };
+const BB_EXC = { C: 'ℂ', H: 'ℍ', N: 'ℕ', P: 'ℙ', Q: 'ℚ', R: 'ℝ', Z: 'ℤ' };
+const CAL_EXC = { B: 'ℬ', E: 'ℰ', F: 'ℱ', H: 'ℋ', I: 'ℐ', L: 'ℒ', M: 'ℳ', R: 'ℛ', e: 'ℯ', g: 'ℊ', o: 'ℴ' };
+const FRAK_EXC = { C: 'ℭ', H: 'ℌ', I: 'ℑ', R: 'ℜ', Z: 'ℨ' };
+
+function texAlphabet(s, kind) {
+  const base = { bb: [0x1d538, 0x1d552, 0x1d7d8, BB_EXC], cal: [0x1d49c, 0x1d4b6, null, CAL_EXC], frak: [0x1d504, 0x1d51e, null, FRAK_EXC] }[kind];
+  let out = '';
+  for (const ch of s) {
+    if (base[3][ch]) out += base[3][ch];
+    else if (/[A-Z]/.test(ch)) out += String.fromCodePoint(base[0] + ch.charCodeAt(0) - 65);
+    else if (/[a-z]/.test(ch)) out += String.fromCodePoint(base[1] + ch.charCodeAt(0) - 97);
+    else if (/[0-9]/.test(ch) && base[2]) out += String.fromCodePoint(base[2] + ch.charCodeAt(0) - 48);
+    else out += ch;
+  }
+  return out;
+}
+
+/** Read a balanced {...} group (or a single token) starting at i (after optional spaces). Returns [content, nextIndex] or null. */
+function texReadArg(s, i) {
+  while (s[i] === ' ') i++;
+  if (i >= s.length) return null;
+  if (s[i] === '{') {
+    let depth = 0;
+    for (let j = i; j < s.length; j++) {
+      if (s[j] === '\\') { j++; continue; }
+      if (s[j] === '{') depth++;
+      else if (s[j] === '}' && --depth === 0) return [s.slice(i + 1, j), j + 1];
+    }
+    return null;
+  }
+  if (s[i] === '\\') {
+    const m = /^\\(?:[A-Za-z]+|.)/.exec(s.slice(i));
+    return m ? [m[0], i + m[0].length] : null;
+  }
+  return [s[i], i + 1];
+}
+
+function texConvert(src, depth = 0) {
+  if (depth > 12) return src;
+  let out = '';
+  let i = 0;
+  const s = src;
+  while (i < s.length) {
+    const ch = s[i];
+    if (ch !== '\\') {
+      out += ch === '~' ? '\u00A0' : ch;
+      i++;
+      continue;
+    }
+    const m = /^\\([A-Za-z]+)\*?/.exec(s.slice(i));
+    if (!m) {
+      // escaped single char: \% \& \$ \_ \# \{ \} \, \; \: \! \| \\ \space
+      const c = s[i + 1] ?? '';
+      i += 2;
+      if (c === ',' || c === ';' || c === ':' || c === ' ') out += ' ';
+      else if (c === '!' ) out += '';
+      else if (c === '|') out += '‖';
+      else if (c === '\\') out += ' ';
+      else if (c === '_') out += '\uE000';
+      else if (c === '^') out += '\uE001';
+      else out += c;
+      continue;
+    }
+    const name = m[1];
+    const after = i + m[0].length;
+    if (TEX_ACCENTS[name]) {
+      const arg = texReadArg(s, after);
+      if (!arg) { out += '\uFFFF'; i = after; continue; }
+      const inner = texConvert(arg[0], depth + 1);
+      const mark = TEX_ACCENTS[name];
+      out += [...inner].map((c) => (/\s/.test(c) ? c : c + mark)).join('');
+      i = arg[1];
+    } else if (TEX_PLAIN_WRAP.test(name)) {
+      const arg = texReadArg(s, after);
+      if (!arg) { i = after; continue; }
+      out += texConvert(arg[0], depth + 1);
+      i = arg[1];
+    } else if (name === 'mathbb' || name === 'mathcal' || name === 'mathscr' || name === 'mathfrak' || name === 'bbb') {
+      const arg = texReadArg(s, after);
+      if (!arg) { out += '\uFFFF'; i = after; continue; }
+      const kind = name === 'mathbb' || name === 'bbb' ? 'bb' : name === 'mathfrak' ? 'frak' : 'cal';
+      out += texAlphabet(texConvert(arg[0], depth + 1), kind);
+      i = arg[1];
+    } else if (name === 'frac' || name === 'dfrac' || name === 'tfrac' || name === 'cfrac') {
+      const a = texReadArg(s, after);
+      const b = a && texReadArg(s, a[1]);
+      if (!a || !b) { out += '\uFFFF'; i = after; continue; }
+      const n = texConvert(a[0], depth + 1);
+      const d = texConvert(b[0], depth + 1);
+      const simple = (x) => /^[\w.,·]+$/u.test(x);
+      out += `${simple(n) ? n : `(${n})`}/${simple(d) ? d : `(${d})`}`;
+      i = b[1];
+    } else if (name === 'binom' || name === 'dbinom' || name === 'tbinom') {
+      const a = texReadArg(s, after);
+      const b = a && texReadArg(s, a[1]);
+      if (!a || !b) { out += '\uFFFF'; i = after; continue; }
+      out += `C(${texConvert(a[0], depth + 1)}, ${texConvert(b[0], depth + 1)})`;
+      i = b[1];
+    } else if (name === 'sqrt') {
+      let k = after;
+      let idx = null;
+      if (s[k] === '[') {
+        const e = s.indexOf(']', k);
+        if (e > 0) { idx = texConvert(s.slice(k + 1, e), depth + 1); k = e + 1; }
+      }
+      const arg = texReadArg(s, k);
+      if (!arg) { out += '\uFFFF'; i = after; continue; }
+      const inner = texConvert(arg[0], depth + 1);
+      const root = idx === '3' ? '∛' : idx === '4' ? '∜' : idx ? `${[...idx].map((c) => SUP_MAP[c] || c).join('')}√` : '√';
+      out += /^[\w.]$/u.test(inner) ? `${root}${inner}` : `${root}(${inner})`;
+      i = arg[1];
+    } else if (name === 'overset' || name === 'underset' || name === 'stackrel') {
+      const a = texReadArg(s, after);
+      const b = a && texReadArg(s, a[1]);
+      if (!a || !b) { out += '\uFFFF'; i = after; continue; }
+      out += texConvert(b[0], depth + 1);
+      i = b[1];
+    } else if (name === 'begin' || name === 'end') {
+      const arg = texReadArg(s, after);
+      i = arg ? arg[1] : after;
+    } else if (name === 'color' || name === 'textcolor') {
+      const c = texReadArg(s, after);
+      i = c ? c[1] : after;
+      if (name === 'textcolor') {
+        const t = texReadArg(s, i);
+        if (t) { out += texConvert(t[0], depth + 1); i = t[1]; }
+      }
+    } else if (Object.prototype.hasOwnProperty.call(TEX_SYMBOLS, name)) {
+      out += TEX_SYMBOLS[name];
+      i = after;
+      // a command swallows a single following space, like TeX does
+      if (s[i] === ' ' && /^[A-Za-z]+$/.test(name)) {
+        const nx = s[i + 1];
+        if (nx !== undefined && !/[A-Za-z0-9(\[{\\]/.test(nx)) i++;
+      }
+    } else {
+      out += '\uFFFF'; // unknown command marker
+      i = after;
+    }
+  }
+  return out;
+}
+
+/** Returns { text, ok }. ok=false when some LaTeX could not be converted faithfully. */
+function latexCommandToUnicodeEx(tex) {
+  let s = String(tex || '').trim();
+  s = s.replace(/^\$\$|\$\$$/g, '').replace(/^\$|\$$/g, '').trim();
+  // European/Vietnamese LaTeX decimal commas like 88{,}2 -> 88,2
+  s = s.replace(/\{,\}/g, ',').replace(/\{\.\}/g, '.');
+  const text = texConvert(s);
+  const ok = !/\uFFFF/.test(text);
+  return { text: text.replace(/\uFFFF/g, ''), ok };
+}
+
 function latexCommandToUnicode(tex) {
-  let s = String(tex || '')
-    .trim()
-    .replace(/^\$\$|\$\$$/g, '')
-    .replace(/^\$|\$$/g, '')
-    .trim();
-
-  // Fix European/Vietnamese LaTeX decimal commas like 88{,}2\% -> 88,2%
-  s = s.replace(/\{,\}/g, ',').replace(/\{\.\}/g, '.').replace(/\\%/g, '%');
-  // Unwrap simple formatting wrappers
-  s = s.replace(/\\(?:text|mathrm|mathbf|mathit|operatorname)\{([^{}]+)\}/g, '$1');
-  // Fractions & roots
-  s = s.replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, '($1)/($2)');
-  s = s.replace(/\\sqrt\{([^{}]+)\}/g, '√($1)');
-
-  const map = [
-    [/\\mathcal\{L\}/g, 'ℒ'],
-    [/\\mathbb\{E\}/g, '𝔼'],
-    [/\\mathbb\{R\}/g, 'ℝ'],
-    [/\\mathbb\{N\}/g, 'ℕ'],
-    [/\\arg\\min/g, 'arg min'],
-    [/\\arg\\max/g, 'arg max'],
-    [/\\sum/g, '∑'],
-    [/\\prod/g, '∏'],
-    [/\\int/g, '∫'],
-    [/\\infty/g, '∞'],
-    [/\\alpha/g, 'α'],
-    [/\\beta/g, 'β'],
-    [/\\gamma/g, 'γ'],
-    [/\\delta/g, 'δ'],
-    [/\\Delta/g, 'Δ'],
-    [/\\epsilon|\\varepsilon/g, 'ε'],
-    [/\\theta/g, 'θ'],
-    [/\\lambda/g, 'λ'],
-    [/\\mu/g, 'μ'],
-    [/\\sigma/g, 'σ'],
-    [/\\Sigma/g, 'Σ'],
-    [/\\eta/g, 'η'],
-    [/\\psi/g, 'ψ'],
-    [/\\phi|\\varphi/g, 'φ'],
-    [/\\pi/g, 'π'],
-    [/\\omega/g, 'ω'],
-    [/\\Omega/g, 'Ω'],
-    [/\\ell/g, 'ℓ'],
-    [/\\cdot/g, '·'],
-    [/\\times/g, '×'],
-    [/\\div/g, '÷'],
-    [/\\pm/g, '±'],
-    [/\\leq|\\le\b/g, '≤'],
-    [/\\geq|\\ge\b/g, '≥'],
-    [/\\neq|\\ne\b/g, '≠'],
-    [/\\approx/g, '≈'],
-    [/\\equiv/g, '≡'],
-    [/\\sim/g, '~'],
-    [/\\in\b/g, '∈'],
-    [/\\notin\b/g, '∉'],
-    [/\\subset/g, '⊂'],
-    [/\\to\b|\\rightarrow/g, '→'],
-    [/\\leftarrow/g, '←'],
-    [/\\leftrightarrow/g, '↔'],
-    [/\\Rightarrow/g, '⇒'],
-    [/\\mid\b/g, '|'],
-    [/\\quad|\\qquad/g, '  '],
-    [/\\left|\\right/g, ''],
-    [/\\,/g, ' '],
-    [/\\;/g, ' '],
-    [/\\!/g, ''],
-    [/\\\{/g, '{'],
-    [/\\\}/g, '}'],
-    [/\\\|/g, '‖']
-  ];
-  for (const [re, rep] of map) s = s.replace(re, rep);
-  return s;
+  return latexCommandToUnicodeEx(tex).text;
 }
 
 /** Convert an inline LaTeX formula into properly styled Word runs (italics + real sup/sub) */
-function makeMathRuns(tex, fontName, baseOpts = {}) {
-  const normalized = latexCommandToUnicode(tex);
+function makeMathRuns(tex, fontName, baseOpts = {}, delim = '$') {
+  const conv = latexCommandToUnicodeEx(tex);
+  // Could not convert every command: keep the author's exact LaTeX instead of a half-converted formula
+  if (!conv.ok) return makeTextRun(`${delim}${String(tex)}${delim}`, fontName, baseOpts);
+  const normalized = conv.text;
   const runs = [];
   // Split into superscripts ^{...}/^x, subscripts _{...}/_x, and normal math text
   const tokenRe = /(\^\{[^{}]+\}|\^[A-Za-z0-9]|_\{[^{}]+\}|_[A-Za-z0-9])/g;
@@ -487,7 +630,7 @@ function makeMathRuns(tex, fontName, baseOpts = {}) {
 
   const pushMathChunk = (chunk, extraOpts = {}) => {
     // Italicize single Latin variable names (e.g., n, p, t, F, x), keep numbers/operators upright
-    const parts = chunk.split(/([A-Za-z]+)/);
+    const parts = chunk.replace(/\uE000/g, '_').replace(/\uE001/g, '^').split(/([A-Za-z]+)/);
     for (const part of parts) {
       if (!part) continue;
       const isVar = /^[A-Za-z]{1,2}$/.test(part);
@@ -523,7 +666,7 @@ function buildRichAcademicRuns(rawText, fontName, baseOpts = {}, highlightCitati
   const text = String(rawText ?? '');
   if (!text) return '';
 
-  const tokenRe = /(\$[^$\n]+?\$|\*\*[^*\n]+?\*\*|(?<!\*)\*[^*\n]+?\*(?!\*)|\[\d+(?:[\s,–-]+\d+)*\])/g;
+  const tokenRe = /(\$\$[^$]+?\$\$|\$(?=\S)[^$\n]*?\S\$(?!\d)|\*\*(?=\S)[^*\n]*?\S\*\*|(?<![*\w])\*(?=[^\s*])[^*\n]*?[^\s*]\*(?![*\w])|\[\d+(?:[\s,–-]+\d+)*\])/g;
   const out = [];
   let last = 0;
   let m;
@@ -534,7 +677,14 @@ function buildRichAcademicRuns(rawText, fontName, baseOpts = {}, highlightCitati
     }
     const tok = m[0];
     if (tok.startsWith('$') && tok.endsWith('$')) {
-      out.push(makeMathRuns(tok.slice(1, -1), fontName, baseOpts));
+      const display = tok.startsWith('$$');
+      const inner = display ? tok.slice(2, -2) : tok.slice(1, -1);
+      // "$5 và 10$" (currency in prose) is not a formula: no LaTeX markers + a real word, or two plain words in a row
+      const bare = inner.replace(/\\(?:text|mathrm|mbox|textbf|operatorname)\{[^{}]*\}/g, ' ').replace(/\\[A-Za-z]+/g, ' ');
+      const hasMarker = /[\\^_{}=<>+*/]/.test(inner);
+      const isProse = (!hasMarker && /[A-Za-zÀ-ỹ]{2,}/.test(bare)) || /(?:^|[\s(])[A-Za-zÀ-ỹ]{3,}\s+[A-Za-zÀ-ỹ]{3,}(?:[\s).,]|$)/.test(bare);
+      if (isProse) out.push(makeTextRun(tok, fontName, baseOpts));
+      else out.push(makeMathRuns(inner, fontName, baseOpts, display ? '$$' : '$'));
     } else if (tok.startsWith('**') && tok.endsWith('**')) {
       out.push(makeTextRun(tok.slice(2, -2), fontName, { ...baseOpts, bold: true }));
     } else if (tok.startsWith('*') && tok.endsWith('*')) {

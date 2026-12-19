@@ -1261,6 +1261,24 @@ function fixZeroWidthGlyphs(items) {
   return merged;
 }
 
+// Word-made PDFs often leave Symbol/Wingdings glyphs in the Private Use Area (U+F0xx): map the common ones to real Unicode
+const PUA_SYMBOLS = {
+  '\uF0B7': '•', '\uF0A7': '▪', '\uF0D8': '➢', '\uF0FC': '✓', '\uF0A8': '❑', '\uF076': '❖', '\uF0E8': '→', '\uF0AE': '→',
+  '\uF0B1': '±', '\uF0B3': '≥', '\uF0A3': '≤', '\uF0B4': '×', '\uF0B8': '÷', '\uF0B9': '≠', '\uF0BB': '≈', '\uF0A5': '∞',
+  '\uF0B0': '°', '\uF0D6': '√', '\uF0E5': '∑', '\uF0D5': '∏', '\uF0F2': '∫', '\uF0B6': '∂', '\uF0D1': '∇', '\uF0CE': '∈', '\uF0C7': '∩', '\uF0C8': '∪'
+};
+const PUA_RE = /[\uF000-\uF0FF]/g;
+function nfcDeep(v) {
+  if (typeof v === 'string') return v.replace(PUA_RE, (c) => PUA_SYMBOLS[c] ?? c).normalize('NFC');
+  if (Array.isArray(v)) return v.map(nfcDeep);
+  if (v && typeof v === 'object') {
+    const o = {};
+    for (const k of Object.keys(v)) o[k] = nfcDeep(v[k]);
+    return o;
+  }
+  return v;
+}
+
 function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas, pagePixels, imageRegions, initialInRefs, docTag = '', totalPages = 1) {
   textContent = { ...textContent, items: fixZeroWidthGlyphs(textContent.items) };
   const pageW = Math.round(viewport.width);
@@ -2773,7 +2791,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
-export const EXTRACT_VERSION = 5;
+export const EXTRACT_VERSION = 6;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null) {
   const pdfjs = await ensurePdfJs();
@@ -2865,6 +2883,8 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
       })()
     });
 
+    // Compose decomposed letters (a + U+0301 -> á) so Vietnamese/accented text is canonical everywhere (display, search, Word)
+    for (const b of blocks) b.source = nfcDeep(b.source);
     allBlocks.push(...blocks);
   }
 
