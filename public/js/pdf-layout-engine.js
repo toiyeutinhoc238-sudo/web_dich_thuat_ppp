@@ -2298,7 +2298,9 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         ln.right < pageBodyRight - 36 && Math.abs((ln.x + ln.right) / 2 - pageW / 2) <= 28;
 
       const isHangingHeadingCont =
-        ((prev.isBold && ln.isBold) || (prev.isItalic && ln.isItalic)) &&
+        ((prev.isBold && ln.isBold) ||
+          (prev.isItalic && ln.isItalic) ||
+          (prev.isBold && !ln.isBold && /^(?:\p{Ll}|[0-9)])/u.test(ln.text) && !/[.?!:;]$/.test(prev.text))) &&
         prev.lineCount <= 3 &&
         prev.text.length < 140 &&
         /^\d+(?:\.\d+)*\.?\s+/.test(prev.text) &&
@@ -2385,8 +2387,19 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         /^(Abstract|Keywords?|Key\s*words|Tóm\s*tắt|Từ\s*khóa)\s*[:：]/i.test(prev.text) &&
         /^[a-zà-ỹ0-9]/.test(ln.text) &&
         verticalGap <= prev.fontSize * 1.4;
+      // A bold numbered question/heading whose last words are plain ("2. Theo bạn ... (Chọn nhiều" + "đáp án)") wraps onto a lowercase line
+      const isBoldNumberedWrap =
+        prev.isBold &&
+        !ln.isBold &&
+        prev.lineCount <= 2 &&
+        /^\d+(?:\.\d+)*[.)]?\s+\S/.test(prev.text) &&
+        !/[.?!:;]$/.test(prev.text) &&
+        /^(?:\p{Ll}|[0-9)])/u.test(ln.text) &&
+        verticalGap <= prev.fontSize * 0.85 &&
+        ln.x >= prev.firstLineX - 4;
       const styleMatches =
         isKeywordsCont ||
+        isBoldNumberedWrap ||
         (prev.isBold === ln.isBold && (prev.isItalic === ln.isItalic || midSentenceCont)) ||
         isRunInBoldLeadIn ||
         isInlineBoldItalicCont;
@@ -2850,7 +2863,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
-export const EXTRACT_VERSION = 9;
+export const EXTRACT_VERSION = 10;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null) {
   const pdfjs = await ensurePdfJs();
