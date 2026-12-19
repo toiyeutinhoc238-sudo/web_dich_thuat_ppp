@@ -2712,9 +2712,8 @@ function formatRemainingSession(ms) {
 }
 
 function updateSessionCountdownUi() {
-  if (!els.authSessionTimer) return;
   if (!state.user || !state.sessionExpiresAt) {
-    els.authSessionTimer.textContent = '';
+    if (els.authSessionTimer) els.authSessionTimer.textContent = '';
     return;
   }
   const remaining = state.sessionExpiresAt - Date.now();
@@ -2722,8 +2721,10 @@ function updateSessionCountdownUi() {
     handleSessionExpired();
     return;
   }
-  els.authSessionTimer.textContent = formatRemainingSession(remaining);
-  els.authSessionTimer.classList.toggle('expiring-soon', remaining < 60 * 60 * 1000);
+  if (els.authSessionTimer) {
+    els.authSessionTimer.textContent = formatRemainingSession(remaining);
+    els.authSessionTimer.classList.toggle('expiring-soon', remaining < 60 * 60 * 1000);
+  }
 }
 
 function clearSessionTimers() {
