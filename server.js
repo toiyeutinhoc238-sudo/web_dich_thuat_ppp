@@ -15,6 +15,9 @@ if (fs.existsSync(envPath)) {
 }
 
 const {
+  getTranslationUsage,
+  takeTranslationRun,
+  hasTranslationRun,
   readStore,
   createFolder,
   upsertGlossaryTerm,
@@ -37,6 +40,7 @@ const {
 const { parseAcademicText, parseUploadedFile, parsePaperUrl } = require('./lib/parser');
 const { translateBlocks, generateAcademicSummary, explainAcademicTerm, ocrFigureImage, isServerQuotaBlocked } = require('./lib/translator');
 
+const DAILY_TRANSLATION_LIMIT = Number(process.env.DAILY_TRANSLATION_LIMIT) || 5;
 const OCR_DAILY_LIMIT_PER_USER = Number(process.env.OCR_DAILY_LIMIT_PER_USER) || 60;
 const ocrUsage = new Map(); // userId -> { day, count }
 function takeOcrQuota(userId) {
@@ -310,9 +314,32 @@ async function handleApi(req, res, pathname) {
     return sendJson(res, 200, parsed);
   }
 
+  // GET /api/usage -> today's translation quota for the signed-in account
+  if (method === 'GET' && pathname === '/api/usage') {
+    return sendJson(res, 200, await getTranslationUsage(userId, DAILY_TRANSLATION_LIMIT));
+  }
+
+  // POST /api/translation-run -> consume ONE daily translation run (limit per account), returns a runId that unlocks /api/translate
+  if (method === 'POST' && pathname === '/api/translation-run') {
+    const r = await takeTranslationRun(userId, DAILY_TRANSLATION_LIMIT);
+    if (!r.ok) {
+      return sendJson(res, 429, {
+        error: `Bạn đã dùng hết ${r.limit}/${r.limit} lượt dịch hôm nay. Hạn mức được làm mới lúc 00:00 (giờ Việt Nam).`,
+        code: 'DAILY_LIMIT',
+        used: r.used,
+        limit: r.limit,
+        remaining: 0
+      });
+    }
+    return sendJson(res, 200, { runId: r.runId, used: r.used, limit: r.limit, remaining: r.remaining });
+  }
+
   // POST /api/translate -> translate blocks using settings + glossary
   if (method === 'POST' && pathname === '/api/translate') {
     const body = await readRequestBody(req);
+    if (!(await hasTranslationRun(userId, body.runId))) {
+      return sendJson(res, 429, { error: 'Cần bắt đầu một lượt dịch hợp lệ (hoặc đã hết lượt dịch hôm nay).', code: 'RUN_REQUIRED' });
+    }
     const store = await readStore(userId);
     const glossary = Array.isArray(body.glossary) ? body.glossary : store.glossary;
     const result = await translateBlocks(body.blocks || [], {
@@ -329,6 +356,9 @@ async function handleApi(req, res, pathname) {
   // POST /api/ocr-figure -> Gemini Vision OCR of a raster figure with the server-side key (login required, like /api/translate)
   if (method === 'POST' && pathname === '/api/ocr-figure') {
     const body = await readRequestBody(req);
+    if (!(await hasTranslationRun(userId, body.runId))) {
+      return sendJson(res, 429, { error: 'Cần bắt đầu một lượt dịch hợp lệ (hoặc đã hết lượt dịch hôm nay).', code: 'RUN_REQUIRED' });
+    }
     const img = typeof body.imageDataUrl === 'string' ? body.imageDataUrl : '';
     if (img.length > 9 * 1024 * 1024) return sendJson(res, 413, { error: 'Ảnh quá lớn để OCR.' });
     if (isServerQuotaBlocked()) {

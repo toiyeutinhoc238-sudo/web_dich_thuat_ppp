@@ -1762,6 +1762,9 @@ function isClientBlockUnderTranslated(b, options) {
 }
 
 async function translateBlocksProgressively(blocks, options, onProgress = null) {
+  // Daily limit per account (5 translation runs/day): consumed once per translation job; throws a clear 429 message when exhausted
+  const quota = await api.beginTranslationRun();
+  showToast(`Lượt dịch hôm nay: ${quota.used}/${quota.limit} (còn ${quota.remaining})`, 3800);
   const MAX_BLOCKS_PER_REQ = 18;
   const MAX_CHARS_PER_REQ = 6500;
   const total = blocks.length;

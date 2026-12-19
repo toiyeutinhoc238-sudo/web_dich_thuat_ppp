@@ -158,7 +158,48 @@ async function withFallback(serverCall, localCall) {
   }
 }
 
+// ---- Daily translation quota (default 5 runs / account / day). Server enforces it; static hosting uses a local counter ----
+const DAILY_LIMIT_FALLBACK = 5;
+let currentRunId = null;
+
+function localRunKey(sub) {
+  return `ppp_daily_runs_v1:${sub || 'anon'}`;
+}
+
+async function beginLocalRun() {
+  const st = await localEngine.getState();
+  const key = localRunKey(st.user?.sub);
+  const day = new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);
+  let rec = { day, count: 0 };
+  try {
+    const parsed = JSON.parse(localStorage.getItem(key) || 'null');
+    if (parsed && parsed.day === day) rec = parsed;
+  } catch {
+    // ignore
+  }
+  if (rec.count >= DAILY_LIMIT_FALLBACK) {
+    const err = new Error(`Bạn đã dùng hết ${DAILY_LIMIT_FALLBACK}/${DAILY_LIMIT_FALLBACK} lượt dịch hôm nay. Hạn mức được làm mới lúc 00:00 (giờ Việt Nam).`);
+    err.status = 429;
+    err.code = 'DAILY_LIMIT';
+    err.isHttpError = true;
+    throw err;
+  }
+  rec.count += 1;
+  localStorage.setItem(key, JSON.stringify(rec));
+  return { runId: null, used: rec.count, limit: DAILY_LIMIT_FALLBACK, remaining: DAILY_LIMIT_FALLBACK - rec.count };
+}
+
 export const api = {
+  /** Consumes one daily translation run for the signed-in account. Throws {status:429, code:'DAILY_LIMIT'} when exhausted. */
+  beginTranslationRun: async () => {
+    const r = await withFallback(
+      () => requestJson('/api/translation-run', { method: 'POST', body: '{}' }),
+      () => beginLocalRun()
+    );
+    currentRunId = r.runId || null;
+    return r;
+  },
+
   getState: () => withFallback(() => requestJson('/api/state'), () => localEngine.getState()),
 
   loginWithGoogle: async (credential) => {
@@ -277,7 +318,7 @@ export const api = {
   ocrFigure: async (imageDataUrl) => {
     if (hasConfiguredApiKey()) return ocrFigureWithGemini(imageDataUrl);
     try {
-      const r = await requestJson('/api/ocr-figure', { method: 'POST', body: JSON.stringify({ imageDataUrl }) });
+      const r = await requestJson('/api/ocr-figure', { method: 'POST', body: JSON.stringify({ imageDataUrl, runId: currentRunId }) });
       return r.items || [];
     } catch (err) {
       if (err?.status === 401) throw err;
@@ -290,7 +331,7 @@ export const api = {
     hasConfiguredApiKey()
       ? localEngine.translateBlocks(payload)
       : withFallback(
-          () => requestJson('/api/translate', { method: 'POST', body: JSON.stringify(payload) }),
+          () => requestJson('/api/translate', { method: 'POST', body: JSON.stringify({ ...payload, runId: currentRunId }) }),
           () => localEngine.translateBlocks(payload)
         ),
 
