@@ -2624,6 +2624,53 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
 
   pageItems.sort((a, b) => a.sortZone - b.sortZone || a.sortY - b.sortY);
 
+  // Side-by-side figures: read left to right, and keep each caption right after the figure it belongs to
+  // (otherwise "Figure 5 | Figure 6" becomes fig6, fig5, cap5, cap6 once the page is stacked in one column).
+  {
+    const bb = (it) => it.bbox;
+    const isFig = (it) => it.type === 'figure' && bb(it);
+    const isCap = (it) => it.type === 'caption' && bb(it);
+    const hOverlap = (a, b) => Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+    const vOverlap = (a, b) => Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+    // 1) order figures that share a row by x
+    const figIdx = [];
+    pageItems.forEach((it, i) => { if (isFig(it)) figIdx.push(i); });
+    const used = new Set();
+    for (const i of figIdx) {
+      if (used.has(i)) continue;
+      const row = figIdx.filter((j) => !used.has(j) && vOverlap(bb(pageItems[i]), bb(pageItems[j])) > 0.5 * Math.min(bb(pageItems[i]).h, bb(pageItems[j]).h));
+      row.forEach((j) => used.add(j));
+      if (row.length < 2) continue;
+      const sorted = row.map((j) => pageItems[j]).sort((a, b) => bb(a).x - bb(b).x);
+      row.forEach((j, k) => { pageItems[j] = sorted[k]; });
+    }
+    // 2) move each caption directly after the figure right above it
+    const pairs = new Map();
+    for (const c of pageItems) {
+      if (!isCap(c) || !FIG_CAPTION_RE.test(String(c.source || '').trim())) continue;
+      let best = null;
+      for (const fg of pageItems) {
+        if (!isFig(fg)) continue;
+        const gap = bb(c).y - (bb(fg).y + bb(fg).h);
+        if (gap < -12 || gap > 70) continue;
+        if (hOverlap(bb(c), bb(fg)) < 0.4 * Math.min(bb(c).w, bb(fg).w)) continue;
+        if (!best || gap < best.gap) best = { fg, gap };
+      }
+      if (best) pairs.set(c, best.fg);
+    }
+    if (pairs.size) {
+      const moved = new Set(pairs.keys());
+      const out = [];
+      for (const it of pageItems) {
+        if (moved.has(it)) continue;
+        out.push(it);
+        for (const [c, fg] of pairs) if (fg === it) out.push(c);
+      }
+      pageItems.length = 0;
+      pageItems.push(...out);
+    }
+  }
+
   // A wrapped tail of the "Keywords:" / "Abstract:" line ("... QUIZIZZ" + "software") may fall into the next layout band and
   // become its own block: glue short lowercase fragments sitting right under such a label back onto it.
   const LABEL_RE = /^(Abstract|Keywords?|Key\s*words|Tóm\s*tắt|Từ\s*khóa)\s*[:：]/i;
@@ -2726,7 +2773,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
-export const EXTRACT_VERSION = 4;
+export const EXTRACT_VERSION = 5;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null) {
   const pdfjs = await ensurePdfJs();
