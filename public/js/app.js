@@ -1210,7 +1210,7 @@ function renderPdfRehydratingPanes(doc) {
   const pagesToDraw = pageList.length > 0 ? pageList : [{ pageNum: 1, runningHeader: '', runningFooterPage: 'Trang 1', isTwoCol: false }];
 
   for (const page of pagesToDraw) {
-    const pageBlocks = blocksByPage.get(page.pageNum) || [];
+    const pageBlocks = (blocksByPage.get(page.pageNum) || []).filter((b) => !page.hiddenBlockIds || !page.hiddenBlockIds.has(b.id));
     const trgSheet = document.createElement('article');
     trgSheet.className = `paper-mirror-sheet ${fontCls}`;
     { const stack = getDocFontStack(doc); if (stack) trgSheet.style.fontFamily = stack; }
@@ -1262,7 +1262,9 @@ function renderPdfRehydratingPanes(doc) {
 function makeOriginalStrip(url, kind) {
   const d = document.createElement(kind === 'header' ? 'header' : 'footer');
   d.className = `paper-original-strip paper-original-${kind}`;
-  d.style.cssText = 'margin:0;padding:0;line-height:0;';
+  d.style.cssText = kind === 'header'
+    ? 'margin:-40px -48px 14px;padding:0;line-height:0;'
+    : 'margin:auto -48px -54px;padding:16px 0 0;line-height:0;';
   const img = document.createElement('img');
   img.src = url;
   img.alt = '';
@@ -1290,7 +1292,7 @@ function renderVisualPdfPanes(doc, visualPages) {
   warmFigureCache(doc);
 
   for (const page of visualPages) {
-    const pageBlocks = blocksByPage.get(page.pageNum) || [];
+    const pageBlocks = (blocksByPage.get(page.pageNum) || []).filter((b) => !page.hiddenBlockIds || !page.hiddenBlockIds.has(b.id));
 
     // LEFT: Original PDF visual sheet + transparent interactive hitboxes
     const srcSheet = document.createElement('div');
@@ -2308,7 +2310,7 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
 
   const sheetsHtml = visualPages
     .map((page, idx) => {
-      const pBlocks = blocksByPage.get(page.pageNum) || [];
+      const pBlocks = (blocksByPage.get(page.pageNum) || []).filter((b) => !page.hiddenBlockIds || !page.hiddenBlockIds.has(b.id));
       const hasExplicitCols = pBlocks.some((b) => resolveBlockColIndex(b) >= 0);
       let bodyHtml = '';
       if (!hasExplicitCols) {

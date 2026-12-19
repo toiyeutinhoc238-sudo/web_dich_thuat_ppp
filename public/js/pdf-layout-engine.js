@@ -2784,6 +2784,19 @@ export async function renderOriginalPdfVisualsFromBuffer(arrayBuffer, doc, onPro
       1
     );
     const colCount = meta?.colCount || (meta?.isTwoCol ? 2 : maxBlkCols);
+    // Documents saved before the strip feature: text lines in the bottom margin are page furniture -> hide them and use the original strip instead
+    let footerTopLegacy = 0;
+    const hiddenBlockIds = new Set();
+    if (p > 1 && !meta?.footerTopPct) {
+      for (const b of pBlocks) {
+        const l = b.pdfLayout;
+        if (!l || ['figure', 'table', 'masthead'].includes(b.type)) continue;
+        if (l.yPct > 92.5 && typeof b.source === 'string' && b.source.length < 120) {
+          hiddenBlockIds.add(b.id);
+          footerTopLegacy = footerTopLegacy ? Math.min(footerTopLegacy, l.yPct - 0.8) : l.yPct - 0.8;
+        }
+      }
+    }
     visualPages.push({
       pageNum: p,
       width: canvas.width,
@@ -2793,7 +2806,8 @@ export async function renderOriginalPdfVisualsFromBuffer(arrayBuffer, doc, onPro
       runningHeader: meta?.runningHeader || '',
       runningFooterPage: meta?.runningFooterPage || `Trang ${p}`,
       runningFooterText: meta?.runningFooterText || '',
-      ...cropRunningStrips(canvas, meta?.headerBottomPct || (meta?.runningHeader ? 7.5 : 0), meta?.footerTopPct || (meta?.runningFooterText ? 92 : 0)),
+      ...cropRunningStrips(canvas, meta?.headerBottomPct || (meta?.runningHeader ? 7.5 : 0), meta?.footerTopPct || footerTopLegacy || (meta?.runningFooterText ? 92 : 0)),
+      hiddenBlockIds,
       isTwoCol: colCount >= 2,
       colCount
     });
