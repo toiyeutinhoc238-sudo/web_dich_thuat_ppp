@@ -957,14 +957,90 @@ function buildPaperBlockInnerHtml(block, glossary = [], highlightGlossary = true
     return `<div class="paper-note-line">${formatLeadInRichText(val, glossary, highlightGlossary)}</div>`;
   }
   if (block.type === 'reference') {
-    const numTag = block.refNumber ? escapeHtml(block.refNumber) : '•';
-    return `<div class="paper-ref-row"><span class="paper-ref-num">${numTag}</span><div>${renderRichAcademicText(val, glossary, highlightGlossary)}</div></div>`;
+    if (block.refNumber) {
+      return `<div class="paper-ref-row"><span class="paper-ref-num">${escapeHtml(block.refNumber)}</span><div>${renderRichAcademicText(val, glossary, highlightGlossary)}</div></div>`;
+    }
+    return `<div class="paper-ref-row no-num">${renderRichAcademicText(val, glossary, highlightGlossary)}</div>`;
   }
   if (block.type === 'copyright') {
     return `<div class="paper-copyright">${renderRichAcademicText(val, glossary, false)}</div>`;
   }
   const indented = block.pdfLayout?.hasIndent ? 'indented' : '';
   return `<p class="paper-paragraph ${indented}">${renderRichAcademicText(val, glossary, highlightGlossary)}</p>`;
+}
+
+/**
+ * Renders blocks onto a paper sheet using exact vertical bands & 2-column grid
+ * when colZone/bandIndex metadata exists — guaranteeing 1:1 left-column / right-column
+ * and full-width table/figure vertical position alignment with the original PDF!
+ */
+function renderBlocksWithExactColumns(sheetBody, pageBlocks, isTwoCol, buildDomEl) {
+  const hasExplicitCols =
+    isTwoCol &&
+    pageBlocks.some((b) => b.pdfLayout?.colZone === 'left' || b.pdfLayout?.colZone === 'right');
+
+  if (!hasExplicitCols) {
+    sheetBody.className = `paper-sheet-body ${isTwoCol ? 'is-two-col' : ''}`;
+    for (const block of pageBlocks) {
+      const el = buildDomEl(block);
+      if (el) sheetBody.appendChild(el);
+    }
+    return;
+  }
+
+  sheetBody.className = 'paper-sheet-body has-band-layout';
+  const bandOrder = [];
+  const bands = new Map();
+
+  for (const block of pageBlocks) {
+    const bIdx = block.pdfLayout?.bandIndex ?? 0;
+    const col = block.pdfLayout?.colZone || 'full';
+    if (!bands.has(bIdx)) {
+      bands.set(bIdx, { full: [], left: [], right: [] });
+      bandOrder.push(bIdx);
+    }
+    const bucket = bands.get(bIdx);
+    if (col === 'left') bucket.left.push(block);
+    else if (col === 'right') bucket.right.push(block);
+    else bucket.full.push(block);
+  }
+
+  bandOrder.sort((a, b) => a - b);
+
+  for (const bIdx of bandOrder) {
+    const bucket = bands.get(bIdx);
+    if (bucket.full.length > 0) {
+      const fullWrap = document.createElement('div');
+      fullWrap.className = 'paper-full-band';
+      for (const blk of bucket.full) {
+        const el = buildDomEl(blk);
+        if (el) fullWrap.appendChild(el);
+      }
+      if (fullWrap.childNodes.length > 0) sheetBody.appendChild(fullWrap);
+    }
+    if (bucket.left.length > 0 || bucket.right.length > 0) {
+      const grid = document.createElement('div');
+      grid.className = 'paper-two-col-band';
+      const colL = document.createElement('div');
+      colL.className = 'paper-col-left';
+      const colR = document.createElement('div');
+      colR.className = 'paper-col-right';
+
+      for (const blk of bucket.left) {
+        const el = buildDomEl(blk);
+        if (el) colL.appendChild(el);
+      }
+      for (const blk of bucket.right) {
+        const el = buildDomEl(blk);
+        if (el) colR.appendChild(el);
+      }
+      if (colL.childNodes.length > 0 || colR.childNodes.length > 0) {
+        grid.appendChild(colL);
+        grid.appendChild(colR);
+        sheetBody.appendChild(grid);
+      }
+    }
+  }
 }
 
 function getPaperMirrorFontClass(doc) {
@@ -1044,17 +1120,16 @@ function renderPdfRehydratingPanes(doc) {
     }
 
     const sheetBody = document.createElement('div');
-    sheetBody.className = `paper-sheet-body ${page.isTwoCol ? 'is-two-col' : ''}`;
     trgSheet.appendChild(sheetBody);
 
-    for (const block of pageBlocks) {
-      if (block.type === 'figure' && !getBlockAsset(block).imageUrl) continue;
+    renderBlocksWithExactColumns(sheetBody, pageBlocks, page.isTwoCol, (block) => {
+      if (block.type === 'figure' && !getBlockAsset(block).imageUrl) return null;
       const blkEl = document.createElement('div');
       blkEl.className = `paper-block ${block.edited ? 'is-edited' : ''}`;
       blkEl.dataset.blockId = block.id;
       blkEl.innerHTML = buildPaperBlockInnerHtml(block, state.glossary, true);
-      sheetBody.appendChild(blkEl);
-    }
+      return blkEl;
+    });
 
     const ftr = document.createElement('footer');
     ftr.className = 'paper-running-footer';
@@ -1123,10 +1198,9 @@ function renderVisualPdfPanes(doc, visualPages) {
     }
 
     const sheetBody = document.createElement('div');
-    sheetBody.className = `paper-sheet-body ${page.isTwoCol ? 'is-two-col' : ''}`;
     trgSheet.appendChild(sheetBody);
 
-    for (const block of pageBlocks) {
+    renderBlocksWithExactColumns(sheetBody, pageBlocks, page.isTwoCol, (block) => {
       const l = block.pdfLayout;
 
       // Left PDF transparent hover hit-box
@@ -1149,7 +1223,7 @@ function renderVisualPdfPanes(doc, visualPages) {
       }
 
       // Skip empty figures (e.g. if session reloaded without image cache)
-      if (block.type === 'figure' && !getBlockAsset(block).imageUrl) continue;
+      if (block.type === 'figure' && !getBlockAsset(block).imageUrl) return null;
 
       // Right reflowable semantic block
       const isEditableType =
@@ -1219,8 +1293,8 @@ function renderVisualPdfPanes(doc, visualPages) {
         blkEl.addEventListener('mouseleave', () => highlightPdfPair(block.id, false));
       }
 
-      sheetBody.appendChild(blkEl);
-    }
+      return blkEl;
+    });
 
     const ftr = document.createElement('footer');
     ftr.className = 'paper-running-footer';
@@ -2066,10 +2140,41 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
   const sheetsHtml = visualPages
     .map((page, idx) => {
       const pBlocks = blocksByPage.get(page.pageNum) || [];
-      const bodyHtml = pBlocks
-        .map((b) => buildPaperBlockInnerHtml(b, state.glossary, false))
-        .filter(Boolean)
-        .join('\n');
+      const hasExplicitCols = page.isTwoCol && pBlocks.some((b) => b.pdfLayout?.colZone === 'left' || b.pdfLayout?.colZone === 'right');
+      let bodyHtml = '';
+      if (!hasExplicitCols) {
+        bodyHtml = pBlocks
+          .map((b) => buildPaperBlockInnerHtml(b, state.glossary, false))
+          .filter(Boolean)
+          .join('\n');
+      } else {
+        const bands = new Map();
+        for (const blk of pBlocks) {
+          const bIdx = blk.pdfLayout?.bandIndex ?? 0;
+          const col = blk.pdfLayout?.colZone || 'full';
+          if (!bands.has(bIdx)) bands.set(bIdx, { full: [], left: [], right: [] });
+          const bucket = bands.get(bIdx);
+          if (col === 'left') bucket.left.push(blk);
+          else if (col === 'right') bucket.right.push(blk);
+          else bucket.full.push(blk);
+        }
+        const parts = [];
+        for (const bIdx of [...bands.keys()].sort((a, b) => a - b)) {
+          const bucket = bands.get(bIdx);
+          if (bucket.full.length > 0) {
+            const inner = bucket.full.map((b) => buildPaperBlockInnerHtml(b, state.glossary, false)).filter(Boolean).join('\n');
+            if (inner) parts.push(`<div class="paper-full-band">${inner}</div>`);
+          }
+          if (bucket.left.length > 0 || bucket.right.length > 0) {
+            const leftHtml = bucket.left.map((b) => buildPaperBlockInnerHtml(b, state.glossary, false)).filter(Boolean).join('\n');
+            const rightHtml = bucket.right.map((b) => buildPaperBlockInnerHtml(b, state.glossary, false)).filter(Boolean).join('\n');
+            if (leftHtml || rightHtml) {
+              parts.push(`<div class="paper-two-col-band"><div class="paper-col-left">${leftHtml}</div><div class="paper-col-right">${rightHtml}</div></div>`);
+            }
+          }
+        }
+        bodyHtml = parts.join('\n');
+      }
       const headerHtml = page.runningHeader
         ? `<div class="running-hdr"><span>${escapeHtml(page.runningHeader)}</span><span>Trang ${page.pageNum}/${visualPages.length}</span></div>`
         : '';
@@ -2080,10 +2185,11 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
         visualPages.length
       );
       const breakCls = idx < visualPages.length - 1 ? 'sheet-break' : '';
+      const bodyCls = hasExplicitCols ? 'sheet-body has-band-layout' : `sheet-body ${page.isTwoCol ? 'two-col' : ''}`;
       return `
         <section class="print-sheet ${breakCls}">
           ${headerHtml}
-          <div class="sheet-body ${page.isTwoCol ? 'two-col' : ''}">${bodyHtml}</div>
+          <div class="${bodyCls}">${bodyHtml}</div>
           <div class="running-ftr"><span>PPP Translate · Bản dịch học thuật chuẩn xuất bản</span><span>${escapeHtml(footerLabel)}</span></div>
         </section>`;
     })
@@ -2111,6 +2217,10 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
         flex-direction: column;
       }
       .sheet-body { flex: 1; }
+      .sheet-body.has-band-layout { display: flex; flex-direction: column; gap: 10px; }
+      .paper-full-band { width: 100%; }
+      .paper-two-col-band { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+      .paper-col-left, .paper-col-right { min-width: 0; }
       .sheet-body.two-col { column-count: 2; column-gap: 18px; }
       .sheet-body.two-col .paper-masthead,
       .sheet-body.two-col .paper-title,
@@ -2145,6 +2255,8 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
       .paper-table tbody tr:nth-child(even) { background: #fafbfc; }
       .paper-note-line { font-size: 9.6pt; line-height: 1.5; text-align: justify; margin: 4px 0; }
       .paper-ref-row { display: grid; grid-template-columns: 32px 1fr; gap: 7px; font-size: 9.1pt; line-height: 1.48; text-align: justify; margin: 3px 0 5px; break-inside: avoid; }
+      .paper-ref-row.no-num { display: block; padding-left: 1.25em; text-indent: -1.25em; }
+      .paper-two-col-band .paper-paragraph, .paper-two-col-band .paper-bullet, .paper-two-col-band .paper-ref-row { text-align: left; font-size: 9.2pt; line-height: 1.48; }
       .paper-ref-num { font-weight: 600; color: #0f172a; }
       .paper-copyright { font-size: 8pt; color: #475569; border-top: 1px solid #cbd5e1; padding-top: 7px; margin-top: 12px; text-align: justify; }
       .math-box { background: #f8fafc; border-left: 2.5px solid #1d3e8a; padding: 8px 10px; margin: 8px 0; text-align: center; break-inside: avoid; }

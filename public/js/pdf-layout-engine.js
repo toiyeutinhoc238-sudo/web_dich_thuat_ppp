@@ -191,10 +191,19 @@ function hasHorizontalBorderBetween(pagePixels, canvasW, canvasH, xLeft, xRight,
   const samples = Math.ceil(w / stepX);
   for (let y = startY; y <= endY; y++) {
     let dark = 0;
+    let lightAboveOrBelow = 0;
+    const yUp = Math.max(0, y - 4);
+    const yDn = Math.min(canvasH - 1, y + 4);
     for (let x = startX; x <= endX; x += stepX) {
-      if (getPixelLuma(pagePixels, canvasW, x, y) < 165) dark++;
+      if (getPixelLuma(pagePixels, canvasW, x, y) < 165) {
+        dark++;
+        if (getPixelLuma(pagePixels, canvasW, x, yUp) > 195 || getPixelLuma(pagePixels, canvasW, x, yDn) > 195) {
+          lightAboveOrBelow++;
+        }
+      }
     }
-    if (dark / samples >= 0.5) return true;
+    // Genuine horizontal divider rule contrasts against light paper above or below (not solid dark cover backgrounds!)
+    if (dark / samples >= 0.5 && lightAboveOrBelow / Math.max(1, dark) >= 0.5) return true;
   }
   return false;
 }
@@ -382,6 +391,232 @@ function findHeaderLogoBounds(pagePixels, canvasW, canvasH, yTop, yBottom, xMin,
   return { x: minX, y: minY, right: maxX, bottom: maxY, w, h };
 }
 
+/**
+ * Detects full-width shaded/colored vector tables (e.g. UNESCO green Tables 1-7)
+ * directly from canvas pixels while ignoring narrow 1-col callout boxes and
+ * neon-yellow user text highlighters.
+ */
+function detectShadedTableRegions(pagePixels, canvasW, canvasH, lines) {
+  const minW = Math.floor(canvasW * 0.56);
+  const startY = Math.floor(canvasH * 0.072);
+  const endY = Math.floor(canvasH * 0.928);
+  const scanX0 = Math.floor(canvasW * 0.04);
+  const scanX1 = Math.floor(canvasW * 0.96);
+
+  const rowBounds = [];
+  for (let y = startY; y <= endY; y += 1) {
+    let runStart = -1;
+    let runRealTint = 0;
+    let runSteps = 0;
+    let bestStart = -1;
+    let bestEnd = -1;
+    let bestRealTint = 0;
+    let bestSteps = 0;
+    let gapAllowance = 0;
+
+    for (let x = scanX0; x <= scanX1; x += 2) {
+      const idx = (y * canvasW + x) * 4;
+      const r = pagePixels[idx], g = pagePixels[idx + 1], b = pagePixels[idx + 2];
+      const maxC = Math.max(r, g, b);
+      const minC = Math.min(r, g, b);
+      const sat = maxC - minC;
+      const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+
+      const isPaperWhite = r > 246 && g > 246 && b > 246;
+      const isHighlighterYellow = r > 224 && g > 212 && b < 148;
+      // Real chromatic table fill/border (green/blue/teal/amber tint) — rejects grayscale anti-aliased text & TOC dots!
+      const isRealTint = !isPaperWhite && !isHighlighterYellow && sat >= 10 && luma < 248;
+      // Black/dark text ink or yellow highlighter sitting INSIDE a tinted table must NOT punch holes in the scanline!
+      const isInkOrHighlight = !isPaperWhite && (luma < 120 || isHighlighterYellow);
+
+      if (isRealTint || (runStart >= 0 && isInkOrHighlight)) {
+        if (runStart < 0) {
+          runStart = x;
+          runRealTint = 0;
+          runSteps = 0;
+        }
+        gapAllowance = 0;
+        runSteps++;
+        if (isRealTint) runRealTint++;
+        if (x - runStart > bestEnd - bestStart) {
+          bestStart = runStart;
+          bestEnd = x;
+          bestRealTint = runRealTint;
+          bestSteps = runSteps;
+        }
+      } else if (runStart >= 0) {
+        gapAllowance += 2;
+        if (gapAllowance > 14) {
+          runStart = -1;
+          runRealTint = 0;
+          runSteps = 0;
+          gapAllowance = 0;
+        }
+      }
+    }
+
+    // Require genuine non-yellow table tint (>= 14% of width) so yellow-highlighted prose on white paper NEVER triggers!
+    if (bestEnd - bestStart >= minW && bestSteps > 0 && bestRealTint / bestSteps >= 0.14) {
+      rowBounds.push({ y, x0: bestStart, x1: bestEnd });
+    }
+  }
+
+  // Group vertically adjacent tinted wide rows into raw bands using horizontal overlap >= 65%
+  const rawBands = [];
+  for (const rb of rowBounds) {
+    const prev = rawBands[rawBands.length - 1];
+    const overlap = prev ? Math.min(rb.x1, prev.x1) - Math.max(rb.x0, prev.x0) : 0;
+    const maxSpan = prev ? Math.max(rb.x1 - rb.x0, prev.x1 - prev.x0) : 1;
+    if (prev && rb.y - prev.bottom <= 26 && overlap / maxSpan >= 0.65) {
+      prev.bottom = rb.y + 1;
+      prev.x0 = Math.min(prev.x0, rb.x0);
+      prev.x1 = Math.max(prev.x1, rb.x1);
+    } else {
+      rawBands.push({ y: rb.y, bottom: rb.y + 1, x0: rb.x0, x1: rb.x1 });
+    }
+  }
+
+  // Drop tiny < 4px isolated hairline slivers before merging multi-row table bands
+  const solidBands = rawBands.filter((b) => b.bottom - b.y >= 4);
+
+  // Merge multi-row table bands sharing similar left/right bounds separated only by white/unshaded rows
+  const mergedBands = [];
+  for (const b of solidBands) {
+    const prev = mergedBands[mergedBands.length - 1];
+    const overlap = prev ? Math.min(b.x1, prev.x1) - Math.max(b.x0, prev.x0) : 0;
+    const maxSpan = prev ? Math.max(b.x1 - b.x0, prev.x1 - prev.x0) : 1;
+    if (
+      prev &&
+      overlap / maxSpan >= 0.72 &&
+      b.y - prev.bottom <= canvasH * 0.28
+    ) {
+      const hasHeadingInGap = lines.some(
+        (ln) =>
+          ln.y > prev.bottom + 4 &&
+          ln.bottom < b.y - 4 &&
+          ln.isBold &&
+          /^\d+\.\d+/.test(ln.text)
+      );
+      if (!hasHeadingInGap) {
+        prev.bottom = b.bottom;
+        prev.x0 = Math.min(prev.x0, b.x0);
+        prev.x1 = Math.max(prev.x1, b.x1);
+        continue;
+      }
+    }
+    mergedBands.push({ ...b });
+  }
+
+  const tables = [];
+  for (const b of mergedBands) {
+    // Expand top slightly if a "Table N. ..." caption bar sits directly atop this shaded table (even if yellow-highlighted!)
+    const capAbove = lines.find(
+      (ln) =>
+        /^Table\s+\d+\./i.test(ln.text) &&
+        ln.bottom >= b.y - 44 &&
+        ln.y <= b.y + 8 &&
+        ln.x >= b.x0 - 20 &&
+        ln.right <= b.x1 + 20
+    );
+    if (capAbove && capAbove.y < b.y) {
+      b.y = Math.max(startY, Math.floor(capAbove.y - 8));
+    }
+
+    const w = b.x1 - b.x0;
+    const h = b.bottom - b.y;
+    // Reject thin chapter bars (< 52px tall) or full-page colored covers (> 89% page height)
+    if (w < minW || h < 52 || h > canvasH * 0.89) continue;
+
+    // Verify genuine multi-column table content inside this shaded rectangle
+    const inside = lines.filter((ln) => {
+      const cx = ln.x + ln.width * 0.5;
+      const cy = ln.y + ln.height * 0.5;
+      return cx >= b.x0 - 8 && cx <= b.x1 + 8 && cy >= b.y - 6 && cy <= b.bottom + 6;
+    });
+    if (inside.length < 4) continue;
+
+    // Require >= 3 DISTINCT vertical rows that each have >= 2 non-overlapping cells (rejects single spaced-letter banners & TOC pages!)
+    const multiColYs = [];
+    for (let i = 0; i < inside.length; i++) {
+      if (inside[i].text.length <= 1) continue;
+      for (let j = i + 1; j < inside.length; j++) {
+        if (inside[j].text.length <= 1) continue;
+        if (Math.abs(inside[i].y - inside[j].y) <= 10 && (inside[j].x > inside[i].right + 8 || inside[i].x > inside[j].right + 8)) {
+          if (!multiColYs.some((my) => Math.abs(my - inside[i].y) <= 10)) {
+            multiColYs.push(inside[i].y);
+          }
+          break;
+        }
+      }
+    }
+    const dotLinesInside = inside.filter((ln) => /\.{4,}/.test(ln.text)).length;
+    const hasTableCaption = inside.some((ln) => /^Table\s+\d+\./i.test(ln.text)) || Boolean(capAbove);
+
+    if (dotLinesInside < 2 && (multiColYs.length >= 3 || (hasTableCaption && multiColYs.length >= 1 && inside.length >= 6))) {
+      tables.push({
+        x: Math.max(0, b.x0 - 4),
+        y: Math.max(0, b.y - 4),
+        right: Math.min(canvasW, b.x1 + 4),
+        bottom: Math.min(canvasH, b.bottom + 4),
+        w: Math.min(canvasW, b.x1 + 4) - Math.max(0, b.x0 - 4),
+        h: Math.min(canvasH, b.bottom + 4) - Math.max(0, b.y - 4),
+        isShadedTable: true
+      });
+    }
+  }
+  return tables;
+}
+
+/**
+ * Dynamic white-gutter finder: scans x in [42%..58%] of page width to locate
+ * the true vertical gutter separating left & right columns (works even when
+ * right column starts right at x=50%, e.g. UNESCO Page 2!).
+ */
+function findColumnGutter(bodyLines, pageW) {
+  if (bodyLines.length < 8) return { isTwoCol: false, gutterX: pageW * 0.5 };
+  let bestScore = -Infinity;
+  let bestGutter = pageW * 0.5;
+  let bestLeft = 0;
+  let bestRight = 0;
+  let bestCross = 0;
+
+  const startX = Math.floor(pageW * 0.42);
+  const endX = Math.ceil(pageW * 0.58);
+  let bestPairs = 0;
+
+  for (let gx = startX; gx <= endX; gx += 4) {
+    const leftArr = [];
+    const rightArr = [];
+    let crossC = 0;
+    for (const ln of bodyLines) {
+      if (ln.right <= gx + 4) leftArr.push(ln);
+      else if (ln.x >= gx - 4) rightArr.push(ln);
+      else crossC++;
+    }
+    // Count true side-by-side pairs sharing the same visual Y row across gutter gx!
+    let pairs = 0;
+    for (const l of leftArr) {
+      if (rightArr.some((r) => Math.abs(l.y - r.y) <= 14)) pairs++;
+    }
+    const score = pairs * 4 + Math.min(leftArr.length, rightArr.length) - crossC * 1.5;
+    if (score > bestScore) {
+      bestScore = score;
+      bestGutter = gx;
+      bestLeft = leftArr.length;
+      bestRight = rightArr.length;
+      bestCross = crossC;
+      bestPairs = pairs;
+    }
+  }
+
+  const minSide = Math.min(bestLeft, bestRight);
+  const isTwoCol =
+    (bestPairs >= 4 && minSide >= 4) ||
+    (minSide >= 6 && bestCross <= Math.max(2, Math.floor(minSide * 0.35)));
+
+  return { isTwoCol, gutterX: bestGutter };
+}
+
 /* ==========================================================================
    3. EMBEDDED FONT DESCRIPTOR EXTRACTION
    ========================================================================== */
@@ -407,7 +642,7 @@ function resolveRealFontMeta(page, item, styleObj = {}) {
   const isItalic = Boolean(
     fontObj?.italic ||
       isSkewed ||
-      /italic|oblique|slant|ti\d|sl\d|[-_,]i\b|[-_,]it\b|[-_,]bi\b|bolditalic/i.test(realName)
+      /italic|oblique|slant|ti\d|sl\d|[-_,]i\b|[-_,]it\b|[-_,]bi\b|bolditalic|boldit\b|semiboldit\b|mediumit\b/i.test(realName)
   );
   const isMono = /courier|mono|consolas|cmtt|code|inconsolata/i.test(`${realName} ${styleFamily}`);
   const explicitlySans =
@@ -424,29 +659,55 @@ function resolveRealFontMeta(page, item, styleObj = {}) {
 /* ==========================================================================
    4. SEMANTIC + VISUAL PAGE EXTRACTION (Publication Mirror)
    ========================================================================== */
-const BULLET_GLYPH_RE = /^[•●▪▫◦‣⁃■□▸▹►◆◇]$/;
-const BULLET_LINE_RE = /^([•●▪▫◦‣⁃■□▸▹►◆◇]|[-–—*]\s+|\([a-z0-9]+\)\s+)/;
+const BULLET_GLYPH_RE = /^[•●▪▫◦‣⁃■□▸▹►◆◇➢➤➔»¾]$/;
+const BULLET_LINE_RE = /^([•●▪▫◦‣⁃■□▸▹►◆◇➢➤➔»¾]\s*|[-–—*]\s+|\([a-z0-9]+\)\s+)/;
+const NUMBERED_STEP_RE = /^\d{1,2}\.\s+[A-ZÀ-Ỹ]/;
 const REF_TAG_ONLY_RE = /^\[\d{1,3}\]$/;
 const REF_HEADING_RE = /^(\d+(\.\d+)*\.?\s*)?(References|Bibliography|Works\s+Cited|Reference\s+List|Tài\s+liệu\s+tham\s+khảo|参\s*考\s*文\s*献)\s*$/i;
-const REF_START_RE = /^(\[\d{1,3}\]\s+|\d{1,3}\.\s+[A-ZÀ-Ỹ]|[A-ZÀ-Ỹ][A-Za-zÀ-ỹ'’\-]+,\s+[A-Z]\.)/;
+const ENDNOTES_HEADING_RE = /^(Endnotes|Notes|Footnotes|Appendix|Appendices|Phụ\s+lục|Chú\s+thích)\b/i;
+const REF_START_RE = /^(\[\d{1,3}\]\s+|\d{1,3}\.\s+[A-ZÀ-Ỹ]|[A-ZÀ-Ỹ][A-Za-zÀ-ỹ'’\-]+,\s+[A-Z]\.|[-—–]{2,}\.\s*\d{4})/;
 const FIG_CAPTION_RE = /^(Figure|Fig\.|Chart|Diagram|图\s*\d+|Hình)\s*\d*[.:：]?/i;
 const TABLE_CAPTION_RE = /^(Table|表\s*\d+|Bảng)\s*\d*[.:：]?/i;
 
-function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas, pagePixels, imageRegions, initialInRefs, docTag = '') {
+function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas, pagePixels, imageRegions, initialInRefs, docTag = '', totalPages = 1) {
   const pageW = Math.round(viewport.width);
   const pageH = Math.round(viewport.height);
-  const midX = pageW / 2;
   const styles = textContent.styles || {};
 
+  // Filter out InDesign drop-shadow / shaded-callout background raster XObjects that have
+  // real selectable prose text rendered ON TOP of them (e.g. UNESCO Page 20 callout boxes!)
+  const realImageRegions = [];
+  for (const reg of imageRegions) {
+    let overlaidWordCount = 0;
+    for (const item of textContent.items || []) {
+      if (!item.str || !item.str.trim()) continue;
+      const tx = window.pdfjsLib.Util.transform(viewport.transform, item.transform);
+      const fs = Math.max(7, Math.hypot(tx[0], tx[1]));
+      const ix = tx[4];
+      const iy = tx[5] - fs * 0.88;
+      const iw = Math.max(2, (item.width || 0) * viewport.scale);
+      const ih = Math.max(fs * 1.15, (item.height || 0) * viewport.scale);
+      const cx = ix + iw * 0.5;
+      const cy = iy + ih * 0.5;
+      if (cx >= reg.x - 2 && cx <= reg.right + 2 && cy >= reg.y - 2 && cy <= reg.bottom + 2) {
+        overlaidWordCount += item.str.trim().split(/\s+/).filter(Boolean).length;
+      }
+    }
+    // Real charts/logos have 0 (or few) PDF text spans inside; drop-shadow callout boxes carry 18+ prose words!
+    if (overlaidWordCount >= 18) continue;
+    realImageRegions.push(reg);
+  }
+
   // Separate Page 1 header logo (top 16%, e.g. JWEEP, Hans 汉斯, IEEE, MDPI) from body figures/charts
+  // Skip tiny decorative icons (< 58x58, e.g. callout magnifying glass icons) so they never pollute figure stream
   let headerLogoUrl = null;
   let headerLogoBox = null;
   const bodyFigureRegions = [];
-  for (const reg of imageRegions) {
+  for (const reg of realImageRegions) {
     if (pageNum === 1 && reg.y < pageH * 0.16 && reg.bottom < pageH * 0.22 && reg.w < pageW * 0.45 && reg.x > pageW * 0.48) {
       headerLogoUrl = cropCanvasRegion(canvas, reg.x, reg.y, reg.w, reg.h, 4);
       headerLogoBox = { x: reg.x, y: reg.y, w: reg.w, h: reg.h };
-    } else {
+    } else if (reg.w >= 58 || reg.h >= 58) {
       bodyFigureRegions.push(reg);
     }
   }
@@ -495,7 +756,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
 
     const cx = x + width * 0.5;
     const cy = y + height * 0.5;
-    if (isPointInRegions(cx, cy, imageRegions, 4)) continue;
+    if (isPointInRegions(cx, cy, realImageRegions, 4)) continue;
 
     // Skip any text spans already captured inside the cropped Page 1 header logo
     if (
@@ -516,6 +777,12 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     const trimmed = sanitizedStr.trim();
     if (!trimmed) continue;
 
+    // Deduplicate exact InDesign overprint/shadow duplicate text spans at identical (x, y) coordinates (e.g. Page 8 header)
+    const normalizedStr = BULLET_GLYPH_RE.test(trimmed) ? '•' : sanitizedStr;
+    if (rawItems.some((prev) => prev.str === normalizedStr && Math.abs(prev.x - x) <= 2.5 && Math.abs(prev.y - y) <= 2.5)) {
+      continue;
+    }
+
     const fontMeta = resolveRealFontMeta(page, item, styles[item.fontName] || {});
     rawItems.push({
       str: BULLET_GLYPH_RE.test(trimmed) ? '•' : sanitizedStr,
@@ -532,13 +799,12 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     });
   }
 
-  // Step 1: Assemble horizontal line segments (respecting vertical table gridlines & inline superscripts!)
+  // Step 1: Assemble horizontal line segments (symmetric left+right matching so inline superscripts & ZapfDingbats bullets NEVER detach!)
   const SUP_TOKEN_RE = /^[\d,\s✉*†‡]+$/;
   const sorted = [...rawItems].sort((a, b) => {
-    const aSup = SUP_TOKEN_RE.test(a.str.trim()) && a.fontSize < 13.5 ? 1 : 0;
-    const bSup = SUP_TOKEN_RE.test(b.str.trim()) && b.fontSize < 13.5 ? 1 : 0;
-    // Process normal body spans before tiny superscripts on the same visual band so superscripts attach inline
-    if (Math.abs(a.y - b.y) <= 10 && aSup !== bSup) return aSup - bSup;
+    const aSpecial = (SUP_TOKEN_RE.test(a.str.trim()) && a.fontSize < 13.5) || a.isBulletGlyph ? 1 : 0;
+    const bSpecial = (SUP_TOKEN_RE.test(b.str.trim()) && b.fontSize < 13.5) || b.isBulletGlyph ? 1 : 0;
+    if (Math.abs(a.y - b.y) <= 10 && aSpecial !== bSpecial) return aSpecial - bSpecial;
     return a.y - b.y || a.x - b.x;
   });
   const lines = [];
@@ -546,33 +812,39 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
   for (const item of sorted) {
     const isTinySup = SUP_TOKEN_RE.test(item.str.trim()) && item.width < 46;
     let matchedLine = null;
-    for (let i = lines.length - 1; i >= Math.max(0, lines.length - 22); i--) {
+    for (let i = lines.length - 1; i >= Math.max(0, lines.length - 28); i--) {
       const ln = lines[i];
+      const isBulletAttach = item.isBulletGlyph || ln.startsWithBulletGlyphOnly;
       const yTol =
-        isTinySup && item.fontSize < ln.fontSize * 0.88
-          ? Math.max(8, ln.fontSize * 0.72)
-          : Math.max(4.5, Math.min(item.fontSize, ln.fontSize) * 0.52);
+        (isTinySup && item.fontSize < ln.fontSize * 0.88) || isBulletAttach
+          ? Math.max(8.5, Math.max(item.fontSize, ln.fontSize) * 0.72)
+          : Math.max(4.8, Math.min(item.fontSize, ln.fontSize) * 0.54);
       if (Math.abs(item.y - ln.y) > yTol) continue;
 
       if (isTinySup && item.fontSize < ln.fontSize * 0.88) {
-        if (item.x >= ln.x - 6 && item.x <= ln.right + 18) {
+        if (item.x >= ln.x - 6 && item.x <= ln.right + 22) {
           matchedLine = ln;
           break;
         }
         continue;
       }
 
-      const horizGap = item.x - ln.right;
-      const maxGap = ln.startsWithRefTagOnly
-        ? Math.max(item.fontSize * 4.5, 56)
-        : ln.startsWithBulletGlyphOnly
-          ? Math.max(item.fontSize * 3.4, 42)
-          : Math.max(item.fontSize * 1.35, 16);
+      // Symmetric horizontal gap (handles BOTH left-to-right AND right-to-left spans on the exact same baseline!)
+      const leftBox = item.x < ln.x ? item : ln;
+      const rightBox = item.x < ln.x ? ln : item;
+      const horizGap = rightBox.x - leftBox.right;
+      const maxGap = ln.startsWithRefTagOnly || item.isRefTagOnly
+        ? Math.max(Math.max(item.fontSize, ln.fontSize) * 4.5, 56)
+        : isBulletAttach
+          ? Math.max(Math.max(item.fontSize, ln.fontSize) * 3.4, 44)
+          : Math.max(Math.max(item.fontSize, ln.fontSize) * 2.45, 32);
 
-      if (horizGap >= -item.fontSize * 0.65 && horizGap <= maxGap) {
+      // Guard against bridging across a real 2-column center gutter
+      const crossesPageMiddleGutter = leftBox.right < pageW * 0.485 && rightBox.x > pageW * 0.505 && horizGap > 18;
+      if (!crossesPageMiddleGutter && horizGap >= -Math.min(item.fontSize, ln.fontSize) * 0.65 && horizGap <= maxGap) {
         if (
           horizGap > 2 &&
-          hasVerticalBorderBetween(pagePixels, pageW, pageH, ln.right, item.x, Math.min(ln.y, item.y), Math.max(ln.bottom, item.bottom))
+          hasVerticalBorderBetween(pagePixels, pageW, pageH, leftBox.right, rightBox.x, Math.min(ln.y, item.y), Math.max(ln.bottom, item.bottom))
         ) {
           continue;
         }
@@ -582,8 +854,11 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     }
 
     if (matchedLine) {
+      if (item.isBulletGlyph && item.x < matchedLine.x) {
+        matchedLine.bulletTextStartX = Math.min(matchedLine.bulletTextStartX || Infinity, matchedLine.x);
+      }
       matchedLine.items.push(item);
-      if (matchedLine.startsWithBulletGlyphOnly && !isTinySup) {
+      if (matchedLine.startsWithBulletGlyphOnly && !isTinySup && !item.isBulletGlyph) {
         matchedLine.bulletTextStartX = item.x;
         matchedLine.startsWithBulletGlyphOnly = false;
       }
@@ -594,7 +869,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       matchedLine.x = Math.min(matchedLine.x, item.x);
       matchedLine.right = Math.max(matchedLine.right, item.right);
       matchedLine.bottom = Math.max(matchedLine.bottom, item.bottom);
-      if (!isTinySup) {
+      if (!isTinySup && !item.isBulletGlyph) {
         matchedLine.y = Math.min(matchedLine.y, item.y);
         matchedLine.fontSizeSum += item.fontSize * item.str.length;
         matchedLine.boldChars += item.isBold ? item.str.length : 0;
@@ -614,15 +889,56 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         right: item.right,
         bottom: item.bottom,
         fontSize: item.fontSize,
-        fontSizeSum: item.fontSize * item.str.length,
+        fontSizeSum: item.isBulletGlyph ? 0 : item.fontSize * item.str.length,
         isSerif: item.isSerif,
         isMono: item.isMono,
-        boldChars: item.isBold ? item.str.length : 0,
-        italicChars: item.isItalic ? item.str.length : 0,
-        totalChars: item.str.length
+        boldChars: item.isBold && !item.isBulletGlyph ? item.str.length : 0,
+        italicChars: item.isItalic && !item.isBulletGlyph ? item.str.length : 0,
+        totalChars: item.isBulletGlyph ? 0 : item.str.length
       });
     }
   }
+
+  // Second pass: consolidate any remaining same-baseline same-column fragments split by inline superscripts/subscripts!
+  lines.sort((a, b) => a.y - b.y || a.x - b.x);
+  for (let i = 0; i < lines.length; i++) {
+    const a = lines[i];
+    if (!a) continue;
+    for (let j = i + 1; j < lines.length; j++) {
+      const b = lines[j];
+      if (!b) continue;
+      if (b.y - a.y > Math.max(9, a.fontSize * 0.65)) break;
+      const yTol = Math.max(4.8, Math.min(a.fontSize, b.fontSize) * 0.54);
+      if (Math.abs(a.y - b.y) > yTol) continue;
+      const leftBox = a.x < b.x ? a : b;
+      const rightBox = a.x < b.x ? b : a;
+      const gap = rightBox.x - leftBox.right;
+      const containedInside =
+        (b.x >= a.x - 4 && b.right <= a.right + 4) ||
+        (a.x >= b.x - 4 && a.right <= b.right + 4);
+      const crossesMid = !containedInside && leftBox.right < pageW * 0.485 && rightBox.x > pageW * 0.505 && gap > 18;
+      const maxGap = Math.max(Math.max(a.fontSize, b.fontSize) * 2.45, 32);
+      if (containedInside || (!crossesMid && gap >= -Math.min(a.fontSize, b.fontSize) * 0.65 && gap <= maxGap)) {
+        if (!containedInside && gap > 2 && hasVerticalBorderBetween(pagePixels, pageW, pageH, leftBox.right, rightBox.x, Math.min(a.y, b.y), Math.max(a.bottom, b.bottom))) {
+          continue;
+        }
+        a.items.push(...b.items);
+        a.x = Math.min(a.x, b.x);
+        a.y = Math.min(a.y, b.y);
+        a.right = Math.max(a.right, b.right);
+        a.bottom = Math.max(a.bottom, b.bottom);
+        a.fontSizeSum += b.fontSizeSum;
+        a.boldChars += b.boldChars;
+        a.italicChars += b.italicChars;
+        a.totalChars += b.totalChars;
+        a.bulletTextStartX = a.bulletTextStartX || b.bulletTextStartX;
+        lines[j] = null;
+      }
+    }
+  }
+  const compactLines = lines.filter(Boolean);
+  lines.length = 0;
+  lines.push(...compactLines);
 
   // Assemble each line's items strictly left-to-right (so inline superscripts land right beside each author name!)
   for (const ln of lines) {
@@ -664,10 +980,18 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     ln.bgSat = sampleBgSaturation(pagePixels, pageW, pageH, ln.x, ln.y, ln.width, ln.height);
   }
 
-  // Drop any stray micro-fragment superscript lines that couldn't attach (e.g. isolated "2,")
+  // Drop any stray micro-fragment superscript lines that couldn't attach (e.g. isolated "2," on author affiliations)
+  // NEVER drop right-aligned Table of Contents page numbers (x > 75% or normal body font size!)
   for (let i = lines.length - 1; i >= 0; i--) {
     const ln = lines[i];
-    if (SUP_TOKEN_RE.test(ln.text) && ln.text.length <= 5 && !ln.isTableCellLine && ln.y < pageH * 0.45) {
+    if (
+      SUP_TOKEN_RE.test(ln.text) &&
+      ln.text.length <= 5 &&
+      !ln.isTableCellLine &&
+      ln.y < pageH * 0.45 &&
+      ln.x < pageW * 0.72 &&
+      ln.fontSize < 12.5
+    ) {
       lines.splice(i, 1);
     }
   }
@@ -696,12 +1020,21 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     }
   }
 
-  // Filter out any lines sitting inside detected vector figures (e.g., Phase 1..4 inside Figure 1)
+  // Step 2b: Detect full-width colored/shaded vector tables (e.g. UNESCO green Tables 1-7)
+  // Crop them as crisp visual figures so complex multi-column tables NEVER shatter into jumbled words!
+  const shadedTableRegions = detectShadedTableRegions(pagePixels, pageW, pageH, lines);
+  for (const st of shadedTableRegions) {
+    const overlapsExisting = bodyFigureRegions.some(
+      (r) => Math.min(r.bottom, st.bottom) - Math.max(r.y, st.y) > 20 && Math.min(r.right, st.right) - Math.max(r.x, st.x) > 40
+    );
+    if (!overlapsExisting) bodyFigureRegions.push(st);
+  }
+
+  // Filter out ONLY lines sitting inside detected figures / cropped shaded tables (NEVER delete yellow-highlighted prose!)
   const cleanLines = lines.filter((ln) => {
     const cx = ln.x + ln.width * 0.5;
     const cy = ln.y + ln.height * 0.5;
     if (isPointInRegions(cx, cy, bodyFigureRegions, 4)) return false;
-    if (!ln.isTableCellLine && ln.bgSat >= 18 && ln.width < pageW * 0.62 && ln.y > pageH * 0.14) return false;
     return true;
   });
 
@@ -784,30 +1117,118 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
   // Remaining non-table lines for prose, headings, bullets, captions & references
   const proseLines = cleanLines.filter((ln) => !consumedTableLines.has(ln));
 
-  // Detect 1-column vs 2-column page on prose lines
-  const midBodyLines = proseLines.filter((ln) => ln.y > pageH * 0.14 && ln.y < pageH * 0.88 && ln.text.length > 6);
-  const crossingCenter = midBodyLines.filter((ln) => ln.x < midX - 18 && ln.right > midX + 18);
-  const leftColLines = midBodyLines.filter((ln) => ln.right <= midX + 6);
-  const rightColLines = midBodyLines.filter((ln) => ln.x >= midX - 6);
-  const isTwoCol =
-    leftColLines.length >= 6 &&
-    rightColLines.length >= 6 &&
-    crossingCenter.length < Math.min(leftColLines.length, rightColLines.length) * 0.35;
+  // Detect Table of Contents / List of Tables pages so TOC rows stay cleanly separated and NEVER trigger inReferences!
+  const dotLeaderLines = proseLines.filter((ln) => /\.{4,}/.test(ln.text)).length;
+  const rightPageNums = proseLines.filter((ln) => ln.x > pageW * 0.78 && /^\d{1,3}$/.test(ln.text.trim())).length;
+  const pageHeaderText = proseLines.filter((ln) => ln.y < pageH * 0.12).map((ln) => ln.text).join(' ');
+  const isTocPage =
+    /Table of contents|List of tables|List of figures|Mục lục/i.test(pageHeaderText) ||
+    dotLeaderLines >= 4 ||
+    rightPageNums >= 6;
+
+  // Dynamic white-gutter 2-column detection (works accurately even when right col starts at x=50% like Page 2!)
+  const midBodyLines = proseLines.filter((ln) => ln.y > pageH * 0.085 && ln.y < pageH * 0.90 && ln.text.length > 4);
+  const { isTwoCol: detectedTwoCol, gutterX } = isTocPage
+    ? { isTwoCol: false, gutterX: pageW * 0.5 }
+    : findColumnGutter(midBodyLines, pageW);
+  const isTwoCol = detectedTwoCol;
+
+  // Build strictly ordered alternating vertical bands:
+  //   Even bands (0, 2, 4, ...): Full-width regions (titles, wide tables/figures, single-col copyright blocks)
+  //   Odd bands  (1, 3, 5, ...): True 2-column regions where right-column content actually sits beside left-column content
+  // This guarantees short last lines of full-width paragraphs NEVER shrink into a half-width left column!
+  const structuralBarriers = [];
+  const rightColBands = [];
+  if (isTwoCol) {
+    for (const r of bodyFigureRegions) {
+      if (r.w >= pageW * 0.54) structuralBarriers.push({ y: r.y, bottom: r.bottom });
+    }
+    for (const t of nativeTableBlocks) {
+      if ((t.right - t.x) >= pageW * 0.54) structuralBarriers.push({ y: t.y, bottom: t.bottom });
+    }
+    for (const ln of proseLines) {
+      if (ln.y < pageH * 0.072 || ln.y > pageH * 0.915) continue;
+      if (ln.width > pageW * 0.54 || (ln.x < gutterX - 18 && ln.right > gutterX + 18)) {
+        structuralBarriers.push({ y: ln.y, bottom: ln.bottom });
+      }
+    }
+    structuralBarriers.sort((a, b) => a.y - b.y);
+
+    const mergedBarriers = [];
+    for (const br of structuralBarriers) {
+      const prev = mergedBarriers[mergedBarriers.length - 1];
+      if (prev && br.y <= prev.bottom + 18) {
+        prev.bottom = Math.max(prev.bottom, br.bottom);
+      } else {
+        mergedBarriers.push({ ...br });
+      }
+    }
+
+    const rightBoxes = [];
+    for (const ln of proseLines) {
+      if (ln.y < pageH * 0.072 || ln.y > pageH * 0.915) continue;
+      if (ln.x >= gutterX - 12 && ln.width <= pageW * 0.54) {
+        rightBoxes.push({ y: ln.y, bottom: ln.bottom });
+      }
+    }
+    for (const r of bodyFigureRegions) {
+      if (r.x >= gutterX - 12 && r.w < pageW * 0.54) {
+        rightBoxes.push({ y: r.y, bottom: r.bottom });
+      }
+    }
+    rightBoxes.sort((a, b) => a.y - b.y);
+    for (const rb of rightBoxes) {
+      const prev = rightColBands[rightColBands.length - 1];
+      const crossesBarrier =
+        prev &&
+        mergedBarriers.some((br) => br.y > prev.bottom - 4 && br.bottom < rb.y + 4);
+      if (prev && !crossesBarrier && rb.y - prev.bottom <= pageH * 0.18) {
+        prev.bottom = Math.max(prev.bottom, rb.bottom);
+      } else {
+        rightColBands.push({ y: rb.y, bottom: rb.bottom });
+      }
+    }
+    // Pad each true 2-column band gently, strictly clamped so it never overlaps any full-width barrier
+    for (const band of rightColBands) {
+      let topLimit = 0;
+      let botLimit = pageH;
+      for (const br of mergedBarriers) {
+        if (br.bottom <= band.y + 6) topLimit = Math.max(topLimit, br.bottom + 2);
+        if (br.y >= band.bottom - 6) botLimit = Math.min(botLimit, br.y - 2);
+      }
+      band.y = Math.max(topLimit, band.y - pageH * 0.032);
+      band.bottom = Math.min(botLimit, band.bottom + pageH * 0.16);
+    }
+  }
+
+  // Assign each element a deterministic (bandIndex, colZone: 'full' | 'left' | 'right')!
+  const assignBandAndCol = (x, right, y, bottom, width) => {
+    if (!isTwoCol || rightColBands.length === 0) return { bandIndex: 0, colZone: 'full', colOrder: 0 };
+    const isFullWidth = width > pageW * 0.54 || (x < gutterX - 18 && right > gutterX + 18);
+    const cy = (y + bottom) * 0.5;
+
+    for (let i = 0; i < rightColBands.length; i++) {
+      const rb = rightColBands[i];
+      if (cy < rb.y) {
+        return { bandIndex: i * 2, colZone: 'full', colOrder: 0 };
+      }
+      if (cy <= rb.bottom) {
+        if (isFullWidth) {
+          return { bandIndex: cy < (rb.y + rb.bottom) * 0.5 ? i * 2 : i * 2 + 2, colZone: 'full', colOrder: 0 };
+        }
+        const colZone = right <= gutterX + 14 ? 'left' : x >= gutterX - 14 ? 'right' : 'full';
+        return { bandIndex: i * 2 + 1, colZone, colOrder: colZone === 'left' ? 1 : colZone === 'right' ? 2 : 0 };
+      }
+    }
+    return { bandIndex: rightColBands.length * 2, colZone: 'full', colOrder: 0 };
+  };
 
   proseLines.sort((a, b) => a.y - b.y || a.x - b.x);
-  for (let i = 0; i < proseLines.length; i++) {
-    const ln = proseLines[i];
-    if (!isTwoCol) { ln.zone = 0; continue; }
-    if (ln.width > pageW * 0.52 || (ln.x < midX - 18 && ln.right > midX + 18)) {
-      ln.zone = ln.y < pageH * 0.45 ? 0 : 3;
-    } else {
-      const above = i > 0 ? proseLines[i - 1] : null;
-      const isTrailing = above && (above.zone === 0 || above.zone === 3) && ln.y - above.bottom <= above.fontSize * 1.25 && Math.abs(ln.x - above.x) <= 36;
-      if (isTrailing) ln.zone = above.zone;
-      else if (ln.right < midX + 12) ln.zone = 1;
-      else if (ln.x > midX - 12) ln.zone = 2;
-      else ln.zone = ln.y < pageH * 0.45 ? 0 : 3;
-    }
+  for (const ln of proseLines) {
+    const bc = assignBandAndCol(ln.x, ln.right, ln.y, ln.bottom, ln.width);
+    ln.bandIndex = bc.bandIndex;
+    ln.colZone = bc.colZone;
+    ln.zone = bc.bandIndex * 4 + bc.colOrder;
   }
   proseLines.sort((a, b) => a.zone - b.zone || a.y - b.y || a.x - b.x);
 
@@ -831,33 +1252,72 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
   for (const ln of proseLines) {
     if (!ln.text) continue;
 
-    // Running page header on Pages 2+ (y < 7.5%)
-    if (pageNum > 1 && ln.y < pageH * 0.078) {
+    // Running page header on Pages 2+ (y < 6.8%)
+    if (pageNum > 1 && ln.y < pageH * 0.068) {
       runningHeader = runningHeader ? `${runningHeader}  ${ln.text}` : ln.text;
       continue;
     }
 
-    // Running page number footer (Page | 46 .. Page | 54)
-    if (ln.y > pageH * 0.915 && /^Page\s*\|\s*\d+/i.test(ln.text)) {
-      runningFooterPage = ln.text;
+    // Running page number footer (e.g. "Page | 46" or standalone bottom page number "7", "29", "39")
+    if (ln.y > pageH * 0.915 && /^(?:Page\s*\|\s*)?\d{1,4}$/i.test(ln.text.trim())) {
+      runningFooterPage = ln.text.trim();
       continue;
     }
 
-    // Page 1 journal masthead (top-left above horizontal bar, y < 13%)
-    if (pageNum === 1 && ln.y < pageH * 0.125) {
+    // Page 1 journal masthead (top-left above horizontal bar, y < 13%) — only when NOT a giant cover title!
+    if (pageNum === 1 && ln.y < pageH * 0.125 && ln.fontSize < 22) {
       journalMastheadLines.push(ln);
       continue;
     }
 
     // Page 1 Copyright notice at very bottom (y > 88.5%)
-    if (pageNum === 1 && ln.y > pageH * 0.885) {
+    if (pageNum === 1 && ln.y > pageH * 0.885 && ln.fontSize < 16) {
       copyrightLines.push(ln);
       continue;
     }
 
-    if (REF_HEADING_RE.test(ln.text)) {
+    // Exit References mode when entering Endnotes / Appendix / Back-cover pages
+    if (
+      inReferences &&
+      (ENDNOTES_HEADING_RE.test(ln.text) ||
+        (ln.y < pageH * 0.28 && ln.fontSize >= 22 && !REF_HEADING_RE.test(ln.text)) ||
+        (pageNum === totalPages && totalPages > 6 && ln.y > pageH * 0.20 && !REF_START_RE.test(ln.text) && ln.width > pageW * 0.54))
+    ) {
+      inReferences = false;
+    }
+
+    // Only enter References mode on real end-of-paper References headings (NEVER on Table of Contents!)
+    const canStartRefs = !isTocPage && (totalPages <= 5 || pageNum >= Math.floor(totalPages * 0.55));
+    if (canStartRefs && REF_HEADING_RE.test(ln.text) && !/\.{3,}|\d{1,3}$/.test(ln.text)) {
       inReferences = true;
       grouped.push({ ...ln, firstLineX: ln.x, bodyLeftX: ln.x, lastLineRight: ln.right, isRefHeading: true, isRefEntry: false, lineCount: 1 });
+      continue;
+    }
+
+    // On TOC pages, attach same-row right-aligned page numbers STRICTLY left-to-right and keep each TOC entry separate!
+    if (isTocPage) {
+      const sameRowPrev = grouped.length > 0 ? grouped[grouped.length - 1] : null;
+      if (sameRowPrev && Math.abs(ln.y - sameRowPrev.y) <= Math.max(7, sameRowPrev.fontSize * 0.6)) {
+        const leftText = ln.x < sameRowPrev.x ? ln.text : sameRowPrev.text;
+        const rightText = ln.x < sameRowPrev.x ? sameRowPrev.text : ln.text;
+        sameRowPrev.text = `${leftText.replace(/\.{3,}\s*$/, '')}  ${rightText.replace(/^\s*\.{3,}/, '')}`.replace(/\s{2,}/g, '  ').trim();
+        sameRowPrev.x = Math.min(sameRowPrev.x, ln.x);
+        sameRowPrev.right = Math.max(sameRowPrev.right, ln.right);
+        sameRowPrev.width = sameRowPrev.right - sameRowPrev.x;
+        sameRowPrev.isBold = sameRowPrev.isBold || ln.isBold;
+      } else {
+        grouped.push({
+          ...ln,
+          text: ln.text.replace(/\s*\.{4,}\s*/g, '  ').trim(),
+          firstLineX: ln.x,
+          bodyLeftX: ln.x,
+          lastLineRight: ln.right,
+          firstLineIndentPx: 0,
+          isRefEntry: false,
+          hadHangingCont: false,
+          lineCount: 1
+        });
+      }
       continue;
     }
 
@@ -868,15 +1328,16 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       if (prev && !prev.isRefHeading) {
         const verticalGap = ln.y - prev.bottom;
         const startsNumberedTag = /^\[\d{1,3}\]\s+/.test(ln.text);
+        const prevEndsCommaOrAnd = /(?:,|and|&)\s*$/i.test(prev.text);
         const isHangingCont =
           !startsNumberedTag &&
           (ln.x > prev.firstLineX + Math.max(8, prev.fontSize * 0.65) ||
             (prev.refTextStartX && Math.abs(ln.x - prev.refTextStartX) <= 14));
         const startsNewRef =
           startsNumberedTag ||
-          (REF_START_RE.test(ln.text) && !isHangingCont) ||
-          (prev.hadHangingCont && Math.abs(ln.x - prev.firstLineX) <= 10) ||
-          (verticalGap > prev.fontSize * 0.72 && /[.?!]$/.test(prev.text)) ||
+          (REF_START_RE.test(ln.text) && !isHangingCont && !prevEndsCommaOrAnd) ||
+          (prev.hadHangingCont && Math.abs(ln.x - prev.firstLineX) <= 10 && !prevEndsCommaOrAnd) ||
+          (verticalGap > prev.fontSize * 0.58 && !prevEndsCommaOrAnd && /[.?!\d\/)]$/.test(prev.text)) ||
           ln.zone !== prev.zone;
 
         if (!startsNewRef && verticalGap >= -prev.fontSize * 0.35 && verticalGap <= prev.fontSize * 1.15) {
@@ -907,23 +1368,40 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       // Keep same-baseline horizontal info triplets separated (ACCEPTED / PUBLISHED / DOI)
       const sameBaselineSideBySide = Math.abs(ln.y - prev.y) < prev.fontSize * 0.5 && ln.x > prev.right + 12;
 
-      const startsNewBullet = ln.isBulletStart;
+      const startsNewBullet = ln.isBulletStart || NUMBERED_STEP_RE.test(ln.text);
+      const prevIsNumberedStep = NUMBERED_STEP_RE.test(prev.text);
       const prevBodyLeft = prev.bodyLeftX ?? prev.x;
-      // Only treat a line as centered if BOTH its left AND right edges stop well short of the body margins
       const isTrulyCenteredShortLine =
         ln.right < pageBodyRight - 36 && Math.abs((ln.x + ln.right) / 2 - pageW / 2) <= 28;
+
+      const isHangingHeadingCont =
+        prev.isBold &&
+        ln.isBold &&
+        /^\d+(?:\.\d+)*\.?\s+/.test(prev.text) &&
+        !/^\d+(?:\.\d+)*\.?\s+/.test(ln.text) &&
+        ln.x >= prev.firstLineX - 4 &&
+        ln.x - prev.firstLineX <= prev.fontSize * 4.8;
+
+      const isHangingStepCont =
+        (prevIsNumberedStep || prev.isBulletStart) &&
+        !startsNewBullet &&
+        ln.x > prev.firstLineX &&
+        ln.x - prev.firstLineX <= prev.fontSize * 4.2;
+
       const startsNewIndentedParagraph =
         !prev.isBulletStart &&
+        !prevIsNumberedStep &&
+        !isHangingHeadingCont &&
+        !isHangingStepCont &&
         !ln.isBulletStart &&
         !isTrulyCenteredShortLine &&
         ln.x > prevBodyLeft + Math.max(15, prev.fontSize * 0.95);
 
-      // Detect non-indented paragraph breaks where the previous paragraph's last line ended noticeably short with sentence-ending punctuation!
+      const colRightEdge = isTwoCol && prev.colZone === 'left' ? gutterX - 8 : pageBodyRight;
       const prevEndedParagraphShort =
-        !isTwoCol &&
         !prev.isBulletStart &&
         !prev.isBold &&
-        (prev.lastLineRight || prev.right) < pageBodyRight - Math.max(46, prev.fontSize * 3.1) &&
+        (prev.lastLineRight || prev.right) < colRightEdge - Math.max(38, prev.fontSize * 2.8) &&
         /[.?!]["”’)\]]*$/.test(prev.text) &&
         /^[A-ZÀ-Ỹ0-9"“(\[]/.test(ln.text);
 
@@ -935,20 +1413,49 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       const similarFont = Math.abs(prev.fontSize - ln.fontSize) <= Math.max(2.0, prev.fontSize * 0.16);
       const prevAnchorX = prev.bulletTextStartX || prevBodyLeft;
       const sameLeftOrIndent =
+        isHangingHeadingCont ||
+        isHangingStepCont ||
         Math.abs(ln.x - prevAnchorX) <= Math.max(24, prev.fontSize * 1.6) ||
         (prev.lineCount === 1 && !prev.isBulletStart && prev.x > ln.x && prev.x - ln.x <= prev.fontSize * 5.5) ||
         (isTrulyCenteredShortLine && Math.abs((ln.x + ln.right) / 2 - (prev.x + prev.right) / 2) <= 24);
 
-      const midSentenceCont = !prev.isBold && !ln.isBold && !/[.?!:]$/.test(prev.text) && verticalGap <= prev.fontSize * 1.15;
-      const styleMatches = prev.isBold === ln.isBold && (prev.isItalic === ln.isItalic || midSentenceCont);
+      const prevEndedSemicolonItem =
+        /;\s*(?:and|or)?\s*$/i.test(prev.text) && verticalGap > prev.fontSize * 0.42;
+
+      // Allow bold run-in lead-in bullets (e.g. "• Access and equity: GenAI systems in" + regular line 2)
+      // AND inline bold-italic quoted phrases mid-paragraph (e.g. Page 2 "ensure inclusive and equitable...")
+      const isRunInBoldLeadIn =
+        prev.isBold &&
+        !ln.isBold &&
+        prev.lineCount === 1 &&
+        !/[.?!]$/.test(prev.text) &&
+        (prev.isBulletStart || /^[•●\-–—]?\s*[A-ZÀ-Ỹ][^:]{2,58}:\s+\S+/.test(prev.text));
+      const isInlineBoldItalicCont =
+        ((!prev.isBold && ln.isBold && ln.isItalic) ||
+          (prev.isBold && prev.isItalic && !ln.isBold) ||
+          (!prev.isBold && ln.isBold && /^[a-zà-ỹ“"']/.test(ln.text))) &&
+        !/[.?!:]$/.test(prev.text) &&
+        verticalGap <= prev.fontSize * 0.85;
+
+      const midSentenceCont =
+        !prev.isBold &&
+        !ln.isBold &&
+        !prevEndedSemicolonItem &&
+        !/[.?!:;]$/.test(prev.text) &&
+        verticalGap <= prev.fontSize * 1.15;
+      const styleMatches =
+        (prev.isBold === ln.isBold && (prev.isItalic === ln.isItalic || midSentenceCont)) ||
+        isRunInBoldLeadIn ||
+        isInlineBoldItalicCont;
 
       if (
         !sameBaselineSideBySide &&
         !startsNewBullet &&
         !startsNewIndentedParagraph &&
         !prevEndedParagraphShort &&
+        !prevEndedSemicolonItem &&
         !isMetaBoundary &&
-        !isNewHeadingOrCaption &&
+        (!isNewHeadingOrCaption || isHangingHeadingCont) &&
         !hasHorizRule &&
         prev.zone === ln.zone &&
         similarFont &&
@@ -957,6 +1464,10 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         verticalGap >= -prev.fontSize * 0.4 &&
         sameLeftOrIndent
       ) {
+        if (isRunInBoldLeadIn || isInlineBoldItalicCont) {
+          prev.isBold = false;
+          prev.isItalic = false;
+        }
         candidate = prev;
       }
     }
@@ -1036,24 +1547,29 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     });
   }
 
-  // Cropped high-DPI figures (Charts & Vector Flowcharts — tight clamp so adjacent prose never bleeds in!)
+  // Cropped high-DPI figures & full-width shaded tables (tight clamp so adjacent prose never bleeds in!)
   for (const fig of bodyFigureRegions) {
     let cropY = fig.y;
     let cropBot = fig.bottom;
-    for (const pl of proseLines) {
-      if (pl.bottom <= fig.y + 12 && pl.bottom > cropY - 4) {
-        cropY = Math.max(cropY, pl.bottom + 2);
-      }
-      if (pl.y >= fig.bottom - 10 && pl.y < cropBot + 4) {
-        cropBot = Math.min(cropBot, pl.y - 2);
+    if (!fig.isShadedTable) {
+      for (const pl of proseLines) {
+        if (pl.bottom <= fig.y + 12 && pl.bottom > cropY - 4) {
+          cropY = Math.max(cropY, pl.bottom + 2);
+        }
+        if (pl.y >= fig.bottom - 10 && pl.y < cropBot + 4) {
+          cropBot = Math.min(cropBot, pl.y - 2);
+        }
       }
     }
     const cropH = Math.max(20, cropBot - cropY);
-    const dataUrl = cropCanvasRegion(canvas, fig.x, cropY, fig.w, cropH, 1);
+    const dataUrl = cropCanvasRegion(canvas, fig.x, cropY, fig.w, cropH, fig.isShadedTable ? 2 : 1);
     if (dataUrl) {
+      const bc = assignBandAndCol(fig.x, fig.x + fig.w, cropY, cropY + cropH, fig.w);
       pageItems.push({
         sortY: cropY,
-        sortZone: 0,
+        sortZone: bc.bandIndex * 4 + bc.colOrder,
+        bandIndex: bc.bandIndex,
+        colZone: bc.colZone,
         type: 'figure',
         source: '',
         translated: '',
@@ -1065,9 +1581,12 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
 
   // Native reconstructed HTML tables
   for (const tbl of nativeTableBlocks) {
+    const bc = assignBandAndCol(tbl.x, tbl.right, tbl.y, tbl.bottom, tbl.right - tbl.x);
     pageItems.push({
       sortY: tbl.y,
-      sortZone: 0,
+      sortZone: bc.bandIndex * 4 + bc.colOrder,
+      bandIndex: bc.bandIndex,
+      colZone: bc.colZone,
       type: 'table',
       source: tbl.source,
       translated: tbl.source,
@@ -1116,10 +1635,13 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       pageNum === 1 &&
       foundPage1Title &&
       b.y < pageH * 0.38 &&
+      b.fontSize < medianBodySize * 1.45 &&
       (b.isBold || (clean.length < 48 && !/(大学|学院|研究所|University|Faculty|Department|Institute|收稿日期|摘\s*要)/i.test(clean) && /[,，、]/.test(clean))) &&
       !/Corresponding Author|^\d+\./i.test(clean)
     ) {
       type = 'authors';
+    } else if (pageNum === 1 && foundPage1Title && b.y < pageH * 0.44 && b.fontSize >= medianBodySize * 1.45) {
+      type = 'title';
     } else if (
       pageNum === 1 &&
       b.y < pageH * 0.46 &&
@@ -1139,8 +1661,12 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       }
     } else if (b.isBulletStart) {
       type = 'bullet';
-      sourceText = clean.replace(/^[•●▪▫◦‣⁃■□▸▹►◆◇]\s*/, '').trim();
-    } else if ((b.isBold && b.lineCount <= 2 && clean.length < 130) || (b.isItalic && /^\d+\.\d+(?:\.\d+)*\.?\s+[A-Z]/.test(clean) && clean.length < 130)) {
+      sourceText = clean.replace(/^[•●▪▫◦‣⁃■□▸▹►◆◇➢➤➔»¾]\s*/, '').trim();
+    } else if (
+      (b.fontSize >= medianBodySize * 1.38 && b.lineCount <= 2 && clean.length < 130 && !/^[“"']/.test(clean)) ||
+      (b.isBold && b.lineCount <= 3 && clean.length < 150) ||
+      (b.isItalic && /^\d+\.\d+(?:\.\d+)*\.?\s+[A-Z]/.test(clean) && clean.length < 140)
+    ) {
       type = 'heading';
     } else if (/^(Funding:|Conflicts of Interest:|Publisher’s Note:|Publisher's Note:)/i.test(clean)) {
       type = 'note-line';
@@ -1150,6 +1676,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     pageItems.push({
       sortY: b.y,
       sortZone: b.zone || 0,
+      bandIndex: b.bandIndex ?? 0,
+      colZone: b.colZone || 'full',
       type,
       refNumber,
       source: sourceText,
@@ -1197,6 +1725,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       hasIndent: Boolean(it.hasIndent),
       isAllCaps: it.type === 'section-tag',
       isTwoColPage: isTwoCol,
+      bandIndex: it.bandIndex ?? 0,
+      colZone: it.colZone || 'full',
       ...(it.logoBoxPct ? { logoBoxPct: it.logoBoxPct } : {})
     }
   }));
@@ -1270,7 +1800,8 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
       pagePixels,
       imageRegions,
       inRefs,
-      docTag
+      docTag,
+      maxPages
     );
     inRefs = inReferences;
     if (isTwoCol) twoColCount++;
