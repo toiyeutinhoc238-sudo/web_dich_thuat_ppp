@@ -1951,8 +1951,37 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         if (br.bottom <= band.y + 6) topLimit = Math.max(topLimit, br.bottom + 2);
         if (br.y >= band.bottom - 6) botLimit = Math.min(botLimit, br.y - 2);
       }
+      const rawBottom = band.bottom;
       band.y = Math.max(topLimit, band.y - pageH * 0.032);
-      band.bottom = Math.min(botLimit, band.bottom + pageH * 0.16);
+      // Extend the band only over column content that is vertically contiguous with it (gap <= ~3 lines); a lone narrow
+      // heading far below (e.g. "1. Mở đầu" starting the full-width body) must NOT be swallowed into the left column.
+      let contig = rawBottom;
+      const cand = [
+        ...proseLines.filter((l) => l.y >= band.y && l.y < rawBottom + pageH * 0.16),
+        ...bodyFigureRegions.filter((r) => r.y >= band.y && r.y < rawBottom + pageH * 0.16).map((r) => ({ x: r.x, right: r.x + r.w, width: r.w, y: r.y, bottom: r.bottom }))
+      ].sort((u, v) => u.y - v.y);
+      const lastBottomByCol = new Map();
+      for (const l of cand) {
+        const cls = classifyBoxColumn(l.x, l.right, l.width, band.colInfo);
+        if (cls.isFull) {
+          if (l.y >= rawBottom) break;
+          continue;
+        }
+        const lh = Math.min(60, Math.max(8, l.bottom - l.y));
+        if (l.y < rawBottom) {
+          lastBottomByCol.set(cls.colIdx, Math.max(lastBottomByCol.get(cls.colIdx) ?? 0, l.bottom));
+          continue;
+        }
+        // below the raw band: it only belongs to a column if it directly continues THAT column's own content
+        const prevBottom = lastBottomByCol.get(cls.colIdx) ?? -1e9;
+        if (l.y - prevBottom <= lh * 3.2) {
+          lastBottomByCol.set(cls.colIdx, Math.max(prevBottom, l.bottom));
+          contig = Math.max(contig, l.bottom);
+        } else {
+          break;
+        }
+      }
+      band.bottom = Math.min(botLimit, Math.max(rawBottom, contig) + pageH * 0.012);
     }
   }
 
