@@ -1287,7 +1287,8 @@ function buildAppPropsXml() {
    MAIN DOCUMENT BODY COMPILERS (Single-Language & Bilingual 2-Column)
    ========================================================================== */
 
-function resolveUnifiedFontName(doc, fontStyleOverride = null) {
+function resolveUnifiedFontName(doc, fontStyleOverride = null, fontNameOverride = null) {
+  if (fontNameOverride) return String(fontNameOverride);
   // Keep the source PDF's real typeface (Times New Roman, Arial, Calibri, Cambria...) unless user forced serif/sans
   const realFamily = !fontStyleOverride ? doc?.sourceMeta?.docFontFamily : null;
   if (realFamily) return realFamily;
@@ -1687,7 +1688,7 @@ function renderBilingualBodyXml(doc, fontName, mediaByBlock, page) {
 export async function generateAcademicDocx(doc, options = {}) {
   const bilingual = Boolean(options.bilingual);
   const getAsset = typeof options.getAsset === 'function' ? options.getAsset : (b) => ({ imageUrl: b.imageUrl || null, logoUrl: b.logoUrl || null });
-  const fontName = resolveUnifiedFontName(doc, options.fontStyleOverride);
+  const fontName = resolveUnifiedFontName(doc, options.fontStyleOverride, options.fontNameOverride);
   const page = bilingual ? A4_LANDSCAPE : A4_PORTRAIT;
 
   // 1. Collect & decode every embedded PNG/JPEG image (journal logo + all body figures)

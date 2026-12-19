@@ -6,6 +6,7 @@ import { extractPdfWithVisualLayout, renderOriginalPdfVisualsFromBuffer, EXTRACT
 import { LANGUAGES_19, runQualityAudit } from './rosettex-pipeline.js';
 import { buildDomainOptgroupsHtml, getDomainLabel } from './domains.js';
 import { generateAcademicDocx } from './docx-exporter.js';
+import { createFontPicker, fontStackFor } from './font-picker.js';
 import {
   ocrRasterFigures,
   translateFigureTexts,
@@ -37,6 +38,8 @@ const state = {
   glossaryFilter: '',
   readingSize: 16,
   pdfZoom: 1,
+  customFont: (() => { try { return localStorage.getItem('ppp-font') || null; } catch { return null; } })(), // any font family picked in the Aa panel (all Word fonts / installed fonts)
+  customFontCat: (() => { try { return localStorage.getItem('ppp-font-cat') || null; } catch { return null; } })(),
   pdfFontOverride: null, // null = match PDF's single native font ('sans' | 'serif')
   pdfViewMode: 'visual', // 'visual' (reflowable A4 paper mirror) | 'text' (structured paragraphs)
   srcLangTouched: false,
@@ -1148,6 +1151,7 @@ const MONO_FAMILIES = new Set(['Courier New']);
 
 /** Real source font stack (e.g. Times New Roman) unless the user manually toggled serif/sans. */
 function getDocFontStack(doc) {
+  if (state.customFont) return fontStackFor(state.customFont, state.customFontCat);
   const fam = !state.pdfFontOverride ? doc?.sourceMeta?.docFontFamily : null;
   if (!fam) return null;
   const generic = MONO_FAMILIES.has(fam) ? 'monospace' : SERIF_FAMILIES.has(fam) ? 'serif' : 'sans-serif';
@@ -2565,7 +2569,8 @@ async function handleExport(format) {
           const a = getBlockAsset(b, state.activeDoc?.id);
           return b.type === 'figure' && a.imageUrl ? { ...a, imageUrl: getTargetFigureUrl(b, a.imageUrl) } : a;
         },
-        fontStyleOverride: state.pdfFontOverride
+        fontStyleOverride: state.pdfFontOverride,
+        fontNameOverride: state.customFont
       });
       triggerDownload(docx.filename, docx.blob || docx.bytes, docx.mime);
       const imgSummary = docx.imageCount > 0 ? ` · ${docx.imageCount} hình ảnh gốc` : '';
@@ -2724,23 +2729,59 @@ function bindEvents() {
     showToast(next === 'dark' ? 'Đã bật Chế độ Tối (Dark Mode)' : 'Đã bật Chế độ Sáng (Light Mode)');
   });
 
-  // Reading typography toggles (Serif / Sans + Size) — also switches unified font on PDF Mirror!
-  els.toggleFontBtn.addEventListener('click', () => {
-    if (state.pdfVisualCache.has(state.activeDoc?.id) && state.pdfViewMode === 'visual') {
-      const cur = state.pdfFontOverride || state.activeDoc?.sourceMeta?.docFontStyle || 'sans';
-      state.pdfFontOverride = cur === 'serif' ? 'sans' : 'serif';
+  // Reading typography: the Aa button opens a font panel (all Word fonts + every font installed on this computer)
+  const applyCustomFontCss = () => {
+    const root = document.documentElement;
+    if (state.customFont) {
+      root.style.setProperty('--font-custom', fontStackFor(state.customFont, state.customFontCat));
+      root.setAttribute('data-custom-font', '1');
+    } else {
+      root.style.removeProperty('--font-custom');
+      root.removeAttribute('data-custom-font');
+    }
+  };
+  applyCustomFontCss();
+  const fontPicker = createFontPicker({
+    anchor: els.toggleFontBtn,
+    getState: () => ({
+      custom: state.customFont,
+      mode: state.pdfFontOverride || (document.documentElement.getAttribute('data-font') === 'serif' && !state.activeDoc ? 'serif' : 'auto')
+    }),
+    onSelect: ({ mode, family, category }) => {
+      if (mode === 'custom') {
+        state.customFont = family;
+        state.customFontCat = category;
+      } else {
+        state.customFont = null;
+        state.customFontCat = null;
+        state.pdfFontOverride = mode === 'auto' ? null : mode;
+        if (mode === 'serif' || mode === 'sans') document.documentElement.setAttribute('data-font', mode);
+      }
+      try {
+        if (state.customFont) {
+          localStorage.setItem('ppp-font', state.customFont);
+          localStorage.setItem('ppp-font-cat', state.customFontCat || '');
+        } else {
+          localStorage.removeItem('ppp-font');
+          localStorage.removeItem('ppp-font-cat');
+        }
+      } catch { /* private mode */ }
+      applyCustomFontCss();
       renderWorkspacePanes();
       showToast(
-        state.pdfFontOverride === 'serif'
-          ? 'Đã đồng bộ 1 font Serif học thuật cho toàn bộ bài dịch'
-          : 'Đã đồng bộ 1 font Sans-serif hiện đại cho toàn bộ bài dịch'
+        family
+          ? `Phông chữ: ${family} (dùng cho bản xem, bản in và file Word)`
+          : mode === 'serif'
+            ? 'Phông Serif học thuật (Times New Roman)'
+            : mode === 'sans'
+              ? 'Phông Sans-serif hiện đại (Arial)'
+              : 'Phông chữ: theo bản gốc của tài liệu'
       );
-      return;
     }
-    const next = document.documentElement.getAttribute('data-font') === 'serif' ? 'sans' : 'serif';
-    document.documentElement.setAttribute('data-font', next);
-    showToast(next === 'serif' ? 'Phông chữ đọc học thuật: Serif' : 'Phông chữ hiện đại: Sans-serif');
   });
+  els.toggleFontBtn.setAttribute('aria-haspopup', 'dialog');
+  els.toggleFontBtn.title = 'Chọn phông chữ (toàn bộ phông Word)';
+  els.toggleFontBtn.addEventListener('click', () => fontPicker.toggle());
 
   els.fontMinusBtn.addEventListener('click', () => {
     if (state.pdfVisualCache.has(state.activeDoc?.id) && state.pdfViewMode === 'visual') {
