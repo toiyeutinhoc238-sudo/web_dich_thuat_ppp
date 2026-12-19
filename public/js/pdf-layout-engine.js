@@ -160,7 +160,38 @@ function cropCanvasRegion(sourceCanvas, x, y, w, h, pad = 4) {
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, sw, sh);
   ctx.drawImage(sourceCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
-  return off.toDataURL('image/png');
+  // Large (hi-res) figures: high-quality JPEG keeps stored documents small; small crops stay lossless PNG
+  return sw * sh > 1300000 ? off.toDataURL('image/jpeg', 0.92) : off.toDataURL('image/png');
+}
+
+/* Figures are re-rendered straight from the PDF so their width reaches ~1080p (1920px): charts/diagrams stay crisp zoomed, printed, exported */
+const FIG_TARGET_W = 1920;
+const FIG_MAX_H = 2400;
+const FIG_MAX_SCALE = 5;
+/**
+ * Render only the figure rectangle (base-pixel coords at baseScale, same rect the normal crop uses) at k× resolution.
+ * Returns { url, ratio } or null when the figure is already big enough.
+ */
+async function renderFigureHiRes(page, baseScale, baseCanvasW, baseCanvasH, fx, fy, fw, fh, wantedK = 0) {
+  const ox = Math.max(0, Math.floor(fx - 1));
+  const oy = Math.max(0, Math.floor(fy - 1));
+  const ow = Math.min(baseCanvasW - ox, Math.ceil(fw + 2));
+  const oh = Math.min(baseCanvasH - oy, Math.ceil(fh + 2));
+  if (ow < 16 || oh < 16) return null;
+  let k = wantedK || Math.min(FIG_MAX_SCALE, FIG_TARGET_W / ow, FIG_MAX_H / oh);
+  if (k < 1.05) return null;
+  const vp = page.getViewport({ scale: baseScale * k, offsetX: -ox * k, offsetY: -oy * k });
+  const cv = document.createElement('canvas');
+  cv.width = Math.max(1, Math.round(ow * k));
+  cv.height = Math.max(1, Math.round(oh * k));
+  const ctx = cv.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, cv.width, cv.height);
+  await page.render({ canvasContext: ctx, viewport: vp }).promise;
+  const url = cropCanvasRegion(cv, 0, 0, cv.width, cv.height, 0);
+  const ratio = cv.width / ow;
+  cv.width = cv.height = 0;
+  return url ? { url, ratio } : null;
 }
 
 /* ==========================================================================
@@ -2791,7 +2822,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
-export const EXTRACT_VERSION = 6;
+export const EXTRACT_VERSION = 7;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null) {
   const pdfjs = await ensurePdfJs();
@@ -2883,6 +2914,19 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
       })()
     });
 
+    // Hi-res figures: re-render each figure region sharper and scale its label boxes to match
+    for (const b of blocks) {
+      const l = b.pdfLayout;
+      if (b.type !== 'figure' || !b.imageUrl || !(l?.wPct > 0)) continue;
+      const hi = await renderFigureHiRes(page, RENDER_SCALE, canvas.width, canvas.height, (l.xPct / 100) * canvas.width, (l.yPct / 100) * canvas.height, (l.wPct / 100) * canvas.width, (l.hPct / 100) * canvas.height);
+      if (!hi) continue;
+      const r = hi.ratio;
+      b.imageUrl = hi.url;
+      b.figScale = Math.round(r * 1000) / 1000;
+      if (Array.isArray(b.figTexts)) {
+        b.figTexts = b.figTexts.map((t) => ({ ...t, x: Math.round(t.x * r), y: Math.round(t.y * r), w: Math.round(t.w * r), h: Math.round(t.h * r), fs: Math.round((t.fs || 0) * r * 10) / 10 }));
+      }
+    }
     // Compose decomposed letters (a + U+0301 -> á) so Vietnamese/accented text is canonical everywhere (display, search, Word)
     for (const b of blocks) b.source = nfcDeep(b.source);
     allBlocks.push(...blocks);
@@ -3002,7 +3046,9 @@ export async function renderOriginalPdfVisualsFromBuffer(arrayBuffer, doc, onPro
         const fy = (l.yPct / 100) * canvas.height;
         const fw = (l.wPct / 100) * canvas.width;
         const fh = (l.hPct / 100) * canvas.height;
-        const cropped = cropCanvasRegion(canvas, fx, fy, fw, fh, 1);
+        // documents extracted with hi-res figures remember their scale (figScale): re-render that sharp again
+        const hi = blk.figScale > 1 ? await renderFigureHiRes(page, RENDER_SCALE, canvas.width, canvas.height, fx, fy, fw, fh, blk.figScale) : null;
+        const cropped = hi ? hi.url : cropCanvasRegion(canvas, fx, fy, fw, fh, 1);
         if (cropped) assetsMap.set(blk.id, { imageUrl: cropped, logoUrl: null });
       } else if (blk.type === 'masthead' && p === 1) {
         let logoUrl = null;
