@@ -319,12 +319,12 @@ async function handleApi(req, res, pathname) {
 
   // GET /api/usage -> today's translation quota for the signed-in account
   if (method === 'GET' && pathname === '/api/usage') {
-    return sendJson(res, 200, await getTranslationUsage(userId, DAILY_TRANSLATION_LIMIT));
+    return sendJson(res, 200, await getTranslationUsage(userId, DAILY_TRANSLATION_LIMIT, user?.email));
   }
 
   // POST /api/translation-run -> consume ONE daily translation run (limit per account), returns a runId that unlocks /api/translate
   if (method === 'POST' && pathname === '/api/translation-run') {
-    const r = await takeTranslationRun(userId, DAILY_TRANSLATION_LIMIT);
+    const r = await takeTranslationRun(userId, DAILY_TRANSLATION_LIMIT, user?.email);
     if (!r.ok) {
       return sendJson(res, 429, {
         error: `Bạn đã dùng hết ${r.limit}/${r.limit} lượt dịch hôm nay. Hạn mức được làm mới lúc 00:00 (giờ Việt Nam).`,
@@ -340,7 +340,7 @@ async function handleApi(req, res, pathname) {
   // POST /api/translate -> translate blocks using settings + glossary
   if (method === 'POST' && pathname === '/api/translate') {
     const body = await readRequestBody(req);
-    if (!(await hasTranslationRun(userId, body.runId))) {
+    if (!(await hasTranslationRun(userId, body.runId, user?.email))) {
       return sendJson(res, 429, { error: 'Cần bắt đầu một lượt dịch hợp lệ (hoặc đã hết lượt dịch hôm nay).', code: 'RUN_REQUIRED' });
     }
     const store = await readStore(userId);
@@ -359,7 +359,7 @@ async function handleApi(req, res, pathname) {
   // POST /api/ocr-figure -> Gemini Vision OCR of a raster figure with the server-side key (login required, like /api/translate)
   if (method === 'POST' && pathname === '/api/ocr-figure') {
     const body = await readRequestBody(req);
-    if (!(await hasTranslationRun(userId, body.runId))) {
+    if (!(await hasTranslationRun(userId, body.runId, user?.email))) {
       return sendJson(res, 429, { error: 'Cần bắt đầu một lượt dịch hợp lệ (hoặc đã hết lượt dịch hôm nay).', code: 'RUN_REQUIRED' });
     }
     const img = typeof body.imageDataUrl === 'string' ? body.imageDataUrl : '';
