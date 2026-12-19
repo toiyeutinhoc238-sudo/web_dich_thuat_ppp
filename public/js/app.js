@@ -1218,7 +1218,9 @@ function renderPdfRehydratingPanes(doc) {
     trgSheet.style.setProperty('--paper-scale', String(state.pdfZoom));
     trgSheet.dataset.pageNum = String(page.pageNum);
 
-    if (page.runningHeader) {
+    if (page.headerStripUrl) {
+      trgSheet.appendChild(makeOriginalStrip(page.headerStripUrl, 'header'));
+    } else if (page.runningHeader) {
       const hdr = document.createElement('header');
       hdr.className = 'paper-running-header';
       hdr.innerHTML = `<span>${escapeHtml(page.runningHeader)}</span><span>Trang ${page.pageNum}/${pagesToDraw.length}</span>`;
@@ -1237,6 +1239,9 @@ function renderPdfRehydratingPanes(doc) {
       return blkEl;
     });
 
+    if (page.footerStripUrl) {
+      trgSheet.appendChild(makeOriginalStrip(page.footerStripUrl, 'footer'));
+    } else {
     const ftr = document.createElement('footer');
     ftr.className = 'paper-running-footer';
     const footerPageText = formatFooterPageLabel(
@@ -1247,9 +1252,23 @@ function renderPdfRehydratingPanes(doc) {
     );
     ftr.innerHTML = `<span>${escapeHtml(page.runningFooterText || 'PPP Translate · Bản dịch chuẩn xuất bản')}</span><span>${escapeHtml(footerPageText)}</span>`;
     trgSheet.appendChild(ftr);
+    }
 
     els.targetPane.appendChild(trgSheet);
   }
+}
+
+/** Running header/footer: the untouched crop of the original page (never translated). */
+function makeOriginalStrip(url, kind) {
+  const d = document.createElement(kind === 'header' ? 'header' : 'footer');
+  d.className = `paper-original-strip paper-original-${kind}`;
+  d.style.cssText = 'margin:0;padding:0;line-height:0;';
+  const img = document.createElement('img');
+  img.src = url;
+  img.alt = '';
+  img.style.cssText = 'width:100%;display:block;';
+  d.appendChild(img);
+  return d;
 }
 
 function renderVisualPdfPanes(doc, visualPages) {
@@ -1298,7 +1317,9 @@ function renderVisualPdfPanes(doc, visualPages) {
     trgSheet.style.setProperty('--paper-scale', String(state.pdfZoom));
     trgSheet.dataset.pageNum = String(page.pageNum);
 
-    if (page.runningHeader) {
+    if (page.headerStripUrl) {
+      trgSheet.appendChild(makeOriginalStrip(page.headerStripUrl, 'header'));
+    } else if (page.runningHeader) {
       const hdr = document.createElement('header');
       hdr.className = 'paper-running-header';
       hdr.innerHTML = `<span>${escapeHtml(page.runningHeader)}</span><span>Trang ${page.pageNum}/${visualPages.length}</span>`;
@@ -1404,6 +1425,9 @@ function renderVisualPdfPanes(doc, visualPages) {
       return blkEl;
     });
 
+    if (page.footerStripUrl) {
+      trgSheet.appendChild(makeOriginalStrip(page.footerStripUrl, 'footer'));
+    } else {
     const ftr = document.createElement('footer');
     ftr.className = 'paper-running-footer';
     const footerPageText = formatFooterPageLabel(
@@ -1414,6 +1438,7 @@ function renderVisualPdfPanes(doc, visualPages) {
     );
     ftr.innerHTML = `<span>${escapeHtml(page.runningFooterText || 'PPP Translate · Bản dịch chuẩn xuất bản')}</span><span>${escapeHtml(footerPageText)}</span>`;
     trgSheet.appendChild(ftr);
+    }
 
     els.sourcePane.appendChild(srcSheet);
     els.targetPane.appendChild(trgSheet);
@@ -2337,7 +2362,9 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
         }
         bodyHtml = parts.join('\n');
       }
-      const headerHtml = page.runningHeader
+      const headerHtml = page.headerStripUrl
+        ? `<div class="orig-strip"><img src="${page.headerStripUrl}" alt=""></div>`
+        : page.runningHeader
         ? `<div class="running-hdr"><span>${escapeHtml(page.runningHeader)}</span><span>Trang ${page.pageNum}/${visualPages.length}</span></div>`
         : '';
       const footerLabel = formatFooterPageLabel(
@@ -2352,7 +2379,7 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
         <section class="print-sheet ${breakCls}">
           ${headerHtml}
           <div class="${bodyCls}">${bodyHtml}</div>
-          <div class="running-ftr"><span>PPP Translate · Bản dịch học thuật chuẩn xuất bản</span><span>${escapeHtml(footerLabel)}</span></div>
+          ${page.footerStripUrl ? `<div class="orig-strip"><img src="${page.footerStripUrl}" alt=""></div>` : `<div class="running-ftr"><span>PPP Translate · Bản dịch học thuật chuẩn xuất bản</span><span>${escapeHtml(footerLabel)}</span></div>`}
         </section>`;
     })
     .join('\n');
@@ -2404,6 +2431,7 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
       .sheet-body.two-col .paper-table-wrap,
       .sheet-body.two-col .paper-figure-wrap,
       .sheet-body.two-col .paper-copyright { column-span: all; }
+      .orig-strip { margin: 0; } .orig-strip img { width: 100%; display: block; }
       .running-hdr { font-size: 8.2pt; color: #5b6475; border-bottom: 1px solid #e2e8f0; padding-bottom: 5px; margin-bottom: 12px; display: flex; justify-content: space-between; }
       .running-ftr { margin-top: 14px; padding-top: 8px; border-top: 1px solid #eef2f7; font-size: 8.2pt; color: #64748b; display: flex; justify-content: space-between; }
       .paper-masthead { display: flex; justify-content: space-between; align-items: center; gap: 16px; border-bottom: 1.5px solid #cbd5e1; padding-bottom: 10px; margin-bottom: 12px; font-size: 8.8pt; line-height: 1.44; }

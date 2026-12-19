@@ -1935,6 +1935,11 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
   let runningHeader = null;
   let runningFooterPage = null;
   let runningFooterText = '';
+  let headerBottomPx = 0;
+  let footerTopPx = Infinity;
+  const noteHdr = (ln) => { headerBottomPx = Math.max(headerBottomPx, ln.y + (ln.fontSize || 10) * 2.2); };
+  const footerSet = new Set();
+  const noteFtr = (ln) => { footerSet.add(ln); footerTopPx = Math.min(footerTopPx, ln.y - (ln.fontSize || 10) * 0.5); };
   const copyrightLines = [];
   const journalMastheadLines = [];
   const grouped = [];
@@ -1950,12 +1955,14 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       !(ln.isBold && ln.fontSize >= earlyMedianFs * 1.05 && /^\d+(?:\.\d+)*\.?\s+[A-ZÀ-Ỹ]/.test(ln.text))
     ) {
       runningHeader = runningHeader ? `${runningHeader}  ${ln.text}` : ln.text;
+      noteHdr(ln);
       continue;
     }
 
     // Running page number footer (e.g. "Page | 46" or standalone bottom page number "7", "29", "39")
     if (ln.y > pageH * 0.915 && /^(?:Page\s*\|\s*)?\d{1,4}$/i.test(ln.text.trim())) {
       runningFooterPage = ln.text.trim();
+      noteFtr(ln);
       continue;
     }
 
@@ -1966,6 +1973,14 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       /homepage|www\.|https?:\/\/|©|ISSN|e-?ISSN|DOI:|Vol(?:ume)?\.?\s*\d/i.test(ln.text)
     ) {
       runningFooterText = runningFooterText ? `${runningFooterText}  ${ln.text.trim()}` : ln.text.trim();
+      noteFtr(ln);
+      continue;
+    }
+
+    // Any other short line in the bottom margin of pages 2+ (journal name, DOI, author-year, page no. in CJK...) is page furniture too
+    if (pageNum > 1 && ln.y > pageH * 0.93 && ln.text.trim().length < 120) {
+      runningFooterText = runningFooterText ? `${runningFooterText}  ${ln.text.trim()}` : ln.text.trim();
+      noteFtr(ln);
       continue;
     }
 
@@ -2528,6 +2543,17 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     }
   }));
 
+  // Never let the footer strip clip the last body line above it
+  if (footerTopPx < Infinity) {
+    let bodyBottom = 0;
+    for (const ln of proseLines) {
+      if (footerSet.has(ln) || !ln.text || ln.y >= footerTopPx + (ln.fontSize || 10) * 1.5) continue;
+      if (ln.y < pageH * 0.5) continue;
+      bodyBottom = Math.max(bodyBottom, ln.y + (ln.fontSize || 10) * 1.2);
+    }
+    if (bodyBottom > footerTopPx) footerTopPx = bodyBottom;
+  }
+
   return {
     blocks,
     isTwoCol,
@@ -2538,6 +2564,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       runningHeader: runningHeader || '',
       runningFooterPage: runningFooterPage || `Trang ${pageNum}`,
       runningFooterText,
+      headerBottomPct: runningHeader ? Math.min(9, (headerBottomPx / pageH) * 100) : 0,
+      footerTopPct: footerTopPx < Infinity ? Math.max(86, (footerTopPx / pageH) * 100) : 0,
       isTwoCol,
       colCount: maxPageCols
     }
@@ -2617,7 +2645,8 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
       height: canvas.height,
       aspectRatio: canvas.width / canvas.height,
       imageUrl,
-      ...pageMeta
+      ...pageMeta,
+      ...cropRunningStrips(canvas, pageMeta.headerBottomPct, pageMeta.footerTopPct)
     });
 
     allBlocks.push(...blocks);
@@ -2653,6 +2682,8 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
         runningHeader: pg.runningHeader || '',
         runningFooterPage: pg.runningFooterPage || `Trang ${pg.pageNum}`,
         runningFooterText: pg.runningFooterText || '',
+        headerBottomPct: pg.headerBottomPct || 0,
+        footerTopPct: pg.footerTopPct || 0,
         isTwoCol: Boolean(pg.isTwoCol),
         colCount: pg.colCount || (pg.isTwoCol ? 2 : 1)
       }))
@@ -2755,12 +2786,27 @@ export async function renderOriginalPdfVisualsFromBuffer(arrayBuffer, doc, onPro
       runningHeader: meta?.runningHeader || '',
       runningFooterPage: meta?.runningFooterPage || `Trang ${p}`,
       runningFooterText: meta?.runningFooterText || '',
+      ...cropRunningStrips(canvas, meta?.headerBottomPct || (meta?.runningHeader ? 7.5 : 0), meta?.footerTopPct || (meta?.runningFooterText ? 92 : 0)),
       isTwoCol: colCount >= 2,
       colCount
     });
   }
 
   return { visualPages, assetsMap };
+}
+
+/** Crops the untouched running header / footer bands of a page so they can be shown exactly as in the original. */
+function cropRunningStrips(canvas, headerBottomPct, footerTopPct) {
+  const out = {};
+  if (headerBottomPct > 0) {
+    const h = (headerBottomPct / 100) * canvas.height;
+    out.headerStripUrl = cropCanvasRegion(canvas, 0, 0, canvas.width, h, 1);
+  }
+  if (footerTopPct > 0) {
+    const y = (footerTopPct / 100) * canvas.height;
+    out.footerStripUrl = cropCanvasRegion(canvas, 0, y, canvas.width, canvas.height - y, 1);
+  }
+  return out;
 }
 
 export function fitOverlayText() {
