@@ -2965,7 +2965,10 @@ export async function renderOriginalPdfVisualsFromBuffer(arrayBuffer, doc, onPro
     const hiddenBlockIds = new Set();
     for (const id of legacyFurniture.removeIds) {
       const bb = pBlocks.find((x) => x.id === id);
-      if (bb && !meta?.footerTopPct && !meta?.headerBottomPct) hiddenBlockIds.add(id);
+      if (!bb) continue;
+      // header-zone blocks are covered by a header strip, footer-zone blocks by a footer strip: check each zone on its own
+      const isHeaderZone = (bb.pdfLayout?.yPct || 0) < 50;
+      if (isHeaderZone ? !meta?.headerBottomPct : !meta?.footerTopPct) hiddenBlockIds.add(id);
     }
     if (p > 1 && !meta?.footerTopPct) {
       for (const b of pBlocks) {
