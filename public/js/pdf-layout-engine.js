@@ -1299,6 +1299,14 @@ const PUA_SYMBOLS = {
   '\uF0B0': '°', '\uF0D6': '√', '\uF0E5': '∑', '\uF0D5': '∏', '\uF0F2': '∫', '\uF0B6': '∂', '\uF0D1': '∇', '\uF0CE': '∈', '\uF0C7': '∩', '\uF0C8': '∪'
 };
 const PUA_RE = /[\uF000-\uF0FF]/g;
+/** A URL/DOI wrapped across lines picks up a stray space ("doi.org/ 10.1119/..", "10.1016/ j.caeai.."): glue it back */
+function fixUrlBreaks(t) {
+  if (typeof t !== 'string' || !/https?:\/\//.test(t)) return t;
+  return t
+    .replace(/(https?:\/\/[^\s]*[\/_=?&-])\s+(?=[a-z0-9])/g, '$1')
+    .replace(/(doi\.org\/10\.)\s+(?=\d)/g, '$1')
+    .replace(/(doi\.org\/\S*?[A-Za-z])\.\s+(?=[a-z]+\.\d)/g, '$1.');
+}
 function nfcDeep(v) {
   if (typeof v === 'string') return v.replace(PUA_RE, (c) => PUA_SYMBOLS[c] ?? c).normalize('NFC');
   if (Array.isArray(v)) return v.map(nfcDeep);
@@ -2176,7 +2184,9 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       inReferences &&
       (ENDNOTES_HEADING_RE.test(ln.text) ||
         (ln.y < pageH * 0.28 && ln.fontSize >= 22 && !REF_HEADING_RE.test(ln.text)) ||
-        (pageNum === totalPages && totalPages > 6 && ln.y > pageH * 0.20 && !REF_START_RE.test(ln.text) && ln.width > pageW * 0.54))
+        (pageNum === totalPages && totalPages > 6 && ln.y > pageH * 0.20 && !REF_START_RE.test(ln.text) && ln.width > pageW * 0.54 &&
+          // a wide line right under a reference entry is that entry's continuation, not back-cover text
+          !(grouped.length && grouped[grouped.length - 1].isRefEntry && ln.y - grouped[grouped.length - 1].bottom < grouped[grouped.length - 1].fontSize * 1.8)))
     ) {
       inReferences = false;
     }
@@ -2822,7 +2832,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
-export const EXTRACT_VERSION = 7;
+export const EXTRACT_VERSION = 8;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null) {
   const pdfjs = await ensurePdfJs();
@@ -2928,7 +2938,7 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
       }
     }
     // Compose decomposed letters (a + U+0301 -> á) so Vietnamese/accented text is canonical everywhere (display, search, Word)
-    for (const b of blocks) b.source = nfcDeep(b.source);
+    for (const b of blocks) b.source = nfcDeep(typeof b.source === 'string' ? fixUrlBreaks(b.source) : b.source);
     allBlocks.push(...blocks);
   }
 
