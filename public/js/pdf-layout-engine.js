@@ -1180,8 +1180,8 @@ const REF_TAG_ONLY_RE = /^\[\d{1,3}\]$/;
 const REF_HEADING_RE = /^(\d+(\.\d+)*\.?\s*)?(References|Bibliography|Works\s+Cited|Reference\s+List|Tài\s+liệu\s+tham\s+khảo|参\s*考\s*文\s*献)\s*$/i;
 const ENDNOTES_HEADING_RE = /^(Endnotes|Notes|Footnotes|Appendix|Appendices|Phụ\s+lục|Chú\s+thích)\b/i;
 const REF_START_RE = /^(\[\d{1,3}\]\.?\s+|\d{1,3}\.\s+[A-ZÀ-Ỹ]|[A-ZÀ-Ỹ][A-Za-zÀ-ỹ'’\-]+,\s+[A-Z]\.|[-—–]{2,}\.\s*\d{4})/;
-const FIG_CAPTION_RE = /^(?:(?:Figure|Fig\.?|Chart|Diagram|Hình)\s+\d+(?:\.\d+)*|图\s*\d+)(?:\s*[.:：\-–—]|\s+|$)/;
-const TABLE_CAPTION_RE = /^(?:(?:Table|Bảng)\s+\d+(?:\.\d+)*|表\s*\d+)(?:\s*[.:：\-–—]|\s+|$)/;
+const FIG_CAPTION_RE = /^(?:(?:Figure|Fig\.?|Chart|Diagram|Hình)\s+\d+(?:\.\d+)*|图\s*\d+)(?:\s*[.:：\-–—]|\s+(?=[A-ZÀ-Ỹ0-9“"(\u3400-\u9fff])|$)/;
+const TABLE_CAPTION_RE = /^(?:(?:Table|Bảng)\s+\d+(?:\.\d+)*|表\s*\d+)(?:\s*[.:：\-–—]|\s+(?=[A-ZÀ-Ỹ0-9“"(\u3400-\u9fff])|$)/;
 
 /**
  * Some producers (Word -> PDF with font fallback) emit an accented glyph as a zero-width item followed by a
@@ -2328,6 +2328,23 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       }
     }
 
+    // Two captions side by side ("Hình 3 ..." | "Hình 4 ..."): the wrapped 2nd line of the LEFT caption is read after the right
+    // caption's first line, so it is no longer adjacent to its own caption -> re-attach it by horizontal centring.
+    if (!candidate && !inReferences && grouped.length >= 2 && !FIG_CAPTION_RE.test(ln.text) && !TABLE_CAPTION_RE.test(ln.text)) {
+      const lastG = grouped[grouped.length - 1];
+      for (let gi = grouped.length - 2; gi >= Math.max(0, grouped.length - 3); gi--) {
+        const g = grouped[gi];
+        if (!(FIG_CAPTION_RE.test(g.text) || TABLE_CAPTION_RE.test(g.text)) || g.lineCount > 3) continue;
+        const rowMate = lastG !== g && Math.abs(lastG.y - g.y) < g.fontSize * 1.4 && (lastG.x > g.right - 2 || g.x > lastG.right - 2);
+        const vg = ln.y - g.bottom;
+        const centred = Math.abs((ln.x + ln.right) / 2 - (g.x + g.right) / 2) <= Math.max(26, g.width * 0.1);
+        if (rowMate && vg >= -g.fontSize * 0.9 && vg <= g.fontSize * 1.1 && centred && ln.right <= g.right + 10 && ln.x >= g.x - 10) {
+          candidate = g;
+          break;
+        }
+      }
+    }
+
     if (candidate) {
       if (candidate.lineCount === 1 && !candidate.isBulletStart && candidate.x > ln.x + 12) {
         candidate.firstLineIndentPx = candidate.x - ln.x;
@@ -2696,6 +2713,9 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
 /**
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
+/** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
+export const EXTRACT_VERSION = 3;
+
 export async function extractPdfWithVisualLayout(file, onProgress = null) {
   const pdfjs = await ensurePdfJs();
   if (!pdfjs) throw new Error('Không thể tải thư viện PDF.js.');
@@ -2827,6 +2847,7 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
     title,
     sourceType,
     sourceMeta: {
+      extractVersion: EXTRACT_VERSION,
       fileName: file.name,
       pages: pdf.numPages,
       renderedPages: maxPages,
@@ -2977,7 +2998,7 @@ export async function renderOriginalPdfVisualsFromBuffer(arrayBuffer, doc, onPro
 
 const BAND_TOP_PCT = 16;
 const BAND_BOT_START_PCT = 86;
-const FURNITURE_TYPES = new Set(['paragraph', 'heading', 'title', 'meta', 'note-line', 'bullet', 'affiliation', 'copyright', 'caption', 'authors']);
+const FURNITURE_TYPES = new Set(['reference', 'paragraph', 'heading', 'title', 'meta', 'note-line', 'bullet', 'affiliation', 'copyright', 'caption', 'authors']);
 
 /**
  * Cross-page detection of running headers / footers: a short single-line block in the top or bottom margin whose text

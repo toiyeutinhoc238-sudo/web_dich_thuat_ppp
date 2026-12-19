@@ -2,7 +2,7 @@ import { api, clearSavedSessionToken } from './api.js';
 import { escapeHtml, renderLatex, renderRichAcademicText } from './math-renderer.js';
 import { detectLanguageFromBlocks } from './lang-detect.js';
 import { extractDocxFile } from './doc-extractor.js';
-import { extractPdfWithVisualLayout, renderOriginalPdfVisualsFromBuffer } from './pdf-layout-engine.js';
+import { extractPdfWithVisualLayout, renderOriginalPdfVisualsFromBuffer, EXTRACT_VERSION } from './pdf-layout-engine.js';
 import { LANGUAGES_19, runQualityAudit } from './rosettex-pipeline.js';
 import { buildDomainOptgroupsHtml, getDomainLabel } from './domains.js';
 import { generateAcademicDocx } from './docx-exporter.js';
@@ -1904,6 +1904,32 @@ async function translateBlocksProgressively(blocks, options, onProgress = null) 
   return withFig;
 }
 
+/**
+ * Saved PDF documents keep the text blocks extracted by the version that created them. When the extractor has improved
+ * and the original PDF is still stored, re-extract it before translating so the fixes (columns, accents, headers...) apply.
+ */
+async function refreshOutdatedPdfExtraction(doc) {
+  try {
+    if (!doc?.id || !isPdfDoc(doc) || !doc.sourceMeta?.hasOriginalPdf) return;
+    if ((doc.sourceMeta.extractVersion || 0) >= EXTRACT_VERSION) return;
+    const buf = await api.fetchDocumentPdf(doc.id);
+    if (!buf || buf.byteLength === 0) return;
+    els.loaderSubtitle.textContent = 'Đang trích xuất lại tài liệu bằng bộ đọc PDF mới nhất...';
+    const file = new File([buf], doc.sourceMeta.fileName || 'document.pdf', { type: 'application/pdf' });
+    const pdfData = await extractPdfWithVisualLayout(file);
+    const { leanBlocks, assetsMap } = extractAndStripPdfAssets(pdfData.blocks);
+    doc.blocks = leanBlocks;
+    doc.title = pdfData.title || doc.title;
+    doc.sourceType = pdfData.sourceType;
+    doc.sourceMeta = { ...pdfData.sourceMeta, hasOriginalPdf: true, hasVisualPdf: true };
+    state.pdfVisualCache.set(doc.id, pdfData.visualPages);
+    setDocumentPdfAssets(doc.id, assetsMap);
+    state.pdfMissingDocs.delete(doc.id);
+  } catch (err) {
+    console.warn('Re-extract of saved PDF skipped:', err);
+  }
+}
+
 async function translateActiveDocument(forceRetranslateFromSource = true) {
   if (!requireAuth('dịch tài liệu học thuật')) return;
   if (!state.activeDoc) return;
@@ -1921,6 +1947,7 @@ async function translateActiveDocument(forceRetranslateFromSource = true) {
 
   const isHeavy = (state.activeDoc.sourceMeta?.pages || 1) >= 4 || (state.activeDoc.blocks?.length || 0) > 24;
   const run = async () => {
+    await refreshOutdatedPdfExtraction(state.activeDoc);
     const translatedBlocks = await translateBlocksProgressively(
       state.activeDoc.blocks,
       {
