@@ -1222,16 +1222,29 @@ function renderSingleBlockXml(block, fontName, mediaByBlock, printableTwips, pri
   }
 
   if (type === 'reference') {
-    const numTag = block.refNumber ? String(block.refNumber).trim() : '•';
-    const refRuns =
-      makeTextRun(numTag, fontName, { sizePt: 9.5, bold: true, color: '0F172A' }) +
-      makeTabRun(fontName, { sizePt: 9.5 }) +
-      buildRichAcademicRuns(val, fontName, { sizePt: 9.5, color: '1E293B' }, false);
-    return makeParagraph(refRuns, {
-      align: 'both',
-      indentLeft: 540,
-      hanging: 540,
-      tabs: [{ val: 'left', pos: 540 }],
+    if (block.refNumber) {
+      const numTag = String(block.refNumber).trim();
+      const refRuns =
+        makeTextRun(numTag, fontName, { sizePt: 9.5, bold: true, color: '0F172A' }) +
+        makeTabRun(fontName, { sizePt: 9.5 }) +
+        buildRichAcademicRuns(val, fontName, { sizePt: 9.5, color: '1E293B' }, false);
+      return makeParagraph(refRuns, {
+        align: 'both',
+        indentLeft: 540,
+        hanging: 540,
+        tabs: [{ val: 'left', pos: 540 }],
+        spaceBefore: 30,
+        spaceAfter: 70,
+        line: 276,
+        keepLines: true
+      });
+    }
+    // Author-year APA/Harvard reference (e.g. UNESCO) — clean hanging indent without bogus bullet
+    const apaRuns = buildRichAcademicRuns(val, fontName, { sizePt: 9.5, color: '1E293B' }, false);
+    return makeParagraph(apaRuns, {
+      align: 'left',
+      indentLeft: 420,
+      hanging: 420,
       spaceBefore: 30,
       spaceAfter: 70,
       line: 276,

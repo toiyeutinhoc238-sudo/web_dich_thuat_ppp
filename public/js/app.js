@@ -205,7 +205,11 @@ function formatRelativeTime(iso) {
   return `${days} ngày trước`;
 }
 
-function sourceTypeLabel(type) {
+function sourceTypeLabel(type, meta = null) {
+  if (type === 'pdf-multicol') {
+    const n = Number(meta?.maxCols) || Number(String(meta?.layout || '').match(/^(\d+)-column/)?.[1]) || 0;
+    return n >= 3 ? `PDF ${n} cột` : 'PDF nhiều cột';
+  }
   const map = {
     'pdf-2col': 'PDF 2 cột',
     pdf: 'PDF',
@@ -341,7 +345,7 @@ function renderHistory() {
     li.innerHTML = `
       <div class="history-title">${escapeHtml(doc.title)}</div>
       <div class="history-meta">
-        <span class="type-tag">${escapeHtml(sourceTypeLabel(doc.sourceType))}</span>
+        <span class="type-tag">${escapeHtml(sourceTypeLabel(doc.sourceType, doc.sourceMeta))}</span>
         <span>${escapeHtml((doc.sourceLang || 'AUTO').toUpperCase())} → ${escapeHtml((doc.targetLang || 'VI').toUpperCase())}</span>
         <span>· ${formatRelativeTime(doc.updatedAt)}</span>
       </div>
@@ -581,6 +585,7 @@ function isPdfDoc(doc) {
   return Boolean(
     doc.sourceType === 'pdf' ||
       doc.sourceType === 'pdf-2col' ||
+      doc.sourceType === 'pdf-multicol' ||
       doc.sourceMeta?.hasVisualPdf ||
       doc.sourceMeta?.hasOriginalPdf ||
       (doc.blocks || []).some((b) => b.pdfLayout?.page)
@@ -591,12 +596,20 @@ function buildFallbackPageMetaList(doc) {
   const saved = doc?.sourceMeta?.pagesMeta;
   if (Array.isArray(saved) && saved.length > 0) return saved;
   const pageNums = [...new Set((doc?.blocks || []).map((b) => b.pdfLayout?.page).filter(Boolean))].sort((a, b) => a - b);
-  return pageNums.map((p) => ({
-    pageNum: p,
-    runningHeader: '',
-    runningFooterPage: `Trang ${p}`,
-    isTwoCol: (doc?.blocks || []).some((b) => b.pdfLayout?.page === p && b.pdfLayout?.isTwoColPage)
-  }));
+  return pageNums.map((p) => {
+    const pBlks = (doc?.blocks || []).filter((b) => b.pdfLayout?.page === p);
+    const colCount = pBlks.reduce(
+      (m, b) => Math.max(m, b.pdfLayout?.pageColCount || b.pdfLayout?.colCount || (b.pdfLayout?.isTwoColPage ? 2 : 1)),
+      1
+    );
+    return {
+      pageNum: p,
+      runningHeader: '',
+      runningFooterPage: `Trang ${p}`,
+      isTwoCol: colCount >= 2,
+      colCount
+    };
+  });
 }
 
 async function ensureOriginalPdfLoaded(doc) {
@@ -740,10 +753,11 @@ function renderWorkspacePanes() {
   els.targetLangBadge.textContent = (doc.targetLang || 'VI').toUpperCase();
 
   const meta = doc.sourceMeta || {};
+  const layoutCols = Number(meta.maxCols) || Number(String(meta.layout || '').match(/^(\d+)-column/)?.[1]) || (meta.layout === '2-column' ? 2 : 1);
   els.docMetaChips.innerHTML = `
-    <span class="meta-chip accent">${escapeHtml(sourceTypeLabel(doc.sourceType))}</span>
+    <span class="meta-chip accent">${escapeHtml(sourceTypeLabel(doc.sourceType, meta))}</span>
     ${meta.pages ? `<span class="meta-chip">${meta.pages} trang</span>` : ''}
-    ${meta.layout === '2-column' ? `<span class="meta-chip">Bố cục 2 cột</span>` : ''}
+    ${layoutCols >= 2 ? `<span class="meta-chip">Bố cục ${layoutCols} cột</span>` : ''}
     <span class="meta-chip">Bảo toàn LaTeX & Bảng</span>
   `;
 
@@ -969,15 +983,32 @@ function buildPaperBlockInnerHtml(block, glossary = [], highlightGlossary = true
   return `<p class="paper-paragraph ${indented}">${renderRichAcademicText(val, glossary, highlightGlossary)}</p>`;
 }
 
+/** Resolve deterministic column index (-1 for full-width, 0..N-1 for column N) */
+function resolveBlockColIndex(block) {
+  const l = block?.pdfLayout;
+  if (!l) return -1;
+  if (typeof l.colIndex === 'number' && l.colIndex >= 0) return l.colIndex;
+  const z = l.colZone || 'full';
+  if (z === 'left') return 0;
+  if (z === 'right') return 1;
+  const m = String(z).match(/^col-(\d+)$/);
+  return m ? Number(m[1]) : -1;
+}
+
+function buildGridTemplateFromBucket(colCount, colWidthsPct) {
+  if (Array.isArray(colWidthsPct) && colWidthsPct.length === colCount && colWidthsPct.every((w) => Number(w) > 0)) {
+    return colWidthsPct.map((w) => `minmax(0, ${Math.max(10, Number(w))}fr)`).join(' ');
+  }
+  return `repeat(${colCount}, minmax(0, 1fr))`;
+}
+
 /**
- * Renders blocks onto a paper sheet using exact vertical bands & 2-column grid
- * when colZone/bandIndex metadata exists — guaranteeing 1:1 left-column / right-column
- * and full-width table/figure vertical position alignment with the original PDF!
+ * Renders blocks onto a paper sheet using exact vertical bands & dynamic N-column CSS Grid
+ * (supports 1, 2, 3, 4, 5, 6+ columns AND mixed-column bands on the same page!)
+ * — guaranteeing 1:1 column & vertical position alignment with the original PDF!
  */
 function renderBlocksWithExactColumns(sheetBody, pageBlocks, isTwoCol, buildDomEl) {
-  const hasExplicitCols =
-    isTwoCol &&
-    pageBlocks.some((b) => b.pdfLayout?.colZone === 'left' || b.pdfLayout?.colZone === 'right');
+  const hasExplicitCols = pageBlocks.some((b) => resolveBlockColIndex(b) >= 0);
 
   if (!hasExplicitCols) {
     sheetBody.className = `paper-sheet-body ${isTwoCol ? 'is-two-col' : ''}`;
@@ -991,19 +1022,32 @@ function renderBlocksWithExactColumns(sheetBody, pageBlocks, isTwoCol, buildDomE
   sheetBody.className = 'paper-sheet-body has-band-layout';
   const bandOrder = [];
   const bands = new Map();
+  let maxSheetCols = 2;
 
   for (const block of pageBlocks) {
     const bIdx = block.pdfLayout?.bandIndex ?? 0;
-    const col = block.pdfLayout?.colZone || 'full';
+    const cIdx = resolveBlockColIndex(block);
     if (!bands.has(bIdx)) {
-      bands.set(bIdx, { full: [], left: [], right: [] });
+      bands.set(bIdx, { full: [], cols: new Map(), colCount: 1, colWidthsPct: null });
       bandOrder.push(bIdx);
     }
     const bucket = bands.get(bIdx);
-    if (col === 'left') bucket.left.push(block);
-    else if (col === 'right') bucket.right.push(block);
-    else bucket.full.push(block);
+    if (cIdx >= 0) {
+      if (!bucket.cols.has(cIdx)) bucket.cols.set(cIdx, []);
+      bucket.cols.get(cIdx).push(block);
+      const declaredCols = Math.max(block.pdfLayout?.colCount || 2, cIdx + 1);
+      if (declaredCols > bucket.colCount) bucket.colCount = declaredCols;
+      if (!bucket.colWidthsPct && Array.isArray(block.pdfLayout?.colWidthsPct)) {
+        bucket.colWidthsPct = block.pdfLayout.colWidthsPct;
+      }
+      if (bucket.colCount > maxSheetCols) maxSheetCols = bucket.colCount;
+    } else {
+      bucket.full.push(block);
+    }
   }
+
+  const parentSheet = sheetBody.closest('.paper-mirror-sheet');
+  if (parentSheet) parentSheet.dataset.maxCols = String(maxSheetCols);
 
   bandOrder.sort((a, b) => a - b);
 
@@ -1018,27 +1062,32 @@ function renderBlocksWithExactColumns(sheetBody, pageBlocks, isTwoCol, buildDomE
       }
       if (fullWrap.childNodes.length > 0) sheetBody.appendChild(fullWrap);
     }
-    if (bucket.left.length > 0 || bucket.right.length > 0) {
+    if (bucket.cols.size > 0) {
+      const colCount = Math.max(2, bucket.colCount);
       const grid = document.createElement('div');
-      grid.className = 'paper-two-col-band';
-      const colL = document.createElement('div');
-      colL.className = 'paper-col-left';
-      const colR = document.createElement('div');
-      colR.className = 'paper-col-right';
+      grid.className = colCount === 2 ? 'paper-multi-col-band paper-two-col-band' : 'paper-multi-col-band';
+      grid.dataset.cols = String(colCount);
+      grid.style.gridTemplateColumns = buildGridTemplateFromBucket(colCount, bucket.colWidthsPct);
 
-      for (const blk of bucket.left) {
-        const el = buildDomEl(blk);
-        if (el) colL.appendChild(el);
+      let anyChild = false;
+      for (let c = 0; c < colCount; c++) {
+        const colEl = document.createElement('div');
+        colEl.className =
+          colCount === 2
+            ? c === 0
+              ? 'paper-col paper-col-left'
+              : 'paper-col paper-col-right'
+            : `paper-col paper-col-${c}`;
+        for (const blk of bucket.cols.get(c) || []) {
+          const el = buildDomEl(blk);
+          if (el) {
+            colEl.appendChild(el);
+            anyChild = true;
+          }
+        }
+        grid.appendChild(colEl);
       }
-      for (const blk of bucket.right) {
-        const el = buildDomEl(blk);
-        if (el) colR.appendChild(el);
-      }
-      if (colL.childNodes.length > 0 || colR.childNodes.length > 0) {
-        grid.appendChild(colL);
-        grid.appendChild(colR);
-        sheetBody.appendChild(grid);
-      }
+      if (anyChild) sheetBody.appendChild(grid);
     }
   }
 }
@@ -2140,7 +2189,7 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
   const sheetsHtml = visualPages
     .map((page, idx) => {
       const pBlocks = blocksByPage.get(page.pageNum) || [];
-      const hasExplicitCols = page.isTwoCol && pBlocks.some((b) => b.pdfLayout?.colZone === 'left' || b.pdfLayout?.colZone === 'right');
+      const hasExplicitCols = pBlocks.some((b) => resolveBlockColIndex(b) >= 0);
       let bodyHtml = '';
       if (!hasExplicitCols) {
         bodyHtml = pBlocks
@@ -2151,12 +2200,19 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
         const bands = new Map();
         for (const blk of pBlocks) {
           const bIdx = blk.pdfLayout?.bandIndex ?? 0;
-          const col = blk.pdfLayout?.colZone || 'full';
-          if (!bands.has(bIdx)) bands.set(bIdx, { full: [], left: [], right: [] });
+          const cIdx = resolveBlockColIndex(blk);
+          if (!bands.has(bIdx)) bands.set(bIdx, { full: [], cols: new Map(), colCount: 1, colWidthsPct: null });
           const bucket = bands.get(bIdx);
-          if (col === 'left') bucket.left.push(blk);
-          else if (col === 'right') bucket.right.push(blk);
-          else bucket.full.push(blk);
+          if (cIdx >= 0) {
+            if (!bucket.cols.has(cIdx)) bucket.cols.set(cIdx, []);
+            bucket.cols.get(cIdx).push(blk);
+            bucket.colCount = Math.max(bucket.colCount, blk.pdfLayout?.colCount || 2, cIdx + 1);
+            if (!bucket.colWidthsPct && Array.isArray(blk.pdfLayout?.colWidthsPct)) {
+              bucket.colWidthsPct = blk.pdfLayout.colWidthsPct;
+            }
+          } else {
+            bucket.full.push(blk);
+          }
         }
         const parts = [];
         for (const bIdx of [...bands.keys()].sort((a, b) => a - b)) {
@@ -2165,11 +2221,22 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
             const inner = bucket.full.map((b) => buildPaperBlockInnerHtml(b, state.glossary, false)).filter(Boolean).join('\n');
             if (inner) parts.push(`<div class="paper-full-band">${inner}</div>`);
           }
-          if (bucket.left.length > 0 || bucket.right.length > 0) {
-            const leftHtml = bucket.left.map((b) => buildPaperBlockInnerHtml(b, state.glossary, false)).filter(Boolean).join('\n');
-            const rightHtml = bucket.right.map((b) => buildPaperBlockInnerHtml(b, state.glossary, false)).filter(Boolean).join('\n');
-            if (leftHtml || rightHtml) {
-              parts.push(`<div class="paper-two-col-band"><div class="paper-col-left">${leftHtml}</div><div class="paper-col-right">${rightHtml}</div></div>`);
+          if (bucket.cols.size > 0) {
+            const colCount = Math.max(2, bucket.colCount);
+            const gridTpl = buildGridTemplateFromBucket(colCount, bucket.colWidthsPct);
+            const colDivs = [];
+            let hasAny = false;
+            for (let c = 0; c < colCount; c++) {
+              const colHtml = (bucket.cols.get(c) || [])
+                .map((b) => buildPaperBlockInnerHtml(b, state.glossary, false))
+                .filter(Boolean)
+                .join('\n');
+              if (colHtml) hasAny = true;
+              colDivs.push(`<div class="paper-col">${colHtml}</div>`);
+            }
+            if (hasAny) {
+              const bandCls = colCount === 2 ? 'paper-multi-col-band paper-two-col-band' : 'paper-multi-col-band';
+              parts.push(`<div class="${bandCls}" data-cols="${colCount}" style="grid-template-columns:${gridTpl}">${colDivs.join('')}</div>`);
             }
           }
         }
@@ -2219,8 +2286,21 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
       .sheet-body { flex: 1; }
       .sheet-body.has-band-layout { display: flex; flex-direction: column; gap: 10px; }
       .paper-full-band { width: 100%; }
+      .paper-multi-col-band,
       .paper-two-col-band { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; align-items: start; }
-      .paper-col-left, .paper-col-right { min-width: 0; }
+      .paper-multi-col-band[data-cols="3"] { gap: 13px; }
+      .paper-multi-col-band[data-cols="4"],
+      .paper-multi-col-band[data-cols="5"],
+      .paper-multi-col-band[data-cols="6"] { gap: 9px; }
+      .paper-col, .paper-col-left, .paper-col-right { min-width: 0; overflow-wrap: break-word; }
+      .paper-multi-col-band[data-cols="3"] .paper-paragraph,
+      .paper-multi-col-band[data-cols="3"] .paper-bullet,
+      .paper-multi-col-band[data-cols="3"] .paper-ref-row { font-size: 8.5pt; line-height: 1.44; text-align: left; }
+      .paper-multi-col-band[data-cols="4"] .paper-paragraph,
+      .paper-multi-col-band[data-cols="4"] .paper-bullet,
+      .paper-multi-col-band[data-cols="4"] .paper-ref-row,
+      .paper-multi-col-band[data-cols="5"] .paper-paragraph,
+      .paper-multi-col-band[data-cols="6"] .paper-paragraph { font-size: 7.9pt; line-height: 1.4; text-align: left; }
       .sheet-body.two-col { column-count: 2; column-gap: 18px; }
       .sheet-body.two-col .paper-masthead,
       .sheet-body.two-col .paper-title,

@@ -209,11 +209,17 @@ function hasHorizontalBorderBetween(pagePixels, canvasW, canvasH, xLeft, xRight,
 }
 
 function sampleBgSaturation(pagePixels, canvasW, canvasH, x, y, w, h) {
-  const cx = Math.max(0, Math.min(canvasW - 1, Math.round(x + w * 0.5)));
-  const cy = Math.max(0, Math.min(canvasH - 1, Math.round(y + 2)));
-  const idx = (cy * canvasW + cx) * 4;
-  const r = pagePixels[idx], g = pagePixels[idx + 1], b = pagePixels[idx + 2];
-  return Math.max(r, g, b) - Math.min(r, g, b);
+  // Sample 5 points just above the glyph ascenders (never a single pixel on top of ClearType text!)
+  const sampleY = Math.max(0, Math.min(canvasH - 1, Math.round(y - 2)));
+  const sats = [];
+  for (let i = 1; i <= 5; i++) {
+    const sx = Math.max(0, Math.min(canvasW - 1, Math.round(x + (w * i) / 6)));
+    const idx = (sampleY * canvasW + sx) * 4;
+    const r = pagePixels[idx], g = pagePixels[idx + 1], b = pagePixels[idx + 2];
+    sats.push(Math.max(r, g, b) - Math.min(r, g, b));
+  }
+  sats.sort((a, b) => a - b);
+  return sats[2]; // median saturation across line width
 }
 
 /**
@@ -568,53 +574,341 @@ function detectShadedTableRegions(pagePixels, canvasW, canvasH, lines) {
 }
 
 /**
- * Dynamic white-gutter finder: scans x in [42%..58%] of page width to locate
- * the true vertical gutter separating left & right columns (works even when
- * right column starts right at x=50%, e.g. UNESCO Page 2!).
+ * Pre-Step-1 vertically-scoped raw white-gutter detector:
+ * Scans raw PDF text items row-by-row BEFORE horizontal line assembly to find
+ * vertical white-space channels `{ x, yStart, yEnd }` separating 2, 3, 4, 5, or 6+ columns
+ * — EVEN ON MIXED-COLUMN PAGES (e.g. 2 columns on top + 3 columns on bottom of the same page!).
  */
-function findColumnGutter(bodyLines, pageW) {
-  if (bodyLines.length < 8) return { isTwoCol: false, gutterX: pageW * 0.5 };
-  let bestScore = -Infinity;
-  let bestGutter = pageW * 0.5;
-  let bestLeft = 0;
-  let bestRight = 0;
-  let bestCross = 0;
+function detectPreLineGutters(rawItems, pageW, pageH) {
+  const bodyItems = rawItems.filter(
+    (it) => it.y > pageH * 0.05 && it.bottom < pageH * 0.93 && it.width < pageW * 0.52 && !it.isBulletGlyph
+  );
+  if (bodyItems.length < 14) return [];
 
-  const startX = Math.floor(pageW * 0.42);
-  const endX = Math.ceil(pageW * 0.58);
-  let bestPairs = 0;
+  // Bucket raw items into sorted visual horizontal rows (~10px tall)
+  const rowsMap = new Map();
+  for (const it of bodyItems) {
+    const rk = Math.round(it.y / 10);
+    if (!rowsMap.has(rk)) rowsMap.set(rk, []);
+    rowsMap.get(rk).push(it);
+  }
+  const sortedRows = [...rowsMap.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([, items]) => {
+      items.sort((a, b) => a.x - b.x);
+      const yMin = Math.min(...items.map((it) => it.y));
+      const yMax = Math.max(...items.map((it) => it.bottom));
+      return { items, yMin, yMax };
+    });
 
-  for (let gx = startX; gx <= endX; gx += 4) {
-    const leftArr = [];
-    const rightArr = [];
-    let crossC = 0;
-    for (const ln of bodyLines) {
-      if (ln.right <= gx + 4) leftArr.push(ln);
-      else if (ln.x >= gx - 4) rightArr.push(ln);
-      else crossC++;
+  const STEP = 2;
+  const bins = Math.ceil(pageW / STEP) + 1;
+  const minBin = Math.floor((pageW * 0.14) / STEP);
+  const maxBin = Math.ceil((pageW * 0.86) / STEP);
+  const minGapPx = Math.max(8, pageW * 0.01);
+  const maxGapPx = pageW * 0.16;
+
+  // Track active consecutive vertical white-channel streaks per X bin (resets only on real ink crossing or huge vertical jump!)
+  const activeCount = new Int32Array(bins);
+  const activeYStart = new Float32Array(bins);
+  const activeYEnd = new Float32Array(bins);
+  const rawBinStreaks = [];
+
+  const flushBin = (b) => {
+    if (activeCount[b] >= 3) {
+      rawBinStreaks.push({
+        bin: b,
+        count: activeCount[b],
+        yStart: activeYStart[b],
+        yEnd: activeYEnd[b]
+      });
     }
-    // Count true side-by-side pairs sharing the same visual Y row across gutter gx!
-    let pairs = 0;
-    for (const l of leftArr) {
-      if (rightArr.some((r) => Math.abs(l.y - r.y) <= 14)) pairs++;
+    activeCount[b] = 0;
+  };
+
+  for (const row of sortedRows) {
+    const items = row.items;
+    const seenInk = new Uint8Array(bins);
+    const seenGap = new Uint8Array(bins);
+
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      const b0 = Math.max(minBin, Math.floor((it.x + 2) / STEP));
+      const b1 = Math.min(maxBin, Math.floor((it.right - 2) / STEP));
+      for (let b = b0; b <= b1; b++) seenInk[b] = 1;
+      if (i < items.length - 1) {
+        const g = items[i + 1].x - it.right;
+        // Skip tiny bullet/number markers (e.g. "•" or "1." width < 26px) so bullet hanging indents NEVER look like column gutters!
+        const leftIsSubstantial = it.width >= 26 && it.str.trim().length >= 3;
+        const rightIsSubstantial = items[i + 1].width >= 20 && items[i + 1].str.trim().length >= 2;
+        if (leftIsSubstantial && rightIsSubstantial && g >= minGapPx && g <= maxGapPx) {
+          const g0 = Math.max(minBin, Math.floor((it.right + 1) / STEP));
+          const g1 = Math.min(maxBin, Math.floor((items[i + 1].x - 1) / STEP));
+          for (let b = g0; b <= g1; b++) seenGap[b] = 1;
+        }
+      }
     }
-    const score = pairs * 4 + Math.min(leftArr.length, rightArr.length) - crossC * 1.5;
-    if (score > bestScore) {
-      bestScore = score;
-      bestGutter = gx;
-      bestLeft = leftArr.length;
-      bestRight = rightArr.length;
-      bestCross = crossC;
-      bestPairs = pairs;
+
+    for (let b = minBin; b <= maxBin; b++) {
+      if (seenInk[b]) {
+        if (activeCount[b] > 0) flushBin(b);
+      } else if (seenGap[b]) {
+        if (activeCount[b] > 0 && row.yMin - activeYEnd[b] > pageH * 0.14) {
+          flushBin(b);
+        }
+        if (activeCount[b] === 0) activeYStart[b] = row.yMin;
+        activeYEnd[b] = row.yMax;
+        activeCount[b]++;
+      }
+    }
+  }
+  for (let b = minBin; b <= maxBin; b++) flushBin(b);
+
+  // Merge horizontally adjacent bins with overlapping vertical intervals into clean gutter strips `{ x, yStart, yEnd, votes }`
+  rawBinStreaks.sort((a, b) => a.bin - b.bin || a.yStart - b.yStart);
+  const clusters = [];
+  for (const s of rawBinStreaks) {
+    const match = clusters.find(
+      (c) =>
+        s.bin <= c.maxBin + 2 &&
+        Math.min(s.yEnd, c.yEnd) - Math.max(s.yStart, c.yStart) >= 20
+    );
+    if (match) {
+      match.maxBin = Math.max(match.maxBin, s.bin);
+      match.yStart = Math.min(match.yStart, s.yStart);
+      match.yEnd = Math.max(match.yEnd, s.yEnd);
+      match.votes = Math.max(match.votes, s.count);
+    } else {
+      clusters.push({ minBin: s.bin, maxBin: s.bin, yStart: s.yStart, yEnd: s.yEnd, votes: s.count });
     }
   }
 
-  const minSide = Math.min(bestLeft, bestRight);
-  const isTwoCol =
-    (bestPairs >= 4 && minSide >= 4) ||
-    (minSide >= 6 && bestCross <= Math.max(2, Math.floor(minSide * 0.35)));
+  const valleys = clusters
+    .filter((c) => (c.maxBin - c.minBin + 1) * STEP >= 6)
+    .map((c) => ({
+      x: ((c.minBin + c.maxBin) * 0.5) * STEP,
+      xMin: c.minBin * STEP,
+      xMax: (c.maxBin + 1) * STEP,
+      yStart: c.yStart,
+      yEnd: c.yEnd,
+      votes: c.votes
+    }));
 
-  return { isTwoCol, gutterX: bestGutter };
+  // Deduplicate overlapping gutters at the same vertical band within 10% of pageW (compare flush-right xMax!)
+  valleys.sort((a, b) => b.votes - a.votes);
+  const chosen = [];
+  for (const v of valleys) {
+    const overlapsSameBand = chosen.some(
+      (c) =>
+        Math.abs(c.xMax - v.xMax) < pageW * 0.1 &&
+        Math.min(c.yEnd, v.yEnd) - Math.max(c.yStart, v.yStart) > 20
+    );
+    if (!overlapsSameBand) chosen.push(v);
+  }
+  return chosen.sort((a, b) => a.xMax - b.xMax);
+}
+
+/**
+ * General N-Column Vertical Gutter Detector (supports 1, 2, 3, 4, 5, 6+ columns of equal OR unequal widths!).
+ * Deduplicates Y-rows and penalizes any unsplit internal side-by-side pairs inside a bucket so
+ * 4-col, 5-col, and 6-col layouts ALWAYS beat under-split 2-col or 3-col subsets!
+ */
+function detectPageColumns(bodyLines, pageW) {
+  const single = { colCount: 1, isTwoCol: false, gutters: [], colWidthsPct: [100] };
+  if (bodyLines.length < 8) return single;
+
+  // Evaluate a candidate sorted gutter array `gutters` (length k-1 -> k columns)
+  const evaluateGutterSet = (gutters) => {
+    const k = gutters.length + 1;
+    const buckets = Array.from({ length: k }, () => []);
+    let crossCount = 0;
+
+    for (const ln of bodyLines) {
+      let colIdx = -1;
+      for (let c = 0; c < k; c++) {
+        const leftBound = c === 0 ? -Infinity : gutters[c - 1] - 4;
+        const rightBound = c === k - 1 ? Infinity : gutters[c] + 4;
+        if (ln.x >= leftBound && ln.right <= rightBound) {
+          colIdx = c;
+          break;
+        }
+      }
+      if (colIdx < 0) crossCount++;
+      else buckets[colIdx].push(ln);
+    }
+
+    // Validate every column has enough genuine prose lines (reject 1-word acronym/number columns!)
+    const minLinesPerCol = k === 2 ? 4 : 3;
+    let minColCount = Infinity;
+    for (let c = 0; c < k; c++) {
+      const col = buckets[c];
+      if (col.length < minLinesPerCol) return null;
+      minColCount = Math.min(minColCount, col.length);
+
+      const widths = col.map((l) => l.width).sort((a, b) => a - b);
+      const p75W = widths[Math.min(widths.length - 1, Math.floor(widths.length * 0.75))];
+      const avgWords = col.reduce((s, l) => s + l.text.trim().split(/\s+/).length, 0) / col.length;
+      if (p75W < pageW * 0.082 || avgWords < 1.55) return null;
+    }
+
+    // Verify EVERY adjacent column pair shares real deduplicated side-by-side visual Y rows
+    let totalAdjPairs = 0;
+    let minAdjPairs = Infinity;
+    for (let c = 0; c < k - 1; c++) {
+      const leftCol = buckets[c];
+      const rightCol = buckets[c + 1];
+      const matchedRows = new Set();
+      for (const l of leftCol) {
+        if (rightCol.some((r) => Math.abs(l.y - r.y) <= 14 && r.x - l.right >= 4)) {
+          matchedRows.add(Math.round(l.y / 12));
+        }
+      }
+      const pairs = matchedRows.size;
+      totalAdjPairs += pairs;
+      minAdjPairs = Math.min(minAdjPairs, pairs);
+    }
+
+    // Count unsplit internal side-by-side pairs INSIDE each bucket (proof a column gutter was missed!)
+    let internalColPairs = 0;
+    for (const col of buckets) {
+      const seenInternalRows = new Set();
+      for (let i = 0; i < col.length; i++) {
+        for (let j = i + 1; j < col.length; j++) {
+          if (Math.abs(col[i].y - col[j].y) <= 12 && (col[j].x > col[i].right + 8 || col[i].x > col[j].right + 8)) {
+            seenInternalRows.add(Math.round(col[i].y / 12));
+            break;
+          }
+        }
+      }
+      internalColPairs += seenInternalRows.size;
+    }
+
+    if (k === 2) {
+      const valid2 =
+        (minAdjPairs >= 4 && minColCount >= 4) ||
+        (minColCount >= 6 && crossCount <= Math.max(2, Math.floor(minColCount * 0.35)));
+      if (!valid2) return null;
+    } else {
+      if (minAdjPairs < 3) return null;
+      if (crossCount > Math.max(4, Math.floor(totalAdjPairs * 0.85))) return null;
+    }
+
+    const totalPlaced = buckets.reduce((s, b) => s + b.length, 0);
+    const score =
+      totalAdjPairs * 5.0 +
+      totalPlaced * 0.9 -
+      crossCount * 1.6 -
+      internalColPairs * 14.0 +
+      (k > 2 ? minAdjPairs * 2.0 : 0);
+    return { colCount: k, gutters, score, buckets, totalAdjPairs, minAdjPairs, internalColPairs };
+  };
+
+  // Scan candidate gutter X positions across [15%..85%] of page width
+  const startX = Math.floor(pageW * 0.15);
+  const endX = Math.ceil(pageW * 0.85);
+  const profile = [];
+
+  for (let gx = startX; gx <= endX; gx += 3) {
+    let pairs = 0;
+    let cross = 0;
+    const leftNear = [];
+    const rightNear = [];
+    for (const ln of bodyLines) {
+      if (ln.right <= gx + 4) leftNear.push(ln);
+      else if (ln.x >= gx - 4) rightNear.push(ln);
+      else cross++;
+    }
+    for (const l of leftNear) {
+      if (rightNear.some((r) => Math.abs(l.y - r.y) <= 14 && r.x - l.right >= 5)) pairs++;
+    }
+    const localScore = pairs >= 3 ? pairs * 4 + Math.min(leftNear.length, rightNear.length) - cross * 1.5 : -Infinity;
+    profile.push({ gx, pairs, cross, localScore });
+  }
+
+  // Extract separated local peak gutters (minimum column span >= 11.5% of pageW -> supports up to 6-7 columns)
+  const minPeakSep = pageW * 0.115;
+  const candidatePeaks = [];
+  for (let i = 0; i < profile.length; i++) {
+    const p = profile[i];
+    if (p.localScore <= 0) continue;
+    let isLocalMax = true;
+    for (let j = Math.max(0, i - 6); j <= Math.min(profile.length - 1, i + 6); j++) {
+      if (profile[j].localScore > p.localScore) {
+        isLocalMax = false;
+        break;
+      }
+    }
+    if (isLocalMax) candidatePeaks.push(p);
+  }
+
+  // Non-maximum suppression within minPeakSep
+  candidatePeaks.sort((a, b) => b.localScore - a.localScore);
+  const topPeaks = [];
+  for (const pk of candidatePeaks) {
+    if (topPeaks.some((t) => Math.abs(t.gx - pk.gx) < minPeakSep)) continue;
+    topPeaks.push(pk);
+    if (topPeaks.length >= 6) break;
+  }
+
+  // Also ensure the classic centered 2-column gutter [42%..58%] is always tested cleanly
+  let bestCenter2 = null;
+  for (const p of profile) {
+    if (p.gx >= pageW * 0.42 && p.gx <= pageW * 0.58 && p.localScore > (bestCenter2?.localScore ?? -Infinity)) {
+      bestCenter2 = p;
+    }
+  }
+
+  let bestEval = null;
+  const trySet = (gArr) => {
+    const sortedG = [...gArr].sort((a, b) => a - b);
+    for (let i = 1; i < sortedG.length; i++) {
+      if (sortedG[i] - sortedG[i - 1] < minPeakSep) return;
+    }
+    const ev = evaluateGutterSet(sortedG);
+    if (ev && (!bestEval || ev.score > bestEval.score)) {
+      bestEval = ev;
+    }
+  };
+
+  if (bestCenter2) trySet([bestCenter2.gx]);
+
+  // Evaluate subsets of topPeaks (size 1 up to min(5, topPeaks.length) => 2..6 columns!)
+  const peakXs = topPeaks.map((p) => p.gx);
+  const maxK = Math.min(5, peakXs.length);
+  const buildSubsets = (startIdx, chosen) => {
+    if (chosen.length >= 1) trySet(chosen);
+    if (chosen.length >= maxK) return;
+    for (let i = startIdx; i < peakXs.length; i++) {
+      chosen.push(peakXs[i]);
+      buildSubsets(i + 1, chosen);
+      chosen.pop();
+    }
+  };
+  buildSubsets(0, []);
+
+  if (!bestEval) return single;
+
+  // Compute clean proportional column widths (snap near-uniform columns within +-5.5% to exact equal shares)
+  const contentLeft = Math.min(...bodyLines.map((l) => l.x));
+  const contentRight = Math.max(...bodyLines.map((l) => l.right));
+  const span = Math.max(100, contentRight - contentLeft);
+  const edges = [contentLeft, ...bestEval.gutters, contentRight];
+  const rawPcts = [];
+  for (let i = 0; i < edges.length - 1; i++) {
+    rawPcts.push(((edges[i + 1] - edges[i]) / span) * 100);
+  }
+  const equalPct = 100 / bestEval.colCount;
+  const isNearEqual = rawPcts.every((pct) => Math.abs(pct - equalPct) <= 5.5);
+  const colWidthsPct = isNearEqual
+    ? Array.from({ length: bestEval.colCount }, () => Math.round(equalPct * 10) / 10)
+    : rawPcts.map((pct) => Math.max(12, Math.round(pct * 10) / 10));
+
+  return {
+    colCount: bestEval.colCount,
+    isTwoCol: bestEval.colCount >= 2,
+    gutters: bestEval.gutters,
+    colWidthsPct
+  };
 }
 
 /* ==========================================================================
@@ -666,8 +960,8 @@ const REF_TAG_ONLY_RE = /^\[\d{1,3}\]$/;
 const REF_HEADING_RE = /^(\d+(\.\d+)*\.?\s*)?(References|Bibliography|Works\s+Cited|Reference\s+List|Tài\s+liệu\s+tham\s+khảo|参\s*考\s*文\s*献)\s*$/i;
 const ENDNOTES_HEADING_RE = /^(Endnotes|Notes|Footnotes|Appendix|Appendices|Phụ\s+lục|Chú\s+thích)\b/i;
 const REF_START_RE = /^(\[\d{1,3}\]\s+|\d{1,3}\.\s+[A-ZÀ-Ỹ]|[A-ZÀ-Ỹ][A-Za-zÀ-ỹ'’\-]+,\s+[A-Z]\.|[-—–]{2,}\.\s*\d{4})/;
-const FIG_CAPTION_RE = /^(Figure|Fig\.|Chart|Diagram|图\s*\d+|Hình)\s*\d*[.:：]?/i;
-const TABLE_CAPTION_RE = /^(Table|表\s*\d+|Bảng)\s*\d*[.:：]?/i;
+const FIG_CAPTION_RE = /^(?:(?:Figure|Fig\.?|Chart|Diagram|Hình)\s+\d+(?:\.\d+)*|图\s*\d+)(?:\s*[.:：\-–—]|\s+|$)/;
+const TABLE_CAPTION_RE = /^(?:(?:Table|Bảng)\s+\d+(?:\.\d+)*|表\s*\d+)(?:\s*[.:：\-–—]|\s+|$)/;
 
 function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas, pagePixels, imageRegions, initialInRefs, docTag = '', totalPages = 1) {
   const pageW = Math.round(viewport.width);
@@ -712,8 +1006,35 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     }
   }
 
-  // Unconditionally detect pure vector publisher logos in Page 1 top-right header (e.g. "Hans 汉斯", "JWEEP")
-  if (pageNum === 1 && !headerLogoUrl) {
+  // Compute raw Page 1 first-title Y BEFORE scanning for a publisher top-right header logo,
+  // so tight-margin papers whose title starts near the top NEVER get body text mistaken for a publisher logo!
+  let rawPage1TitleY = pageH;
+  if (pageNum === 1) {
+    const rawSizes = [];
+    for (const item of textContent.items || []) {
+      if (!item.str || item.str.trim().length < 8) continue;
+      const tx = window.pdfjsLib.Util.transform(viewport.transform, item.transform);
+      rawSizes.push(Math.max(7, Math.hypot(tx[0], tx[1])));
+    }
+    rawSizes.sort((a, b) => a - b);
+    const rawMedianFs = rawSizes.length ? rawSizes[Math.floor(rawSizes.length / 2)] : Math.max(12, viewport.scale * 10);
+    for (const item of textContent.items || []) {
+      const trimmedIt = (item.str || '').trim();
+      if (trimmedIt.length < 10) continue;
+      const tx = window.pdfjsLib.Util.transform(viewport.transform, item.transform);
+      const fs = Math.max(7, Math.hypot(tx[0], tx[1]));
+      const ix = tx[4];
+      const iy = tx[5] - fs * 0.88;
+      // Ignore right-side journal logo wordmarks (e.g. "JWEEP", "Hans 汉斯" at x > 55%) when locating main title Y!
+      if (ix < pageW * 0.55 && iy >= 0 && iy < pageH * 0.36 && fs >= rawMedianFs * 1.32) {
+        rawPage1TitleY = Math.min(rawPage1TitleY, iy);
+      }
+    }
+  }
+  const page1HeaderMaxY = Math.min(pageH * 0.145, rawPage1TitleY - 6);
+
+  // Unconditionally detect pure vector publisher logos in Page 1 top-right header (strictly ABOVE Page 1 title!)
+  if (pageNum === 1 && !headerLogoUrl && page1HeaderMaxY >= 36) {
     // Find rightmost edge of left-side masthead text so we never accidentally clip masthead text into the logo
     let leftMastheadRight = pageW * 0.58;
     for (const item of textContent.items || []) {
@@ -723,7 +1044,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       const ix = tx[4];
       const iy = tx[5] - fs * 0.88;
       const iw = Math.max(2, (item.width || 0) * viewport.scale);
-      if (iy >= 8 && iy < pageH * 0.145 && ix < pageW * 0.56) {
+      if (iy >= 8 && iy < page1HeaderMaxY && ix < pageW * 0.56) {
         leftMastheadRight = Math.max(leftMastheadRight, Math.min(pageW * 0.68, ix + iw));
       }
     }
@@ -732,7 +1053,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       pageW,
       pageH,
       14,
-      pageH * 0.145,
+      page1HeaderMaxY,
       Math.max(pageW * 0.62, leftMastheadRight + 12),
       pageW - 14
     );
@@ -769,7 +1090,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     ) {
       continue;
     }
-    if (pageNum === 1 && x > pageW * 0.66 && y < pageH * 0.145) {
+    if (pageNum === 1 && headerLogoBox && x > pageW * 0.66 && y < page1HeaderMaxY) {
       continue;
     }
 
@@ -799,6 +1120,26 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     });
   }
 
+  // Pre-scan vertically-scoped white-space channels across arbitrary N columns so Step 1 NEVER merges text across ANY column gutter!
+  // Uses exact [xMin, xMax] interval (including the flush-left edge `xMax` of the next column!) so even the longest line of a ragged-right column is 100% blocked!
+  const preLineGutters = detectPreLineGutters(rawItems, pageW, pageH);
+  const spansCrossAnyGutter = (leftBox, rightBox, horizGap, minFs) => {
+    const cy = ((leftBox.y + leftBox.bottom) + (rightBox.y + rightBox.bottom)) * 0.25;
+    if (
+      horizGap > Math.min(8, minFs * 0.65) &&
+      preLineGutters.some(
+        (g) =>
+          cy >= g.yStart - 24 &&
+          cy <= g.yEnd + 24 &&
+          leftBox.right <= g.xMax + 3 &&
+          rightBox.x >= Math.max(g.xMin - 2, g.xMax - 10)
+      )
+    ) {
+      return true;
+    }
+    return leftBox.right < pageW * 0.485 && rightBox.x > pageW * 0.505 && horizGap > 18;
+  };
+
   // Step 1: Assemble horizontal line segments (symmetric left+right matching so inline superscripts & ZapfDingbats bullets NEVER detach!)
   const SUP_TOKEN_RE = /^[\d,\s✉*†‡]+$/;
   const sorted = [...rawItems].sort((a, b) => {
@@ -812,7 +1153,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
   for (const item of sorted) {
     const isTinySup = SUP_TOKEN_RE.test(item.str.trim()) && item.width < 46;
     let matchedLine = null;
-    for (let i = lines.length - 1; i >= Math.max(0, lines.length - 28); i--) {
+    for (let i = lines.length - 1; i >= Math.max(0, lines.length - 36); i--) {
       const ln = lines[i];
       const isBulletAttach = item.isBulletGlyph || ln.startsWithBulletGlyphOnly;
       const yTol =
@@ -839,9 +1180,13 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
           ? Math.max(Math.max(item.fontSize, ln.fontSize) * 3.4, 44)
           : Math.max(Math.max(item.fontSize, ln.fontSize) * 2.45, 32);
 
-      // Guard against bridging across a real 2-column center gutter
-      const crossesPageMiddleGutter = leftBox.right < pageW * 0.485 && rightBox.x > pageW * 0.505 && horizGap > 18;
-      if (!crossesPageMiddleGutter && horizGap >= -Math.min(item.fontSize, ln.fontSize) * 0.65 && horizGap <= maxGap) {
+      // Guard against bridging across ANY multi-column gutter (2, 3, 4, 5, 6+ columns!) — never block bullet/ref-tag attachments!
+      const crossesColumnGutter =
+        !isBulletAttach &&
+        !item.isRefTagOnly &&
+        !ln.startsWithRefTagOnly &&
+        spansCrossAnyGutter(leftBox, rightBox, horizGap, Math.min(item.fontSize, ln.fontSize));
+      if (!crossesColumnGutter && horizGap >= -Math.min(item.fontSize, ln.fontSize) * 0.65 && horizGap <= maxGap) {
         if (
           horizGap > 2 &&
           hasVerticalBorderBetween(pagePixels, pageW, pageH, leftBox.right, rightBox.x, Math.min(ln.y, item.y), Math.max(ln.bottom, item.bottom))
@@ -916,7 +1261,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       const containedInside =
         (b.x >= a.x - 4 && b.right <= a.right + 4) ||
         (a.x >= b.x - 4 && a.right <= b.right + 4);
-      const crossesMid = !containedInside && leftBox.right < pageW * 0.485 && rightBox.x > pageW * 0.505 && gap > 18;
+      const crossesMid = !containedInside && spansCrossAnyGutter(leftBox, rightBox, gap, Math.min(a.fontSize, b.fontSize));
       const maxGap = Math.max(Math.max(a.fontSize, b.fontSize) * 2.45, 32);
       if (containedInside || (!crossesMid && gap >= -Math.min(a.fontSize, b.fontSize) * 0.65 && gap <= maxGap)) {
         if (!containedInside && gap > 2 && hasVerticalBorderBetween(pagePixels, pageW, pageH, leftBox.right, rightBox.x, Math.min(a.y, b.y), Math.max(a.bottom, b.bottom))) {
@@ -1004,12 +1349,14 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     );
     if (hasRasterAbove) continue;
 
-    // Find bottom of last normal (non-diagram) left-aligned prose/heading line above this Figure caption
+    // Find bottom of last normal (non-diagram) body prose/heading line above this Figure caption (across ANY column!)
     let proseBottomAbove = pageH * 0.08;
     for (const ln of lines) {
-      if (ln.y >= cap.y - 8 || ln.y <= pageH * 0.08) continue;
-      const isDiagramNode = (ln.bgSat >= 14 && ln.width < pageW * 0.68) || (ln.x > pageW * 0.22 && ln.width < pageW * 0.55);
-      if (!isDiagramNode && (ln.x < pageW * 0.24 || ln.width > pageW * 0.55) && ln.bottom > proseBottomAbove) {
+      if (ln.y >= cap.y - 8 || ln.y <= pageH * 0.05) continue;
+      const isDiagramNode =
+        (ln.bgSat >= 14 && ln.width < pageW * 0.68) ||
+        (ln.x > pageW * 0.22 && ln.width < pageW * 0.55 && ln.text.length < 22 && !/[.?!]$/.test(ln.text));
+      if (!isDiagramNode && (ln.x < pageW * 0.24 || ln.width > pageW * 0.55 || ln.text.length >= 22) && ln.bottom > proseBottomAbove) {
         proseBottomAbove = ln.bottom;
       }
     }
@@ -1126,29 +1473,103 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     dotLeaderLines >= 4 ||
     rightPageNums >= 6;
 
-  // Dynamic white-gutter 2-column detection (works accurately even when right col starts at x=50% like Page 2!)
+  // General N-Column white-gutter detection (supports 1, 2, 3, 4, 5, 6+ columns AND mixed-column bands on the same page!)
   const midBodyLines = proseLines.filter((ln) => ln.y > pageH * 0.085 && ln.y < pageH * 0.90 && ln.text.length > 4);
-  const { isTwoCol: detectedTwoCol, gutterX } = isTocPage
-    ? { isTwoCol: false, gutterX: pageW * 0.5 }
-    : findColumnGutter(midBodyLines, pageW);
-  const isTwoCol = detectedTwoCol;
+  const pageColInfo = isTocPage
+    ? { colCount: 1, isTwoCol: false, gutters: [], colWidthsPct: [100] }
+    : detectPageColumns(midBodyLines, pageW);
+
+  // Also check if wide full-width figures/tables divide the page into sections with DIFFERENT column counts (e.g. 2-col above, 3-col below!)
+  const wideMediaDividers = [];
+  for (const r of bodyFigureRegions) {
+    if (r.w >= pageW * 0.54) wideMediaDividers.push({ y: r.y, bottom: r.bottom });
+  }
+  for (const t of nativeTableBlocks) {
+    if (t.right - t.x >= pageW * 0.54) wideMediaDividers.push({ y: t.y, bottom: t.bottom });
+  }
+  wideMediaDividers.sort((a, b) => a.y - b.y);
+
+  // Build vertical slices between wide media dividers and detect each slice's exact column grid independently when appropriate
+  const verticalSlices = [];
+  if (!isTocPage && wideMediaDividers.length > 0) {
+    let cursorY = 0;
+    for (const div of wideMediaDividers) {
+      if (div.y - cursorY >= pageH * 0.14) {
+        const sliceLines = midBodyLines.filter((ln) => ln.y >= cursorY && ln.bottom <= div.y + 4);
+        const sliceInfo = detectPageColumns(sliceLines, pageW);
+        verticalSlices.push({ y: cursorY, bottom: div.y, colInfo: sliceInfo.colCount >= 2 ? sliceInfo : pageColInfo });
+      }
+      cursorY = Math.max(cursorY, div.bottom);
+    }
+    if (pageH - cursorY >= pageH * 0.14) {
+      const sliceLines = midBodyLines.filter((ln) => ln.y >= cursorY && ln.bottom <= pageH);
+      const sliceInfo = detectPageColumns(sliceLines, pageW);
+      verticalSlices.push({ y: cursorY, bottom: pageH, colInfo: sliceInfo.colCount >= 2 ? sliceInfo : pageColInfo });
+    }
+  }
+  if (verticalSlices.length === 0) {
+    verticalSlices.push({ y: 0, bottom: pageH, colInfo: pageColInfo });
+  }
+
+  const maxPageCols = Math.max(pageColInfo.colCount, ...verticalSlices.map((s) => s.colInfo.colCount));
+  const isMultiCol = maxPageCols >= 2;
+  const isTwoCol = isMultiCol;
+
+  const getSliceColInfoAtY = (cy) => {
+    for (const sl of verticalSlices) {
+      if (cy >= sl.y - 4 && cy <= sl.bottom + 4) return sl.colInfo;
+    }
+    return pageColInfo;
+  };
+
+  // Helper: determine if an element [x, right] spans across multiple columns (full-width barrier) or sits in a single column index
+  const classifyBoxColumn = (x, right, width, colInfo) => {
+    if (!colInfo || colInfo.colCount < 2) return { isFull: true, colIdx: -1 };
+    const gutters = colInfo.gutters;
+    const maxSingleColW = pageW * Math.min(0.54, (1 / colInfo.colCount) * 1.32);
+    const crossesGutter = gutters.some((gx) => x < gx - 16 && right > gx + 16);
+    if (width > maxSingleColW || crossesGutter) return { isFull: true, colIdx: -1 };
+
+    // Assign to the column whose interval contains the box's horizontal center
+    const cx = (x + right) * 0.5;
+    for (let c = 0; c < gutters.length; c++) {
+      if (cx < gutters[c]) return { isFull: false, colIdx: c };
+    }
+    return { isFull: false, colIdx: gutters.length };
+  };
+
+  // Compute early body font size & Page 1 title baseline so large titles are ALWAYS full-width barriers and masthead never steals post-title text!
+  const earlyBodySizes = proseLines.filter((ln) => ln.text.length > 25 && !ln.isBold).map((ln) => ln.fontSize).sort((a, b) => a - b);
+  const earlyMedianFs = earlyBodySizes.length ? earlyBodySizes[Math.floor(earlyBodySizes.length / 2)] : Math.max(12, viewport.scale * 10);
+  const page1TitleLines = pageNum === 1
+    ? proseLines.filter((ln) => ln.y < pageH * 0.36 && ln.fontSize >= earlyMedianFs * 1.32 && !/^\|\s*[A-Z]{3,}/.test(ln.text))
+    : [];
+  const page1FirstTitleY = page1TitleLines.length ? Math.min(...page1TitleLines.map((l) => l.y)) : pageH;
 
   // Build strictly ordered alternating vertical bands:
   //   Even bands (0, 2, 4, ...): Full-width regions (titles, wide tables/figures, single-col copyright blocks)
-  //   Odd bands  (1, 3, 5, ...): True 2-column regions where right-column content actually sits beside left-column content
-  // This guarantees short last lines of full-width paragraphs NEVER shrink into a half-width left column!
+  //   Odd bands  (1, 3, 5, ...): True N-column regions where non-first columns (colIdx >= 1) actually sit beside col 0
+  // This guarantees short last lines of full-width paragraphs NEVER shrink into a single narrow column!
   const structuralBarriers = [];
-  const rightColBands = [];
-  if (isTwoCol) {
+  const multiColBands = [];
+  if (isMultiCol) {
     for (const r of bodyFigureRegions) {
-      if (r.w >= pageW * 0.54) structuralBarriers.push({ y: r.y, bottom: r.bottom });
+      const ci = getSliceColInfoAtY((r.y + r.bottom) * 0.5);
+      if (classifyBoxColumn(r.x, r.x + r.w, r.w, ci).isFull) {
+        structuralBarriers.push({ y: r.y, bottom: r.bottom });
+      }
     }
     for (const t of nativeTableBlocks) {
-      if ((t.right - t.x) >= pageW * 0.54) structuralBarriers.push({ y: t.y, bottom: t.bottom });
+      const ci = getSliceColInfoAtY((t.y + t.bottom) * 0.5);
+      if (classifyBoxColumn(t.x, t.right, t.right - t.x, ci).isFull) {
+        structuralBarriers.push({ y: t.y, bottom: t.bottom });
+      }
     }
     for (const ln of proseLines) {
-      if (ln.y < pageH * 0.072 || ln.y > pageH * 0.915) continue;
-      if (ln.width > pageW * 0.54 || (ln.x < gutterX - 18 && ln.right > gutterX + 18)) {
+      if (ln.y < pageH * 0.045 || ln.y > pageH * 0.915) continue;
+      const ci = getSliceColInfoAtY((ln.y + ln.bottom) * 0.5);
+      const isPage1TitleLine = pageNum === 1 && ln.y < pageH * 0.32 && ln.fontSize >= earlyMedianFs * 1.32;
+      if (isPage1TitleLine || classifyBoxColumn(ln.x, ln.right, ln.width, ci).isFull) {
         structuralBarriers.push({ y: ln.y, bottom: ln.bottom });
       }
     }
@@ -1164,32 +1585,40 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       }
     }
 
-    const rightBoxes = [];
+    // Gather all boxes belonging to any non-first column (colIdx >= 1) so we know EXACTLY which vertical intervals are multi-column
+    const secondaryColBoxes = [];
     for (const ln of proseLines) {
-      if (ln.y < pageH * 0.072 || ln.y > pageH * 0.915) continue;
-      if (ln.x >= gutterX - 12 && ln.width <= pageW * 0.54) {
-        rightBoxes.push({ y: ln.y, bottom: ln.bottom });
+      if (ln.y < pageH * 0.045 || ln.y > pageH * 0.915) continue;
+      const isPage1TitleLine = pageNum === 1 && ln.y < pageH * 0.32 && ln.fontSize >= earlyMedianFs * 1.32;
+      if (isPage1TitleLine) continue;
+      const ci = getSliceColInfoAtY((ln.y + ln.bottom) * 0.5);
+      const cls = classifyBoxColumn(ln.x, ln.right, ln.width, ci);
+      if (!cls.isFull && cls.colIdx >= 1) {
+        secondaryColBoxes.push({ y: ln.y, bottom: ln.bottom, colInfo: ci });
       }
     }
     for (const r of bodyFigureRegions) {
-      if (r.x >= gutterX - 12 && r.w < pageW * 0.54) {
-        rightBoxes.push({ y: r.y, bottom: r.bottom });
+      const ci = getSliceColInfoAtY((r.y + r.bottom) * 0.5);
+      const cls = classifyBoxColumn(r.x, r.x + r.w, r.w, ci);
+      if (!cls.isFull && cls.colIdx >= 1) {
+        secondaryColBoxes.push({ y: r.y, bottom: r.bottom, colInfo: ci });
       }
     }
-    rightBoxes.sort((a, b) => a.y - b.y);
-    for (const rb of rightBoxes) {
-      const prev = rightColBands[rightColBands.length - 1];
+    secondaryColBoxes.sort((a, b) => a.y - b.y);
+    for (const sb of secondaryColBoxes) {
+      const prev = multiColBands[multiColBands.length - 1];
       const crossesBarrier =
         prev &&
-        mergedBarriers.some((br) => br.y > prev.bottom - 4 && br.bottom < rb.y + 4);
-      if (prev && !crossesBarrier && rb.y - prev.bottom <= pageH * 0.18) {
-        prev.bottom = Math.max(prev.bottom, rb.bottom);
+        mergedBarriers.some((br) => br.y > prev.bottom - 4 && br.bottom < sb.y + 4);
+      const sameColGrid = prev && prev.colInfo.colCount === sb.colInfo.colCount;
+      if (prev && sameColGrid && !crossesBarrier && sb.y - prev.bottom <= pageH * 0.18) {
+        prev.bottom = Math.max(prev.bottom, sb.bottom);
       } else {
-        rightColBands.push({ y: rb.y, bottom: rb.bottom });
+        multiColBands.push({ y: sb.y, bottom: sb.bottom, colInfo: sb.colInfo });
       }
     }
-    // Pad each true 2-column band gently, strictly clamped so it never overlaps any full-width barrier
-    for (const band of rightColBands) {
+    // Pad each true multi-column band gently, strictly clamped so it never overlaps any full-width barrier
+    for (const band of multiColBands) {
       let topLimit = 0;
       let botLimit = pageH;
       for (const br of mergedBarriers) {
@@ -1201,26 +1630,42 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     }
   }
 
-  // Assign each element a deterministic (bandIndex, colZone: 'full' | 'left' | 'right')!
+  // Assign each element a deterministic (bandIndex, colZone, colIndex, colCount, colWidthsPct, colOrder)
   const assignBandAndCol = (x, right, y, bottom, width) => {
-    if (!isTwoCol || rightColBands.length === 0) return { bandIndex: 0, colZone: 'full', colOrder: 0 };
-    const isFullWidth = width > pageW * 0.54 || (x < gutterX - 18 && right > gutterX + 18);
+    if (!isMultiCol || multiColBands.length === 0) {
+      return { bandIndex: 0, colZone: 'full', colIndex: -1, colCount: 1, colWidthsPct: [100], colOrder: 0 };
+    }
     const cy = (y + bottom) * 0.5;
 
-    for (let i = 0; i < rightColBands.length; i++) {
-      const rb = rightColBands[i];
-      if (cy < rb.y) {
-        return { bandIndex: i * 2, colZone: 'full', colOrder: 0 };
+    for (let i = 0; i < multiColBands.length; i++) {
+      const mb = multiColBands[i];
+      if (cy < mb.y) {
+        return { bandIndex: i * 2, colZone: 'full', colIndex: -1, colCount: 1, colWidthsPct: [100], colOrder: 0 };
       }
-      if (cy <= rb.bottom) {
-        if (isFullWidth) {
-          return { bandIndex: cy < (rb.y + rb.bottom) * 0.5 ? i * 2 : i * 2 + 2, colZone: 'full', colOrder: 0 };
+      if (cy <= mb.bottom) {
+        const cls = classifyBoxColumn(x, right, width, mb.colInfo);
+        if (cls.isFull) {
+          const fullIdx = cy < (mb.y + mb.bottom) * 0.5 ? i * 2 : i * 2 + 2;
+          return { bandIndex: fullIdx, colZone: 'full', colIndex: -1, colCount: 1, colWidthsPct: [100], colOrder: 0 };
         }
-        const colZone = right <= gutterX + 14 ? 'left' : x >= gutterX - 14 ? 'right' : 'full';
-        return { bandIndex: i * 2 + 1, colZone, colOrder: colZone === 'left' ? 1 : colZone === 'right' ? 2 : 0 };
+        const colZone =
+          mb.colInfo.colCount === 2
+            ? cls.colIdx === 0
+              ? 'left'
+              : 'right'
+            : `col-${cls.colIdx}`;
+        return {
+          bandIndex: i * 2 + 1,
+          colZone,
+          colIndex: cls.colIdx,
+          colCount: mb.colInfo.colCount,
+          colWidthsPct: mb.colInfo.colWidthsPct,
+          colOrder: cls.colIdx + 1,
+          bandColInfo: mb.colInfo
+        };
       }
     }
-    return { bandIndex: rightColBands.length * 2, colZone: 'full', colOrder: 0 };
+    return { bandIndex: multiColBands.length * 2, colZone: 'full', colIndex: -1, colCount: 1, colWidthsPct: [100], colOrder: 0 };
   };
 
   proseLines.sort((a, b) => a.y - b.y || a.x - b.x);
@@ -1228,7 +1673,11 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     const bc = assignBandAndCol(ln.x, ln.right, ln.y, ln.bottom, ln.width);
     ln.bandIndex = bc.bandIndex;
     ln.colZone = bc.colZone;
-    ln.zone = bc.bandIndex * 4 + bc.colOrder;
+    ln.colIndex = bc.colIndex;
+    ln.colCount = bc.colCount;
+    ln.colWidthsPct = bc.colWidthsPct;
+    ln.bandColInfo = bc.bandColInfo || null;
+    ln.zone = bc.bandIndex * 16 + bc.colOrder;
   }
   proseLines.sort((a, b) => a.zone - b.zone || a.y - b.y || a.x - b.x);
 
@@ -1252,8 +1701,12 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
   for (const ln of proseLines) {
     if (!ln.text) continue;
 
-    // Running page header on Pages 2+ (y < 6.8%)
-    if (pageNum > 1 && ln.y < pageH * 0.068) {
+    // Running page header on Pages 2+ (y < 6.8%) — NEVER swallow large bold section headings on tight-margin multi-col pages!
+    if (
+      pageNum > 1 &&
+      ln.y < pageH * 0.068 &&
+      !(ln.isBold && ln.fontSize >= earlyMedianFs * 1.05 && /^\d+(?:\.\d+)*\.?\s+[A-ZÀ-Ỹ]/.test(ln.text))
+    ) {
       runningHeader = runningHeader ? `${runningHeader}  ${ln.text}` : ln.text;
       continue;
     }
@@ -1264,8 +1717,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       continue;
     }
 
-    // Page 1 journal masthead (top-left above horizontal bar, y < 13%) — only when NOT a giant cover title!
-    if (pageNum === 1 && ln.y < pageH * 0.125 && ln.fontSize < 22) {
+    // Page 1 journal masthead (strictly ABOVE Page 1's main title, y < 12.5%) — never steals authors or headings below title!
+    if (pageNum === 1 && ln.y < pageH * 0.125 && ln.y < page1FirstTitleY - 6 && ln.fontSize < 22) {
       journalMastheadLines.push(ln);
       continue;
     }
@@ -1397,11 +1850,20 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         !isTrulyCenteredShortLine &&
         ln.x > prevBodyLeft + Math.max(15, prev.fontSize * 0.95);
 
-      const colRightEdge = isTwoCol && prev.colZone === 'left' ? gutterX - 8 : pageBodyRight;
+      // Column-aware right margin for ANY column index (1, 2, 3, 4, 5, 6+ columns!)
+      let colLeftEdge = pageW * 0.08;
+      let colRightEdge = pageBodyRight;
+      if (prev.colIndex >= 0 && prev.bandColInfo?.gutters?.length) {
+        const g = prev.bandColInfo.gutters;
+        colLeftEdge = prev.colIndex === 0 ? pageW * 0.06 : g[prev.colIndex - 1] + 4;
+        colRightEdge = prev.colIndex < g.length ? g[prev.colIndex] - 6 : pageBodyRight;
+      }
+      const colSpanW = Math.max(80, colRightEdge - colLeftEdge);
+      const shortLineSlack = Math.min(Math.max(38, prev.fontSize * 2.8), colSpanW * 0.28);
       const prevEndedParagraphShort =
         !prev.isBulletStart &&
         !prev.isBold &&
-        (prev.lastLineRight || prev.right) < colRightEdge - Math.max(38, prev.fontSize * 2.8) &&
+        (prev.lastLineRight || prev.right) < colRightEdge - shortLineSlack &&
         /[.?!]["”’)\]]*$/.test(prev.text) &&
         /^[A-ZÀ-Ỹ0-9"“(\[]/.test(ln.text);
 
@@ -1567,9 +2029,12 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       const bc = assignBandAndCol(fig.x, fig.x + fig.w, cropY, cropY + cropH, fig.w);
       pageItems.push({
         sortY: cropY,
-        sortZone: bc.bandIndex * 4 + bc.colOrder,
+        sortZone: bc.bandIndex * 16 + bc.colOrder,
         bandIndex: bc.bandIndex,
         colZone: bc.colZone,
+        colIndex: bc.colIndex,
+        colCount: bc.colCount,
+        colWidthsPct: bc.colWidthsPct,
         type: 'figure',
         source: '',
         translated: '',
@@ -1584,9 +2049,12 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     const bc = assignBandAndCol(tbl.x, tbl.right, tbl.y, tbl.bottom, tbl.right - tbl.x);
     pageItems.push({
       sortY: tbl.y,
-      sortZone: bc.bandIndex * 4 + bc.colOrder,
+      sortZone: bc.bandIndex * 16 + bc.colOrder,
       bandIndex: bc.bandIndex,
       colZone: bc.colZone,
+      colIndex: bc.colIndex,
+      colCount: bc.colCount,
+      colWidthsPct: bc.colWidthsPct,
       type: 'table',
       source: tbl.source,
       translated: tbl.source,
@@ -1634,6 +2102,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     } else if (
       pageNum === 1 &&
       foundPage1Title &&
+      (b.colIndex ?? -1) < 0 &&
       b.y < pageH * 0.38 &&
       b.fontSize < medianBodySize * 1.45 &&
       (b.isBold || (clean.length < 48 && !/(大学|学院|研究所|University|Faculty|Department|Institute|收稿日期|摘\s*要)/i.test(clean) && /[,，、]/.test(clean))) &&
@@ -1678,6 +2147,9 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       sortZone: b.zone || 0,
       bandIndex: b.bandIndex ?? 0,
       colZone: b.colZone || 'full',
+      colIndex: b.colIndex ?? -1,
+      colCount: b.colCount ?? 1,
+      colWidthsPct: b.colWidthsPct || null,
       type,
       refNumber,
       source: sourceText,
@@ -1694,7 +2166,11 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     const copyText = copyrightLines.map((l) => l.text).join(' ').replace(/\s+/g, ' ').trim();
     pageItems.push({
       sortY: pageH,
-      sortZone: 99,
+      sortZone: 9999,
+      bandIndex: 999,
+      colZone: 'full',
+      colIndex: -1,
+      colCount: 1,
       type: 'copyright',
       source: copyText,
       translated: '',
@@ -1725,8 +2201,12 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       hasIndent: Boolean(it.hasIndent),
       isAllCaps: it.type === 'section-tag',
       isTwoColPage: isTwoCol,
+      pageColCount: maxPageCols,
       bandIndex: it.bandIndex ?? 0,
       colZone: it.colZone || 'full',
+      colIndex: it.colIndex ?? -1,
+      colCount: it.colCount ?? 1,
+      ...(it.colWidthsPct && it.colCount >= 2 ? { colWidthsPct: it.colWidthsPct } : {}),
       ...(it.logoBoxPct ? { logoBoxPct: it.logoBoxPct } : {})
     }
   }));
@@ -1734,12 +2214,14 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
   return {
     blocks,
     isTwoCol,
+    colCount: maxPageCols,
     inReferences,
     pageMeta: {
       pageNum,
       runningHeader: runningHeader || '',
       runningFooterPage: runningFooterPage || `Trang ${pageNum}`,
-      isTwoCol
+      isTwoCol,
+      colCount: maxPageCols
     }
   };
 }
@@ -1760,7 +2242,7 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
   const pages = [];
   const allBlocks = [];
   const docTag = `${Date.now().toString(36).slice(-4)}${Math.random().toString(36).slice(2, 5)}`;
-  let twoColCount = 0;
+  let maxDocCols = 1;
   let inRefs = false;
   let serifChars = 0;
   let sansChars = 0;
@@ -1791,7 +2273,7 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
       else sansChars += item.str.length;
     }
 
-    const { blocks, isTwoCol, inReferences, pageMeta } = extractPageSemanticMirror(
+    const { blocks, isTwoCol, colCount, inReferences, pageMeta } = extractPageSemanticMirror(
       page,
       textContent,
       viewport,
@@ -1804,7 +2286,9 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
       maxPages
     );
     inRefs = inReferences;
-    if (isTwoCol) twoColCount++;
+    if ((colCount || (isTwoCol ? 2 : 1)) > maxDocCols) {
+      maxDocCols = colCount || (isTwoCol ? 2 : 1);
+    }
 
     const imageUrl = canvas.toDataURL('image/jpeg', 0.88);
     pages.push({
@@ -1825,14 +2309,18 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
     titleBlk?.source ||
     (file.name || 'Academic_Paper.pdf').replace(/\.pdf$/i, '').replace(/[+_-]+/g, ' ');
 
+  const sourceType = maxDocCols >= 3 ? 'pdf-multicol' : maxDocCols === 2 ? 'pdf-2col' : 'pdf';
+  const layoutLabel = maxDocCols >= 2 ? `${maxDocCols}-column` : 'single-column';
+
   return {
     title,
-    sourceType: twoColCount >= 1 ? 'pdf-2col' : 'pdf',
+    sourceType,
     sourceMeta: {
       fileName: file.name,
       pages: pdf.numPages,
       renderedPages: maxPages,
-      layout: twoColCount >= 1 ? '2-column' : 'single-column',
+      layout: layoutLabel,
+      maxCols: maxDocCols,
       docFontStyle,
       citationId: `PDF Chuẩn Xuất Bản (${pdf.numPages} trang)`,
       hasVisualPdf: true,
@@ -1841,7 +2329,8 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
         pageNum: pg.pageNum,
         runningHeader: pg.runningHeader || '',
         runningFooterPage: pg.runningFooterPage || `Trang ${pg.pageNum}`,
-        isTwoCol: Boolean(pg.isTwoCol)
+        isTwoCol: Boolean(pg.isTwoCol),
+        colCount: pg.colCount || (pg.isTwoCol ? 2 : 1)
       }))
     },
     pdfBytes: arrayBuffer,
@@ -1928,7 +2417,11 @@ export async function renderOriginalPdfVisualsFromBuffer(arrayBuffer, doc, onPro
     }
 
     const meta = savedPagesMeta.get(p);
-    const anyTwoCol = pBlocks.some((b) => b.pdfLayout?.isTwoColPage);
+    const maxBlkCols = pBlocks.reduce(
+      (m, b) => Math.max(m, b.pdfLayout?.pageColCount || b.pdfLayout?.colCount || (b.pdfLayout?.isTwoColPage ? 2 : 1)),
+      1
+    );
+    const colCount = meta?.colCount || (meta?.isTwoCol ? 2 : maxBlkCols);
     visualPages.push({
       pageNum: p,
       width: canvas.width,
@@ -1937,7 +2430,8 @@ export async function renderOriginalPdfVisualsFromBuffer(arrayBuffer, doc, onPro
       imageUrl: canvas.toDataURL('image/jpeg', 0.88),
       runningHeader: meta?.runningHeader || '',
       runningFooterPage: meta?.runningFooterPage || `Trang ${p}`,
-      isTwoCol: meta ? Boolean(meta.isTwoCol) : anyTwoCol
+      isTwoCol: colCount >= 2,
+      colCount
     });
   }
 
