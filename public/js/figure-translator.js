@@ -219,16 +219,17 @@ export async function composeTranslatedFigure(imageUrl, figTexts, fontFamily = '
     const style = f.italic ? 'italic ' : '';
     const cx = (x0 + x1) / 2;
     const align = f.align === 'left' ? 'left' : 'center';
-    const maxW = Math.min(W - 4, Math.max(boxW * 1.3, boxW + 16));
+    // Multi-line / left-aligned cell text must stay inside its own column; short centred labels may grow a little
+    const maxW = Math.min(W - 4, align === 'left' || boxH > baseFs * 1.9 ? boxW + 2 : Math.max(boxW * 1.25, boxW + 12));
 
     let fs = baseFs;
     let lines = [];
-    const minFs = baseFs * 0.62;
+    const minFs = baseFs * 0.55;
     for (;;) {
       ctx.font = `${style}${weight}${fs}px ${fontFamily}`;
       lines = wrapLines(ctx, f.translated, maxW);
       const lineH = fs * 1.14;
-      const fits = lines.length * lineH <= Math.max(boxH * 1.15, lineH) && lines.every((l) => ctx.measureText(l).width <= maxW);
+      const fits = lines.length * lineH <= Math.max(boxH * 1.05, lineH) && lines.every((l) => ctx.measureText(l).width <= maxW);
       if (fits || fs <= minFs) break;
       fs -= 0.5;
     }

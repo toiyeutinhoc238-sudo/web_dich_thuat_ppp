@@ -45,11 +45,59 @@ function makeBlockId(pageNum, idx, docTag = '') {
 }
 
 /**
+ * Splits every assembled text line back into cell-sized segments (by horizontal gaps / vertical borders), so words
+ * from neighbouring table columns or boxes that merely share a baseline are never fused into one label.
+ */
+function splitLinesIntoCellSegments(allLines, pagePixels = null, pageW = 0, pageH = 0) {
+  const segments = [];
+  for (const ln of allLines) {
+    const its = (ln.items || []).filter((it) => it.str && it.str.trim()).sort((a, b) => a.x - b.x);
+    if (its.length <= 1) {
+      segments.push(ln);
+      continue;
+    }
+    let cur = [its[0]];
+    const flush = () => {
+      const x = Math.min(...cur.map((i) => i.x));
+      const right = Math.max(...cur.map((i) => i.right));
+      const y = Math.min(...cur.map((i) => i.y));
+      const bottom = Math.max(...cur.map((i) => i.bottom));
+      segments.push({
+        ...ln,
+        origin: ln,
+        x,
+        right,
+        y,
+        bottom,
+        width: right - x,
+        height: bottom - y,
+        text: cur.map((i) => i.str).join('').replace(/\s+/g, ' ').trim()
+      });
+    };
+    for (let k = 1; k < its.length; k++) {
+      const prev = cur[cur.length - 1];
+      const it = its[k];
+      const fsz = Math.max(it.fontSize || 10, prev.fontSize || 10);
+      const gap = it.x - prev.right;
+      const border =
+        pagePixels && gap > 2 && hasVerticalBorderBetween(pagePixels, pageW, pageH, prev.right, it.x, Math.min(prev.y, it.y), Math.max(prev.bottom, it.bottom));
+      if (gap > fsz * 0.4 || border) {
+        flush();
+        cur = [it];
+      } else cur.push(it);
+    }
+    flush();
+  }
+  return segments;
+}
+
+/**
  * Collects the text labels that sit INSIDE a cropped figure/table image, merged into label groups
  * (multi-line labels become one phrase), with coordinates in the cropped image's pixel space.
  */
-function collectFigureTexts(allLines, origin, imgW, imgH) {
-  const inside = allLines
+function collectFigureTexts(allLines, origin, imgW, imgH, pagePixels = null, pageW = 0, pageH = 0) {
+  const segments = splitLinesIntoCellSegments(allLines, pagePixels, pageW, pageH);
+  const inside = segments
     .filter((ln) => {
       const cx = ln.x + ln.width * 0.5;
       const cy = ln.y + ln.height * 0.5;
@@ -63,8 +111,12 @@ function collectFigureTexts(allLines, origin, imgW, imgH) {
       const last = gr.lines[gr.lines.length - 1];
       const gap = ln.y - last.bottom;
       const sameSize = Math.abs((ln.fontSize || 0) - (last.fontSize || 0)) <= 1.5;
-      const aligned = Math.abs(ln.x - last.x) <= (ln.fontSize || 10) * 0.6 || Math.abs((ln.x + ln.right) / 2 - (last.x + last.right) / 2) <= (ln.fontSize || 10) * 0.8;
-      return sameSize && aligned && gap >= -3 && gap <= (ln.fontSize || 10) * 0.55;
+      const fsz = ln.fontSize || 10;
+      // Same cell/label only: shared left edge, or shared centre line (centred labels) — and a tight line gap.
+      const leftAligned = Math.abs(ln.x - last.x) <= fsz * 0.45;
+      const centred = Math.abs((ln.x + ln.right) / 2 - (last.x + last.right) / 2) <= fsz * 0.45 && Math.abs(ln.x - last.x) > fsz * 0.45;
+      const hOverlap = Math.min(ln.right, last.right) - Math.max(ln.x, last.x) > Math.min(ln.width, last.width) * 0.5;
+      return sameSize && (leftAligned || centred) && hOverlap && gap >= -3 && gap <= fsz * 0.38;
     });
     if (g) g.lines.push(ln);
     else groups.push({ lines: [ln] });
@@ -452,14 +504,19 @@ function findHeaderLogoBounds(pagePixels, canvasW, canvasH, yTop, yBottom, xMin,
  * purely from text-line geometry (x/y white-channel projection), so every cell gets translated
  * instead of the table being frozen into an untranslatable image. Returns null if unreliable.
  */
-function buildNativeTableFromRegion(region, lines) {
+const USE_NATIVE_SHADED_TABLES = false;
+
+function buildNativeTableFromRegion(region, rawLines, pagePixels = null, pageW = 0, pageH = 0) {
+  const lines = splitLinesIntoCellSegments(rawLines, pagePixels, pageW, pageH);
   const inside = lines.filter((ln) => {
     const cx = ln.x + ln.width * 0.5;
     const cy = ln.y + ln.height * 0.5;
     return cx >= region.x - 2 && cx <= region.right + 2 && cy >= region.y - 2 && cy <= region.bottom + 2;
   });
   // Full-width lines (captions / titles / footnotes) stay as prose, they are not grid cells
-  const grid = inside.filter((ln) => ln.width < region.w * 0.8 && ln.text.trim().length > 0);
+  const grid = inside.filter(
+    (ln) => ln.width < region.w * 0.8 && ln.text.trim().length > 0 && !/^(Table|Bảng)\s+\d+[.:]/i.test(ln.text.trim())
+  );
   if (grid.length < 4) return null;
 
   const mergeIntervals = (ivs, minGap) => {
@@ -505,7 +562,7 @@ function buildNativeTableFromRegion(region, lines) {
   if (multiCellRows < Math.max(2, Math.ceil(matrix.length * 0.6))) return null;
 
   return {
-    grid: new Set(grid),
+    grid: new Set(grid.map((g) => g.origin || g)),
     block: {
       x: Math.min(...grid.map((g) => g.x)) - 2,
       right: Math.max(...grid.map((g) => g.right)) + 2,
@@ -1530,7 +1587,9 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     );
     if (overlapsExisting) continue;
     // Prefer a NATIVE translatable table; only fall back to a frozen image crop if the grid is unreliable
-    const native = buildNativeTableFromRegion(st, lines);
+    // Complex shaded tables (merged / centred multi-line headers) cannot be rebuilt reliably from geometry alone, so by default they
+    // stay as a pixel-exact image whose labels are translated in place (figTexts). Flip the flag to try the native grid instead.
+    const native = USE_NATIVE_SHADED_TABLES ? buildNativeTableFromRegion(st, lines, pagePixels, pageW, pageH) : null;
     if (native) {
       shadedNativeBlocks.push(native.block);
       native.grid.forEach((ln) => shadedNativeLines.add(ln));
@@ -2197,7 +2256,10 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         lines,
         figOrigin,
         Math.min(canvas.width - figOrigin.x, Math.ceil(fig.w + figPad * 2)),
-        Math.min(canvas.height - figOrigin.y, Math.ceil(cropH + figPad * 2))
+        Math.min(canvas.height - figOrigin.y, Math.ceil(cropH + figPad * 2)),
+        pagePixels,
+        pageW,
+        pageH
       );
       const bc = assignBandAndCol(fig.x, fig.x + fig.w, cropY, cropY + cropH, fig.w);
       pageItems.push({
