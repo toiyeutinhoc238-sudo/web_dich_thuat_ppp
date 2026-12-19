@@ -2600,6 +2600,7 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
   const fontFamilyTally = new Map();
   let serifChars = 0;
   let sansChars = 0;
+  const bands = {};
 
   for (let p = 1; p <= maxPages; p++) {
     if (onProgress) onProgress(p, maxPages);
@@ -2645,6 +2646,7 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
       maxDocCols = colCount || (isTwoCol ? 2 : 1);
     }
 
+    bands[p] = { top: bandDataUrl(canvas, 0, BAND_TOP_PCT), bottom: bandDataUrl(canvas, BAND_BOT_START_PCT, 100) };
     const imageUrl = canvas.toDataURL('image/jpeg', 0.88);
     pages.push({
       pageNum: p,
@@ -2653,10 +2655,47 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
       aspectRatio: canvas.width / canvas.height,
       imageUrl,
       ...pageMeta,
-      ...cropRunningStrips(canvas, pageMeta.headerBottomPct, pageMeta.footerTopPct)
+      ...(() => {
+        // never let the header strip run into the first body block (e.g. the title) nor the footer strip into the last one
+        const ys = blocks.filter((b) => b.pdfLayout && b.type !== 'masthead').map((b) => b.pdfLayout);
+        let hb = pageMeta.headerBottomPct;
+        if (hb > 0) {
+          const firstY = Math.min(100, ...ys.map((l) => l.yPct));
+          if (firstY < hb) hb = Math.max(0, firstY - 0.4);
+        }
+        let ft = pageMeta.footerTopPct;
+        if (ft > 0) {
+          const lastBottom = Math.max(0, ...ys.filter((l) => l.yPct < ft + 0.5).map((l) => l.yPct + (l.hPct || 0)));
+          if (lastBottom > ft) ft = Math.min(100, lastBottom + 0.3);
+        }
+        return { headerBottomPct: hb, footerTopPct: ft, ...cropRunningStrips(canvas, hb, ft) };
+      })()
     });
 
     allBlocks.push(...blocks);
+  }
+
+  // Cross-page running header / footer detection (catches furniture the per-page rules missed)
+  const furniture = detectRunningFurniture(allBlocks, pages.length);
+  if (furniture.removeIds.size > 0) {
+    for (const pg of pages) {
+      const f = furniture.perPage.get(pg.pageNum);
+      if (!f) continue;
+      const hb = Math.max(pg.headerBottomPct || 0, f.headerBottomPct || 0);
+      const ft = [pg.footerTopPct, f.footerTopPct].filter((v) => v > 0).reduce((m, v) => Math.min(m, v), 100);
+      const bd = bands[pg.pageNum];
+      if (hb > 0 && bd) {
+        pg.headerBottomPct = hb;
+        pg.headerStripUrl = await cropFromBand(bd.top, 0, BAND_TOP_PCT, 0, hb);
+        if (f.headerText && !pg.runningHeader) pg.runningHeader = f.headerText;
+      }
+      if (ft < 100 && bd) {
+        pg.footerTopPct = ft;
+        pg.footerStripUrl = await cropFromBand(bd.bottom, BAND_BOT_START_PCT, 100 - BAND_BOT_START_PCT, ft, 100);
+        if (f.footerText && !pg.runningFooterText) pg.runningFooterText = f.footerText.replace(/(^|\s)\d+(?=\s|$)/g, ' ').replace(/\s+/g, ' ').trim();
+      }
+    }
+    for (let i = allBlocks.length - 1; i >= 0; i--) if (furniture.removeIds.has(allBlocks[i].id)) allBlocks.splice(i, 1);
   }
 
   const docFontStyle = serifChars > sansChars * 1.15 ? 'serif' : 'sans';
@@ -2725,6 +2764,7 @@ export async function renderOriginalPdfVisualsFromBuffer(arrayBuffer, doc, onPro
     blocksByPage.get(p).push(b);
   }
 
+  const legacyFurniture = detectRunningFurniture(doc?.blocks || [], pdf.numPages);
   const visualPages = [];
   const assetsMap = new Map();
 
@@ -2784,9 +2824,14 @@ export async function renderOriginalPdfVisualsFromBuffer(arrayBuffer, doc, onPro
       1
     );
     const colCount = meta?.colCount || (meta?.isTwoCol ? 2 : maxBlkCols);
+    const fz = legacyFurniture.perPage.get(p);
     // Documents saved before the strip feature: text lines in the bottom margin are page furniture -> hide them and use the original strip instead
     let footerTopLegacy = 0;
     const hiddenBlockIds = new Set();
+    for (const id of legacyFurniture.removeIds) {
+      const bb = pBlocks.find((x) => x.id === id);
+      if (bb && !meta?.footerTopPct && !meta?.headerBottomPct) hiddenBlockIds.add(id);
+    }
     if (p > 1 && !meta?.footerTopPct) {
       for (const b of pBlocks) {
         const l = b.pdfLayout;
@@ -2806,7 +2851,7 @@ export async function renderOriginalPdfVisualsFromBuffer(arrayBuffer, doc, onPro
       runningHeader: meta?.runningHeader || '',
       runningFooterPage: meta?.runningFooterPage || `Trang ${p}`,
       runningFooterText: meta?.runningFooterText || '',
-      ...cropRunningStrips(canvas, meta?.headerBottomPct || (meta?.runningHeader ? 7.5 : 0), meta?.footerTopPct || footerTopLegacy || (meta?.runningFooterText ? 92 : 0)),
+      ...cropRunningStrips(canvas, meta?.headerBottomPct || fz?.headerBottomPct || (meta?.runningHeader ? 7.5 : 0), meta?.footerTopPct || fz?.footerTopPct || footerTopLegacy || (meta?.runningFooterText ? 92 : 0)),
       hiddenBlockIds,
       isTwoCol: colCount >= 2,
       colCount
@@ -2814,6 +2859,98 @@ export async function renderOriginalPdfVisualsFromBuffer(arrayBuffer, doc, onPro
   }
 
   return { visualPages, assetsMap };
+}
+
+const BAND_TOP_PCT = 16;
+const BAND_BOT_START_PCT = 86;
+const FURNITURE_TYPES = new Set(['paragraph', 'heading', 'title', 'meta', 'note-line', 'bullet', 'affiliation', 'copyright', 'caption', 'authors']);
+
+/**
+ * Cross-page detection of running headers / footers: a short single-line block in the top or bottom margin whose text
+ * (digits ignored) and vertical position repeat on several pages is page furniture, wherever it sits (page numbers,
+ * journal names, ISSN lines, logos' captions...).
+ */
+function detectRunningFurniture(blocks, totalPages) {
+  const norm = (t) => String(t).toLowerCase().replace(/\d+/g, '#').replace(/[^\p{L}#]+/gu, '');
+  const groups = new Map();
+  for (const b of blocks || []) {
+    const l = b.pdfLayout;
+    if (!l || !l.page || !FURNITURE_TYPES.has(b.type) || typeof b.source !== 'string') continue;
+    if (b.source.length > 140 || (l.hPct || 0) > 4) continue;
+    const zone = l.yPct < BAND_TOP_PCT && l.page >= 2 ? 'H' : l.yPct > BAND_BOT_START_PCT ? 'F' : null;
+    if (!zone) continue;
+    const n = norm(b.source);
+    if (!n) continue;
+    const key = zone + '|' + n;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(b);
+  }
+  const need = totalPages <= 4 ? 2 : 3;
+  const removeIds = new Set();
+  const perPage = new Map();
+  const slot = (pg) => {
+    if (!perPage.has(pg)) perPage.set(pg, { hBottom: 0, fTop: 100, texts: { H: [], F: [] } });
+    return perPage.get(pg);
+  };
+  for (const [key, list] of groups) {
+    const ys = list.map((b) => b.pdfLayout.yPct).sort((a, b) => a - b);
+    const med = ys[Math.floor(ys.length / 2)];
+    const same = list.filter((b) => Math.abs(b.pdfLayout.yPct - med) <= 1.6);
+    if (new Set(same.map((b) => b.pdfLayout.page)).size < need) continue;
+    const zone = key[0];
+    for (const b of same) {
+      removeIds.add(b.id);
+      const sl = slot(b.pdfLayout.page);
+      if (zone === 'H') sl.hBottom = Math.max(sl.hBottom, b.pdfLayout.yPct + (b.pdfLayout.hPct || 1.2));
+      else sl.fTop = Math.min(sl.fTop, b.pdfLayout.yPct);
+      sl.texts[zone].push(b.source.trim());
+    }
+  }
+  // Turn text extents into strip bounds that never touch the remaining body blocks of that page
+  const result = new Map();
+  for (const [pg, sl] of perPage) {
+    const body = (blocks || []).filter((b) => b.pdfLayout?.page === pg && !removeIds.has(b.id) && b.pdfLayout);
+    let headerBottomPct = 0;
+    let footerTopPct = 0;
+    if (sl.hBottom > 0) {
+      const nextBody = Math.min(100, ...body.filter((b) => b.pdfLayout.yPct >= sl.hBottom - 0.5).map((b) => b.pdfLayout.yPct));
+      headerBottomPct = Math.min(BAND_TOP_PCT, sl.hBottom + 2, Math.max(sl.hBottom + 0.3, nextBody - 0.2));
+    }
+    if (sl.fTop < 100) {
+      const prevBodyBottom = Math.max(0, ...body.filter((b) => b.pdfLayout.yPct + (b.pdfLayout.hPct || 0) <= sl.fTop + 0.5).map((b) => b.pdfLayout.yPct + (b.pdfLayout.hPct || 0)));
+      footerTopPct = Math.max(BAND_BOT_START_PCT, sl.fTop - 2, Math.min(sl.fTop - 0.3, prevBodyBottom + 0.2));
+    }
+    result.set(pg, { headerBottomPct, footerTopPct, headerText: sl.texts.H.join('  '), footerText: sl.texts.F.join('  ') });
+  }
+  return { removeIds, perPage: result };
+}
+
+function bandDataUrl(canvas, y0Pct, y1Pct) {
+  const y0 = Math.floor((y0Pct / 100) * canvas.height);
+  const h = Math.max(8, Math.ceil(((y1Pct - y0Pct) / 100) * canvas.height));
+  const off = document.createElement('canvas');
+  off.width = canvas.width;
+  off.height = h;
+  off.getContext('2d').drawImage(canvas, 0, y0, canvas.width, h, 0, 0, canvas.width, h);
+  return off.toDataURL('image/jpeg', 0.92);
+}
+
+async function cropFromBand(url, bandStartPct, bandSpanPct, fromPct, toPct) {
+  if (!url || toPct - fromPct < 0.4) return null;
+  const img = await new Promise((res, rej) => {
+    const i = new Image();
+    i.onload = () => res(i);
+    i.onerror = rej;
+    i.src = url;
+  });
+  const sy = Math.max(0, ((fromPct - bandStartPct) / bandSpanPct) * img.height);
+  const sh = Math.min(img.height - sy, ((toPct - fromPct) / bandSpanPct) * img.height);
+  if (sh < 8) return null;
+  const off = document.createElement('canvas');
+  off.width = img.width;
+  off.height = Math.round(sh);
+  off.getContext('2d').drawImage(img, 0, sy, img.width, sh, 0, 0, img.width, off.height);
+  return off.toDataURL('image/jpeg', 0.92);
 }
 
 /** Crops the untouched running header / footer bands of a page so they can be shown exactly as in the original. */
