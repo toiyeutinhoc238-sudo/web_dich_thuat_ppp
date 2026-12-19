@@ -40,8 +40,8 @@ export async function ensurePdfJs() {
   return pdfJsPromise;
 }
 
-function makeBlockId(pageNum, idx) {
-  return `pdf-p${pageNum}-b${idx}`;
+function makeBlockId(pageNum, idx, docTag = '') {
+  return docTag ? `pdf-${docTag}-p${pageNum}-b${idx}` : `pdf-p${pageNum}-b${idx}`;
 }
 
 function cropCanvasRegion(sourceCanvas, x, y, w, h, pad = 4) {
@@ -326,6 +326,62 @@ function findVectorArtworkBounds(pagePixels, canvasW, canvasH, yTop, yBottom, xM
   return { x: minX, y: minY, right: maxX, bottom: maxY, w, h };
 }
 
+/**
+ * Detects a publisher/journal logo in Page 1's top-right header (works for both
+ * raster logos AND pure vector wordmarks like "Hans 汉斯", "JWEEP", "MDPI", "IEEE"),
+ * while stripping out full-width horizontal header divider lines so the logo stays crisp.
+ */
+function findHeaderLogoBounds(pagePixels, canvasW, canvasH, yTop, yBottom, xMin, xMax) {
+  const sY = Math.max(0, Math.floor(yTop));
+  const eY = Math.min(canvasH - 1, Math.ceil(yBottom));
+  const sX = Math.max(0, Math.floor(xMin));
+  const eX = Math.min(canvasW - 1, Math.ceil(xMax));
+  const scanW = eX - sX + 1;
+  if (eY - sY < 14 || scanW < 30) return null;
+
+  // Step 1: Identify & ignore horizontal rule rows (thin lines spanning >= 72% of right header width)
+  const isRuleRow = new Uint8Array(eY - sY + 1);
+  for (let y = sY; y <= eY; y++) {
+    let dark = 0;
+    for (let x = sX; x <= eX; x += 2) {
+      const idx = (y * canvasW + x) * 4;
+      if (pagePixels[idx] < 232 || pagePixels[idx + 1] < 232 || pagePixels[idx + 2] < 232) {
+        dark++;
+      }
+    }
+    if (dark / Math.ceil(scanW / 2) >= 0.72) {
+      isRuleRow[y - sY] = 1;
+    }
+  }
+
+  // Step 2: Scan pixel-by-pixel (step=1) for tight non-rule logo ink bounds
+  let minX = eX, maxX = sX, minY = eY, maxY = sY;
+  let inkPixels = 0;
+  for (let y = sY; y <= eY; y++) {
+    if (isRuleRow[y - sY]) continue;
+    // Also skip 1px anti-aliased fringe immediately touching a horizontal rule
+    if ((y > sY && isRuleRow[y - sY - 1]) || (y < eY && isRuleRow[y - sY + 1])) continue;
+    for (let x = sX; x <= eX; x++) {
+      const idx = (y * canvasW + x) * 4;
+      const r = pagePixels[idx], g = pagePixels[idx + 1], b = pagePixels[idx + 2];
+      if (r < 238 || g < 238 || b < 238) {
+        inkPixels++;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+
+  const w = maxX - minX + 1;
+  const h = maxY - minY + 1;
+  if (inkPixels < 40 || w < 24 || h < 11 || w > canvasW * 0.36 || h > canvasH * 0.13) {
+    return null;
+  }
+  return { x: minX, y: minY, right: maxX, bottom: maxY, w, h };
+}
+
 /* ==========================================================================
    3. EMBEDDED FONT DESCRIPTOR EXTRACTION
    ========================================================================== */
@@ -346,7 +402,7 @@ function resolveRealFontMeta(page, item, styleObj = {}) {
   const isBold = Boolean(
     fontObj?.bold ||
       fontObj?.black ||
-      /bold|black|heavy|demi|semibold|medium|bx\d|bd\b|[-_,]b\b|[-_,]bd\b|700|800/i.test(realName)
+      /bold|black|heavy|demi|semibold|medium|bx\d|bd\b|[-_,]b\b|[-_,]bd\b|700|800|simhei|sthei|heiti|fzht|fzhei|hyqihei|sourcehan.*(bold|heavy)|notosans.*bold|yahei.*bold/i.test(realName)
   );
   const isItalic = Boolean(
     fontObj?.italic ||
@@ -371,27 +427,57 @@ function resolveRealFontMeta(page, item, styleObj = {}) {
 const BULLET_GLYPH_RE = /^[•●▪▫◦‣⁃■□▸▹►◆◇]$/;
 const BULLET_LINE_RE = /^([•●▪▫◦‣⁃■□▸▹►◆◇]|[-–—*]\s+|\([a-z0-9]+\)\s+)/;
 const REF_TAG_ONLY_RE = /^\[\d{1,3}\]$/;
-const REF_HEADING_RE = /^(\d+(\.\d+)*\.?\s*)?(References|Bibliography|Works\s+Cited|Reference\s+List|Tài\s+liệu\s+tham\s+khảo)\s*$/i;
+const REF_HEADING_RE = /^(\d+(\.\d+)*\.?\s*)?(References|Bibliography|Works\s+Cited|Reference\s+List|Tài\s+liệu\s+tham\s+khảo|参\s*考\s*文\s*献)\s*$/i;
 const REF_START_RE = /^(\[\d{1,3}\]\s+|\d{1,3}\.\s+[A-ZÀ-Ỹ]|[A-ZÀ-Ỹ][A-Za-zÀ-ỹ'’\-]+,\s+[A-Z]\.)/;
-const FIG_CAPTION_RE = /^(Figure|Fig\.|Chart|Diagram)\s+\d+[.:]/i;
-const TABLE_CAPTION_RE = /^Table\s+\d+[.:]/i;
+const FIG_CAPTION_RE = /^(Figure|Fig\.|Chart|Diagram|图\s*\d+|Hình)\s*\d*[.:：]?/i;
+const TABLE_CAPTION_RE = /^(Table|表\s*\d+|Bảng)\s*\d*[.:：]?/i;
 
-function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas, pagePixels, imageRegions, initialInRefs) {
+function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas, pagePixels, imageRegions, initialInRefs, docTag = '') {
   const pageW = Math.round(viewport.width);
   const pageH = Math.round(viewport.height);
   const midX = pageW / 2;
   const styles = textContent.styles || {};
 
-  // Separate Page 1 header logo (top 16%, e.g., red JWEEP logo) from body figures/charts
+  // Separate Page 1 header logo (top 16%, e.g. JWEEP, Hans 汉斯, IEEE, MDPI) from body figures/charts
   let headerLogoUrl = null;
   let headerLogoBox = null;
   const bodyFigureRegions = [];
   for (const reg of imageRegions) {
-    if (pageNum === 1 && reg.y < pageH * 0.16 && reg.bottom < pageH * 0.22 && reg.w < pageW * 0.45) {
+    if (pageNum === 1 && reg.y < pageH * 0.16 && reg.bottom < pageH * 0.22 && reg.w < pageW * 0.45 && reg.x > pageW * 0.48) {
       headerLogoUrl = cropCanvasRegion(canvas, reg.x, reg.y, reg.w, reg.h, 4);
       headerLogoBox = { x: reg.x, y: reg.y, w: reg.w, h: reg.h };
     } else {
       bodyFigureRegions.push(reg);
+    }
+  }
+
+  // Unconditionally detect pure vector publisher logos in Page 1 top-right header (e.g. "Hans 汉斯", "JWEEP")
+  if (pageNum === 1 && !headerLogoUrl) {
+    // Find rightmost edge of left-side masthead text so we never accidentally clip masthead text into the logo
+    let leftMastheadRight = pageW * 0.58;
+    for (const item of textContent.items || []) {
+      if (!item.str || !item.str.trim()) continue;
+      const tx = window.pdfjsLib.Util.transform(viewport.transform, item.transform);
+      const fs = Math.max(7, Math.hypot(tx[0], tx[1]));
+      const ix = tx[4];
+      const iy = tx[5] - fs * 0.88;
+      const iw = Math.max(2, (item.width || 0) * viewport.scale);
+      if (iy >= 8 && iy < pageH * 0.145 && ix < pageW * 0.56) {
+        leftMastheadRight = Math.max(leftMastheadRight, Math.min(pageW * 0.68, ix + iw));
+      }
+    }
+    const logoBox = findHeaderLogoBounds(
+      pagePixels,
+      pageW,
+      pageH,
+      14,
+      pageH * 0.145,
+      Math.max(pageW * 0.62, leftMastheadRight + 12),
+      pageW - 14
+    );
+    if (logoBox) {
+      headerLogoUrl = cropCanvasRegion(canvas, logoBox.x, logoBox.y, logoBox.w, logoBox.h, 5);
+      headerLogoBox = { x: logoBox.x, y: logoBox.y, w: logoBox.w, h: logoBox.h };
     }
   }
 
@@ -411,15 +497,18 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     const cy = y + height * 0.5;
     if (isPointInRegions(cx, cy, imageRegions, 4)) continue;
 
-    // Also skip header logo text on Page 1 top-right (e.g. JWEEP / AL-KINDI CENTER)
+    // Skip any text spans already captured inside the cropped Page 1 header logo
+    if (
+      pageNum === 1 &&
+      headerLogoBox &&
+      cx >= headerLogoBox.x - 6 &&
+      cx <= headerLogoBox.x + headerLogoBox.w + 6 &&
+      cy >= headerLogoBox.y - 6 &&
+      cy <= headerLogoBox.y + headerLogoBox.h + 6
+    ) {
+      continue;
+    }
     if (pageNum === 1 && x > pageW * 0.66 && y < pageH * 0.145) {
-      if (!headerLogoUrl) {
-        const logoBox = findVectorArtworkBounds(pagePixels, pageW, pageH, 16, pageH * 0.125, pageW * 0.64, pageW - 14);
-        if (logoBox) {
-          headerLogoUrl = cropCanvasRegion(canvas, logoBox.x, logoBox.y, logoBox.w, logoBox.h, 6);
-          headerLogoBox = { x: logoBox.x, y: logoBox.y, w: logoBox.w, h: logoBox.h };
-        }
-      }
       continue;
     }
 
@@ -797,8 +886,9 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       }
     } else if (prev) {
       const isMetaBoundary =
-        /^(Corresponding Author|ACCEPTED:|PUBLISHED:|DOI:|Funding:|Conflicts of Interest:|Publisher’s Note:|Publisher's Note:|\|\s*[A-Z]{3,})/i.test(ln.text) ||
-        /^(Corresponding Author|ACCEPTED:|Funding:|Conflicts of Interest:|\|\s*[A-Z]{3,})/i.test(prev.text) ||
+        /^(Corresponding Author|ACCEPTED:|PUBLISHED:|DOI:|Funding:|Conflicts of Interest:|Publisher’s Note:|Publisher's Note:|\|\s*[A-Z]{3,}|收稿日期[:：]|摘\s*要|关\s*键\s*词|——)/i.test(ln.text) ||
+        /^(Corresponding Author|ACCEPTED:|Funding:|Conflicts of Interest:|\|\s*[A-Z]{3,}|收稿日期[:：]|摘\s*要|关\s*键\s*词|——)/i.test(prev.text) ||
+        (pageNum === 1 && ln.y < pageH * 0.42 && /(大学|学院|研究所|实验室|University|Faculty|Department|Institute)/i.test(ln.text) && !/(大学|学院|研究所|实验室|University|Faculty|Department|Institute)/i.test(prev.text)) ||
         (ln.isItalic && /^\d+\s*[A-Z]/.test(ln.text)) ||
         (prev.isItalic && /^\d+\s*[A-Z]/.test(prev.text) && ln.isItalic && /^\d+\s*[A-Z]/.test(ln.text));
 
@@ -1004,16 +1094,37 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     let refNumber = '';
     let sourceText = clean;
 
-    if (pageNum === 1 && !foundPage1Title && b.y < pageH * 0.34 && b.isBold && b.fontSize >= medianBodySize * 1.14 && !/^\|\s*[A-Z]{3,}/.test(clean)) {
+    if (
+      pageNum === 1 &&
+      !foundPage1Title &&
+      b.y < pageH * 0.36 &&
+      (b.fontSize >= medianBodySize * 1.24 || (b.isBold && b.fontSize >= medianBodySize * 1.14)) &&
+      !/^\|\s*[A-Z]{3,}/.test(clean)
+    ) {
       type = 'title';
       foundPage1Title = true;
-    } else if (/^\|\s*[A-Z]{3,}/.test(clean) || /^(RESEARCH ARTICLE|ABSTRACT|KEYWORDS|ARTICLE INFORMATION)$/.test(clean)) {
+    } else if (
+      /^\|\s*[A-Z]{3,}/.test(clean) ||
+      /^(RESEARCH ARTICLE|ABSTRACT|KEYWORDS|ARTICLE INFORMATION|摘\s*要|关\s*键\s*词)$/i.test(clean)
+    ) {
       type = 'section-tag';
-    } else if (b.isInfoBar || /^ACCEPTED:/i.test(clean)) {
+    } else if (b.isInfoBar || /^(ACCEPTED:|收稿日期[:：])/i.test(clean)) {
       type = 'info-bar';
-    } else if (pageNum === 1 && foundPage1Title && b.y < pageH * 0.38 && b.isBold && !/Corresponding Author|^\d+\./i.test(clean)) {
+    } else if (pageNum === 1 && foundPage1Title && b.y < pageH * 0.36 && /^——/.test(clean)) {
+      type = 'heading';
+    } else if (
+      pageNum === 1 &&
+      foundPage1Title &&
+      b.y < pageH * 0.38 &&
+      (b.isBold || (clean.length < 48 && !/(大学|学院|研究所|University|Faculty|Department|Institute|收稿日期|摘\s*要)/i.test(clean) && /[,，、]/.test(clean))) &&
+      !/Corresponding Author|^\d+\./i.test(clean)
+    ) {
       type = 'authors';
-    } else if (pageNum === 1 && b.y < pageH * 0.46 && (b.isItalic || /^Corresponding Author:/i.test(clean))) {
+    } else if (
+      pageNum === 1 &&
+      b.y < pageH * 0.46 &&
+      (b.isItalic || /^Corresponding Author:/i.test(clean) || (clean.length < 95 && /(大学|学院|研究所|University|Faculty|Department|Institute)/i.test(clean)))
+    ) {
       type = 'affiliation';
     } else if (FIG_CAPTION_RE.test(clean) || TABLE_CAPTION_RE.test(clean)) {
       type = 'caption';
@@ -1066,7 +1177,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
   pageItems.sort((a, b) => a.sortZone - b.sortZone || a.sortY - b.sortY);
 
   const blocks = pageItems.map((it, idx) => ({
-    id: makeBlockId(pageNum, idx),
+    id: makeBlockId(pageNum, idx, docTag),
     type: it.type,
     level: it.type === 'heading' ? 2 : undefined,
     refNumber: it.refNumber || undefined,
@@ -1118,6 +1229,7 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
 
   const pages = [];
   const allBlocks = [];
+  const docTag = `${Date.now().toString(36).slice(-4)}${Math.random().toString(36).slice(2, 5)}`;
   let twoColCount = 0;
   let inRefs = false;
   let serifChars = 0;
@@ -1157,7 +1269,8 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
       canvas,
       pagePixels,
       imageRegions,
-      inRefs
+      inRefs,
+      docTag
     );
     inRefs = inReferences;
     if (isTwoCol) twoColCount++;
@@ -1264,15 +1377,15 @@ export async function renderOriginalPdfVisualsFromBuffer(arrayBuffer, doc, onPro
           const lh = (l.logoBoxPct.hPct / 100) * canvas.height;
           logoUrl = cropCanvasRegion(canvas, lx, ly, lw, lh, 4);
         } else {
-          // Fallback for pre-update saved PDFs: detect logo cleanly in top-right quadrant of Page 1
+          // Fallback for pre-update saved PDFs: detect vector/raster publisher logo cleanly in top-right of Page 1
           const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-          const logoBox = findVectorArtworkBounds(
+          const logoBox = findHeaderLogoBounds(
             pixels,
             canvas.width,
             canvas.height,
             14,
-            canvas.height * 0.14,
-            canvas.width * 0.64,
+            canvas.height * 0.145,
+            canvas.width * 0.62,
             canvas.width - 14
           );
           if (logoBox) {

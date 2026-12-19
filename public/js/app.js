@@ -32,7 +32,7 @@ const state = {
   pdfFontOverride: null, // null = match PDF's single native font ('sans' | 'serif')
   pdfViewMode: 'visual', // 'visual' (reflowable A4 paper mirror) | 'text' (structured paragraphs)
   pdfVisualCache: new Map(), // docId -> [{ pageNum, width, height, aspectRatio, imageUrl, runningHeader, runningFooterPage, isTwoCol }]
-  pdfAssetCache: new Map(), // blockId -> { imageUrl, logoUrl }
+  pdfAssetCache: new Map(), // docId -> Map(blockId -> { imageUrl, logoUrl }) — strictly scoped per document!
   pdfLoadingDocs: new Set(), // docIds currently restoring original PDF binary from IndexedDB/MongoDB
   pdfMissingDocs: new Set(), // older docIds saved before binary PDF storage was enabled
   editingBlockId: null,
@@ -394,10 +394,11 @@ function renderTableHtml(tbl, highlightGlossary = false) {
   return `<div class="academic-table-wrap"><table class="academic-table"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table></div>`;
 }
 
-function cacheAndStripPdfAssets(blocks) {
-  return (blocks || []).map((b) => {
+function extractAndStripPdfAssets(blocks) {
+  const assetsMap = new Map();
+  const leanBlocks = (blocks || []).map((b) => {
     if (b.imageUrl || b.logoUrl) {
-      state.pdfAssetCache.set(b.id, {
+      assetsMap.set(b.id, {
         imageUrl: b.imageUrl || null,
         logoUrl: b.logoUrl || null
       });
@@ -408,10 +409,21 @@ function cacheAndStripPdfAssets(blocks) {
     }
     return b;
   });
+  return { leanBlocks, assetsMap };
 }
 
-function getBlockAsset(block) {
-  const cached = state.pdfAssetCache.get(block.id);
+function setDocumentPdfAssets(docId, assetsMap) {
+  if (!docId) return;
+  const scoped = new Map();
+  if (assetsMap instanceof Map) {
+    assetsMap.forEach((asset, blockId) => scoped.set(blockId, asset));
+  }
+  state.pdfAssetCache.set(String(docId), scoped);
+}
+
+function getBlockAsset(block, docId = state.activeDoc?.id) {
+  const scoped = docId ? state.pdfAssetCache.get(String(docId)) : null;
+  const cached = scoped ? scoped.get(block.id) : null;
   return {
     imageUrl: block.imageUrl || cached?.imageUrl || null,
     logoUrl: block.logoUrl || cached?.logoUrl || null
@@ -602,7 +614,7 @@ async function ensureOriginalPdfLoaded(doc) {
     }
     const { visualPages, assetsMap } = await renderOriginalPdfVisualsFromBuffer(buf, doc);
     state.pdfVisualCache.set(doc.id, visualPages);
-    assetsMap.forEach((asset, blockId) => state.pdfAssetCache.set(blockId, asset));
+    setDocumentPdfAssets(doc.id, assetsMap);
     state.pdfMissingDocs.delete(doc.id);
   } catch (err) {
     console.warn('Could not restore original PDF binary:', err);
@@ -626,7 +638,7 @@ async function attachOriginalPdfToExistingDoc(doc, file) {
     const buf = await file.arrayBuffer();
     const { visualPages, assetsMap } = await renderOriginalPdfVisualsFromBuffer(buf, doc);
     state.pdfVisualCache.set(doc.id, visualPages);
-    assetsMap.forEach((asset, blockId) => state.pdfAssetCache.set(blockId, asset));
+    setDocumentPdfAssets(doc.id, assetsMap);
     await api.uploadDocumentPdf(doc.id, buf);
     doc.sourceMeta = { ...(doc.sourceMeta || {}), hasOriginalPdf: true, hasVisualPdf: true };
     await persistActiveDocument();
@@ -1722,6 +1734,7 @@ async function handleFileUpload(file) {
   try {
     let extractedVisualPages = null;
     let extractedPdfBytes = null;
+    let extractedAssetsMap = null;
 
     const parsedDoc = await runHeavyLoader(
       `Đang phân tích file "${file.name}"...`,
@@ -1734,8 +1747,9 @@ async function handleFileUpload(file) {
             });
             extractedVisualPages = pdfData.visualPages;
             extractedPdfBytes = pdfData.pdfBytes;
-            // Cache cropped PNG figures/logos in memory so API translation & MongoDB payloads stay fast & lean
-            const leanBlocks = cacheAndStripPdfAssets(pdfData.blocks);
+            // Keep cropped PNG figures/logos scoped cleanly to this uploaded document (zero cross-doc collisions!)
+            const { leanBlocks, assetsMap } = extractAndStripPdfAssets(pdfData.blocks);
+            extractedAssetsMap = assetsMap;
 
             els.loaderSubtitle.textContent = `Đang biên dịch toàn bộ ${leanBlocks.length} khối học thuật giữ nguyên bố cục chuẩn xuất bản...`;
             const translatedBlocks = await translateBlocksProgressively(
@@ -1832,6 +1846,7 @@ async function handleFileUpload(file) {
     await persistActiveDocument();
     if (extractedVisualPages && state.activeDoc?.id) {
       state.pdfVisualCache.set(state.activeDoc.id, extractedVisualPages);
+      setDocumentPdfAssets(state.activeDoc.id, extractedAssetsMap);
       state.pdfMissingDocs.delete(state.activeDoc.id);
       state.pdfViewMode = 'visual';
       if (extractedPdfBytes) {
@@ -2184,7 +2199,7 @@ async function handleExport(format) {
 
       const docx = await generateAcademicDocx(state.activeDoc, {
         bilingual: format === 'bilingual-docx',
-        getAsset: getBlockAsset,
+        getAsset: (b) => getBlockAsset(b, state.activeDoc?.id),
         fontStyleOverride: state.pdfFontOverride
       });
       triggerDownload(docx.filename, docx.blob || docx.bytes, docx.mime);
