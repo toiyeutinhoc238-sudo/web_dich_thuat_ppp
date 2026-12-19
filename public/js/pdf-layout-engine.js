@@ -2791,7 +2791,7 @@ export async function renderOriginalPdfVisualsFromBuffer(arrayBuffer, doc, onPro
       for (const b of pBlocks) {
         const l = b.pdfLayout;
         if (!l || ['figure', 'table', 'masthead'].includes(b.type)) continue;
-        if (l.yPct > 92.5 && typeof b.source === 'string' && b.source.length < 120) {
+        if (l.yPct > 90.5 && (l.hPct || 0) <= 3.2 && typeof b.source === 'string' && b.source.length < 120) {
           hiddenBlockIds.add(b.id);
           footerTopLegacy = footerTopLegacy ? Math.min(footerTopLegacy, l.yPct - 0.8) : l.yPct - 0.8;
         }
