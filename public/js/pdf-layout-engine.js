@@ -1174,12 +1174,12 @@ function mapToSafeFontFamily(realName, styleFamily = '') {
    4. SEMANTIC + VISUAL PAGE EXTRACTION (Publication Mirror)
    ========================================================================== */
 const BULLET_GLYPH_RE = /^[•●▪▫◦‣⁃■□▸▹►◆◇➢➤➔»¾]$/;
-const BULLET_LINE_RE = /^([•●▪▫◦‣⁃■□▸▹►◆◇➢➤➔»¾]\s*|[-–—*]\s+|\([a-z0-9]+\)\s+)/;
+const BULLET_LINE_RE = /^([•●▪▫◦‣⁃■□▸▹►◆◇➢➤➔»¾]\s*|[-–—*]\s+|[-–—](?=[A-ZÀ-Ỹ][a-zà-ỹ])|\([a-z0-9]+\)\s+)/;
 const NUMBERED_STEP_RE = /^\d{1,2}\.\s+[A-ZÀ-Ỹ]/;
 const REF_TAG_ONLY_RE = /^\[\d{1,3}\]$/;
 const REF_HEADING_RE = /^(\d+(\.\d+)*\.?\s*)?(References|Bibliography|Works\s+Cited|Reference\s+List|Tài\s+liệu\s+tham\s+khảo|参\s*考\s*文\s*献)\s*$/i;
 const ENDNOTES_HEADING_RE = /^(Endnotes|Notes|Footnotes|Appendix|Appendices|Phụ\s+lục|Chú\s+thích)\b/i;
-const REF_START_RE = /^(\[\d{1,3}\]\s+|\d{1,3}\.\s+[A-ZÀ-Ỹ]|[A-ZÀ-Ỹ][A-Za-zÀ-ỹ'’\-]+,\s+[A-Z]\.|[-—–]{2,}\.\s*\d{4})/;
+const REF_START_RE = /^(\[\d{1,3}\]\.?\s+|\d{1,3}\.\s+[A-ZÀ-Ỹ]|[A-ZÀ-Ỹ][A-Za-zÀ-ỹ'’\-]+,\s+[A-Z]\.|[-—–]{2,}\.\s*\d{4})/;
 const FIG_CAPTION_RE = /^(?:(?:Figure|Fig\.?|Chart|Diagram|Hình)\s+\d+(?:\.\d+)*|图\s*\d+)(?:\s*[.:：\-–—]|\s+|$)/;
 const TABLE_CAPTION_RE = /^(?:(?:Table|Bảng)\s+\d+(?:\.\d+)*|表\s*\d+)(?:\s*[.:：\-–—]|\s+|$)/;
 
@@ -2021,7 +2021,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     if (inReferences) {
       if (prev && !prev.isRefHeading) {
         const verticalGap = ln.y - prev.bottom;
-        const startsNumberedTag = /^\[\d{1,3}\]\s+/.test(ln.text);
+        const startsNumberedTag = /^\[\d{1,3}\]\.?\s+/.test(ln.text);
         const prevEndsCommaOrAnd = /(?:,|and|&)\s*$/i.test(prev.text);
         const isHangingCont =
           !startsNumberedTag &&
@@ -2102,7 +2102,6 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       const colSpanW = Math.max(80, colRightEdge - colLeftEdge);
       const shortLineSlack = Math.min(Math.max(38, prev.fontSize * 2.8), colSpanW * 0.28);
       const prevEndedParagraphShort =
-        !prev.isBulletStart &&
         !prev.isBold &&
         (prev.lastLineRight || prev.right) < colRightEdge - shortLineSlack &&
         /[.?!]["”’)\]]*$/.test(prev.text) &&
@@ -2146,13 +2145,20 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         !prevEndedSemicolonItem &&
         !/[.?!:;]$/.test(prev.text) &&
         verticalGap <= prev.fontSize * 1.15;
+      // A bold/italic "Keywords:" label line wraps onto a plain lowercase continuation line ("... QUIZIZZ\nsoftware")
+      const isKeywordsCont =
+        /^(Abstract|Keywords?|Key\s*words|Tóm\s*tắt|Từ\s*khóa)\s*[:：]/i.test(prev.text) &&
+        /^[a-zà-ỹ0-9]/.test(ln.text) &&
+        verticalGap <= prev.fontSize * 1.4;
       const styleMatches =
+        isKeywordsCont ||
         (prev.isBold === ln.isBold && (prev.isItalic === ln.isItalic || midSentenceCont)) ||
         isRunInBoldLeadIn ||
         isInlineBoldItalicCont;
 
       if (
-        !sameBaselineSideBySide &&
+        (isKeywordsCont && prev.zone === ln.zone) ||
+        (!sameBaselineSideBySide &&
         !startsNewBullet &&
         !startsNewIndentedParagraph &&
         !prevEndedParagraphShort &&
@@ -2165,7 +2171,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         styleMatches &&
         verticalGap <= prev.fontSize * (midSentenceCont ? 1.15 : 0.92) &&
         verticalGap >= -prev.fontSize * 0.4 &&
-        sameLeftOrIndent
+        sameLeftOrIndent)
       ) {
         if (isRunInBoldLeadIn || isInlineBoldItalicCont) {
           prev.isBold = false;
@@ -2364,6 +2370,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       type = 'authors';
     } else if (pageNum === 1 && foundPage1Title && b.y < pageH * 0.44 && b.fontSize >= medianBodySize * 1.45) {
       type = 'title';
+    } else if (pageNum === 1 && /^(Abstract|Keywords?|Key\s*words|Tóm\s*tắt|Từ\s*khóa|Summary|Resumen|Zusammenfassung|Résumé)\s*[:：.—-]/i.test(clean)) {
+      type = 'paragraph';
     } else if (
       pageNum === 1 &&
       b.y < pageH * 0.46 &&
@@ -2376,7 +2384,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       type = 'heading';
     } else if (b.isRefEntry) {
       type = 'reference';
-      const m = clean.match(/^(\[\d{1,3}\])\s+([\s\S]+)$/);
+      const m = clean.match(/^(\[\d{1,3}\])\.?\s+([\s\S]+)$/);
       if (m) {
         refNumber = m[1];
         sourceText = m[2].trim();
@@ -2432,6 +2440,43 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
   }
 
   pageItems.sort((a, b) => a.sortZone - b.sortZone || a.sortY - b.sortY);
+
+  // A wrapped tail of the "Keywords:" / "Abstract:" line ("... QUIZIZZ" + "software") may fall into the next layout band and
+  // become its own block: glue short lowercase fragments sitting right under such a label back onto it.
+  const LABEL_RE = /^(Abstract|Keywords?|Key\s*words|Tóm\s*tắt|Từ\s*khóa)\s*[:：]/i;
+  for (let t = pageItems.length - 1; t >= 0; t--) {
+    const tail = pageItems[t];
+    if (
+      !tail ||
+      typeof tail.source !== 'string' ||
+      !tail.bbox ||
+      LABEL_RE.test(tail.source) ||
+      tail.source.trim().split(/\s+/).length > 4 ||
+      !/^[a-zà-ỹ0-9]/.test(tail.source.trim())
+    ) {
+      continue;
+    }
+    // the label block that ends closest above this fragment
+    let head = null;
+    for (const h of pageItems) {
+      if (h === tail || typeof h.source !== 'string' || !h.bbox || !LABEL_RE.test(h.source)) continue;
+      const hb = h.bbox.y + h.bbox.h;
+      if (
+        tail.bbox.y >= hb - 6 &&
+        tail.bbox.y <= hb + 34 &&
+        tail.bbox.x <= h.bbox.x + 60 &&
+        tail.bbox.x + tail.bbox.w <= h.bbox.x + h.bbox.w + 8 &&
+        (!head || hb > head.bbox.y + head.bbox.h)
+      ) {
+        head = h;
+      }
+    }
+    if (head) {
+      head.source = `${head.source} ${tail.source.trim()}`.replace(/\s+/g, ' ');
+      head.bbox = { ...head.bbox, h: tail.bbox.y + tail.bbox.h - head.bbox.y };
+      pageItems.splice(t, 1);
+    }
+  }
 
   const blocks = pageItems.map((it, idx) => ({
     id: makeBlockId(pageNum, idx, docTag),
