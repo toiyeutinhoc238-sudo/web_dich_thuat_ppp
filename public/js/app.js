@@ -805,7 +805,12 @@ function renderWorkspacePanes() {
     ${meta.pages ? `<span class="meta-chip">${meta.pages} trang</span>` : ''}
     ${layoutCols >= 2 ? `<span class="meta-chip">Bố cục ${layoutCols} cột</span>` : ''}
     <span class="meta-chip">Bảo toàn LaTeX & Bảng</span>
+    ${isPdfDoc(doc) && meta.hasOriginalPdf && (meta.extractVersion || 0) < EXTRACT_VERSION
+      ? '<button type="button" class="meta-chip" data-reextract="1" style="cursor:pointer;border:1px solid #d97706;color:#b45309;background:#fffbeb" title="Tài liệu được đọc bằng phiên bản cũ nên có thể còn lỗi chữ, cột, đầu/chân trang. Bấm để đọc lại PDF gốc và dịch lại (tính 1 lượt dịch).">Bản đọc PDF cũ · bấm để cập nhật &amp; dịch lại</button>'
+      : ''}
   `;
+  const reextractBtn = els.docMetaChips.querySelector('[data-reextract]');
+  if (reextractBtn) reextractBtn.addEventListener('click', () => translateActiveDocument(true));
 
   // Word/Char count
   const { words, chars } = countWordsAndChars(getAllSourceText(doc));
