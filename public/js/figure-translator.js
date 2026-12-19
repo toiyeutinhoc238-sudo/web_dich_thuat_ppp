@@ -57,8 +57,8 @@ export async function translateFigureTexts(blocks, translateFn, chunkSize = 30) 
 }
 
 /** OCR raster figures (no PDF text layer) via ocrFn(imageUrl) => [{text, box, lines, bold}] and attach figTexts. */
-export async function ocrRasterFigures(blocks, getImageUrl, ocrFn, concurrency = 3) {
-  const todo = blocks.filter((b) => b.type === 'figure' && !b.figOcr && !(b.figTexts && b.figTexts.length));
+export async function ocrRasterFigures(blocks, getImageUrl, ocrFn, concurrency = 1, maxFigures = 12) {
+  const todo = blocks.filter((b) => b.type === 'figure' && !b.figOcr && !(b.figTexts && b.figTexts.length)).slice(0, maxFigures);
   const out = new Map();
   let cursor = 0;
   const worker = async () => {
@@ -93,7 +93,7 @@ export async function ocrRasterFigures(blocks, getImageUrl, ocrFn, concurrency =
         out.set(b.id, { figOcr: true, figTexts: figTexts.length ? figTexts : undefined });
       } catch (err) {
         if (err?.status === 401) throw err;
-        if (err?.noOcr) {
+        if (err?.noOcr || err?.status === 429) {
           cursor = todo.length; // OCR unavailable (no key anywhere): stop asking
           return;
         }

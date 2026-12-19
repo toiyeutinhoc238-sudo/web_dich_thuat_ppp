@@ -281,7 +281,7 @@ export const api = {
       return r.items || [];
     } catch (err) {
       if (err?.status === 401) throw err;
-      if (err?.status === 503 || err?.status === 404 || err?.status === 0 || !err?.status) err.noOcr = true;
+      if (err?.status === 503 || err?.status === 404 || err?.status === 429 || err?.status === 0 || !err?.status) err.noOcr = true;
       throw err;
     }
   },

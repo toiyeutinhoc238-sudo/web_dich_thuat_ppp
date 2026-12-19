@@ -35,7 +35,19 @@ const {
   verifyGoogleIdToken
 } = require('./lib/auth');
 const { parseAcademicText, parseUploadedFile, parsePaperUrl } = require('./lib/parser');
-const { translateBlocks, generateAcademicSummary, explainAcademicTerm, ocrFigureImage } = require('./lib/translator');
+const { translateBlocks, generateAcademicSummary, explainAcademicTerm, ocrFigureImage, isServerQuotaBlocked } = require('./lib/translator');
+
+const OCR_DAILY_LIMIT_PER_USER = Number(process.env.OCR_DAILY_LIMIT_PER_USER) || 60;
+const ocrUsage = new Map(); // userId -> { day, count }
+function takeOcrQuota(userId) {
+  const day = new Date().toISOString().slice(0, 10);
+  const cur = ocrUsage.get(userId);
+  const rec = cur && cur.day === day ? cur : { day, count: 0 };
+  if (rec.count >= OCR_DAILY_LIMIT_PER_USER) return false;
+  rec.count += 1;
+  ocrUsage.set(userId, rec);
+  return true;
+}
 const { exportMarkdown, exportBilingualMarkdown, exportDocxPackage } = require('./lib/exporter');
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -319,6 +331,12 @@ async function handleApi(req, res, pathname) {
     const body = await readRequestBody(req);
     const img = typeof body.imageDataUrl === 'string' ? body.imageDataUrl : '';
     if (img.length > 9 * 1024 * 1024) return sendJson(res, 413, { error: 'Ảnh quá lớn để OCR.' });
+    if (isServerQuotaBlocked()) {
+      return sendJson(res, 429, { error: 'Máy chủ đang chạm giới hạn Gemini. Thử lại sau ít phút.', code: 'GEMINI_RATE_LIMIT' });
+    }
+    if (!takeOcrQuota(String(userId))) {
+      return sendJson(res, 429, { error: `Đã dùng hết ${OCR_DAILY_LIMIT_PER_USER} lượt OCR ảnh hôm nay.`, code: 'OCR_DAILY_LIMIT' });
+    }
     const result = await ocrFigureImage(img);
     if (!result.available) {
       return sendJson(res, 503, { error: 'Máy chủ chưa cấu hình GEMINI_API_KEY.', code: 'NO_SERVER_KEY' });

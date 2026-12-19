@@ -1797,6 +1797,10 @@ async function translateBlocksProgressively(blocks, options, onProgress = null) 
       out.push(...(res.blocks || slice));
     } catch (err) {
       if (err?.status === 401) throw err;
+      if (err?.status === 429) {
+        out.push(...slice); // quota hit: retrying only burns more quota
+        continue;
+      }
       await new Promise((r) => setTimeout(r, 900));
       try {
         const retryRes = await api.translateBlocks({ blocks: slice, ...options });

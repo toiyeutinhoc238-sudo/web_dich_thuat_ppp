@@ -84,68 +84,105 @@ function extractJsonText(rawText) {
   return JSON.parse(candidate);
 }
 
+// ---- Rate-limit protection (free tier ≈ few requests/min): one request gate, no stacked retries, quota cooldown ----
+const RETIRED_MODELS = new Set(['gemini-2.0-flash', 'gemini-2.0-flash-lite', 'gemini-1.5-flash', 'gemini-1.5-pro']);
+const deadEndpoints = new Map(); // url-host -> until (403 API disabled / 404 not found: stop retrying that host)
+let nextSlotAt = 0;
+let minGapMs = 1200;
+let quotaBlockedUntil = 0;
+
+async function waitForSlot() {
+  const now = Date.now();
+  const start = Math.max(now, nextSlotAt);
+  nextSlotAt = start + minGapMs;
+  if (start > now) await new Promise((r) => setTimeout(r, start - now));
+}
+
+function quotaError(msg, retryMs) {
+  const err = new Error(msg || 'Đã hết hạn mức Gemini (429). Vui lòng chờ ít phút hoặc nâng gói.');
+  err.status = 429;
+  err.quota = true;
+  err.retryAfterMs = retryMs;
+  return err;
+}
+
+export function isQuotaError(err) {
+  return Boolean(err && (err.quota || err.status === 429));
+}
+
 async function callGemini(prompt, { expectJson = true, apiKeyOverride = null, modelOverride = null, images = [] } = {}) {
   const apiKey = (apiKeyOverride ?? getSavedApiKey()).trim();
   if (!apiKey) throw new Error('Chưa cấu hình Google AI Studio API Key.');
 
-  const primaryModel = modelOverride || getSavedModel();
-  const modelsToTry = primaryModel === 'gemini-2.0-flash'
-    ? ['gemini-2.0-flash', 'gemini-2.5-flash']
-    : [primaryModel, 'gemini-2.0-flash'];
+  if (Date.now() < quotaBlockedUntil) {
+    throw quotaError(undefined, quotaBlockedUntil - Date.now());
+  }
+
+  let model = modelOverride || getSavedModel();
+  if (RETIRED_MODELS.has(model)) model = 'gemini-2.5-flash'; // retired models only return 404
 
   const baseGenConfig = {
     temperature: 0.1,
     maxOutputTokens: 8192,
     ...(expectJson ? { responseMimeType: 'application/json' } : {})
   };
+  const supportsThinking = /2\.5/i.test(model);
+  const body = (generationConfig) =>
+    JSON.stringify({
+      contents: [
+        {
+          role: 'user',
+          parts: [...images.map((im) => ({ inline_data: { mime_type: im.mime, data: im.data } })), { text: prompt }]
+        }
+      ],
+      generationConfig
+    });
 
   let lastError = null;
+  for (const url of getEndpointCandidates(apiKey, model)) {
+    const host = new URL(url).host;
+    if ((deadEndpoints.get(host) || 0) > Date.now()) continue;
 
-  for (const model of modelsToTry) {
-    const urls = getEndpointCandidates(apiKey, model);
-    const supportsThinking = /2\.5/i.test(model);
-    for (const url of urls) {
-      const configs = supportsThinking
-        ? [{ ...baseGenConfig, thinkingConfig: { thinkingBudget: 0 } }, baseGenConfig]
-        : [baseGenConfig];
-      for (const generationConfig of configs) {
-        try {
-          const res = await fetch(url, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              contents: [
-                {
-                  role: 'user',
-                  parts: [
-                    ...images.map((im) => ({ inline_data: { mime_type: im.mime, data: im.data } })),
-                    { text: prompt }
-                  ]
-                }
-              ],
-              generationConfig
-            })
-          });
-
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok) {
-            const msg = data?.error?.message || `HTTP ${res.status}`;
-            lastError = new Error(msg);
-            if (res.status === 400 && generationConfig.thinkingConfig) continue;
-            break;
-          }
-
-          const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
-          if (!text) {
-            lastError = new Error('Mô hình không trả về nội dung.');
-            break;
-          }
-
-          return expectJson ? extractJsonText(text) : text.trim();
-        } catch (err) {
-          lastError = err;
-        }
+    // Thinking off first (faster/cheaper); only a 400 falls back to the plain config on the SAME endpoint
+    const configs = supportsThinking ? [{ ...baseGenConfig, thinkingConfig: { thinkingBudget: 0 } }, baseGenConfig] : [baseGenConfig];
+    for (const generationConfig of configs) {
+      await waitForSlot();
+      let res;
+      let data = {};
+      try {
+        res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body(generationConfig) });
+        data = await res.json().catch(() => ({}));
+      } catch (err) {
+        lastError = err; // network error: try the next endpoint, never loop on the same one
+        break;
       }
+
+      if (res.ok) {
+        const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
+        if (!text) {
+          lastError = new Error('Mô hình không trả về nội dung.');
+          break;
+        }
+        minGapMs = Math.max(1200, minGapMs * 0.9); // recover speed after a clean success
+        return expectJson ? extractJsonText(text) : text.trim();
+      }
+
+      const msg = data?.error?.message || `HTTP ${res.status}`;
+      lastError = new Error(msg);
+      lastError.status = res.status;
+      if (res.status === 429) {
+        // Quota / rate limit: retrying immediately only burns more quota. Back off hard and stop.
+        minGapMs = Math.min(15000, minGapMs * 2);
+        const retryMs = Number((String(msg).match(/retry in ([\d.]+)s/i) || [])[1]) * 1000 || 60000;
+        quotaBlockedUntil = Date.now() + Math.min(Math.max(retryMs, 20000), 120000);
+        throw quotaError(msg, quotaBlockedUntil - Date.now());
+      }
+      if (res.status === 403 || res.status === 404) {
+        deadEndpoints.set(host, Date.now() + 10 * 60 * 1000); // API disabled / model gone: skip this host for 10 min
+        break;
+      }
+      if (res.status === 400 && generationConfig.thinkingConfig) continue;
+      break;
     }
   }
 
@@ -276,6 +313,10 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
           result = await callGemini(prompt, { expectJson: true });
           if (Array.isArray(result)) break;
         } catch (err) {
+          if (isQuotaError(err)) {
+            console.warn('Gemini quota reached, skipping remaining retries:', err.message);
+            break;
+          }
           if (attempt === 2) console.warn('Gemini chunk failed after retries:', err.message);
         }
       }
