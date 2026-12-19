@@ -91,6 +91,7 @@ let nextSlotAt = 0;
 let minGapMs = 1200;
 const FREE_TIER_GAP_MS = 6500; // free tier ≈ 10 requests/min: once we see a 429, pace to that for the rest of the session
 let quotaBlockedUntil = 0;
+let quotaBlockedIsDaily = false;
 
 async function waitForSlot() {
   const now = Date.now();
@@ -116,7 +117,9 @@ async function callGemini(prompt, { expectJson = true, apiKeyOverride = null, mo
   if (!apiKey) throw new Error('Chưa cấu hình Google AI Studio API Key.');
 
   if (Date.now() < quotaBlockedUntil) {
-    throw quotaError(undefined, quotaBlockedUntil - Date.now());
+    // Daily quota: fail fast. Per-minute limit: wait the cooldown out so no text is skipped.
+    if (quotaBlockedIsDaily) throw quotaError(undefined, quotaBlockedUntil - Date.now());
+    await new Promise((r) => setTimeout(r, quotaBlockedUntil - Date.now()));
   }
 
   let model = modelOverride || getSavedModel();
@@ -180,6 +183,7 @@ async function callGemini(prompt, { expectJson = true, apiKeyOverride = null, mo
         // Daily quota (or a very long wait) will not clear soon: stop and tell the user.
         // Per-minute limit: WAIT for the window to reopen and retry THIS request, so no text is left untranslated.
         if (isDaily || (hintMs && hintMs > 90000) || rateLimitWaits >= 4) {
+          quotaBlockedIsDaily = isDaily;
           quotaBlockedUntil = Date.now() + (isDaily ? 10 * 60 * 1000 : 60000);
           throw quotaError(isDaily ? 'Đã hết hạn mức Gemini trong ngày (gói miễn phí). Hãy thử lại vào ngày mai hoặc bật thanh toán.' : msg, quotaBlockedUntil - Date.now());
         }

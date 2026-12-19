@@ -2059,8 +2059,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         (prev.isItalic && /^\d+\s*[A-Z]/.test(prev.text) && ln.isItalic && /^\d+\s*[A-Z]/.test(ln.text));
 
       const isNumberedHeadingLine = (lineObj) =>
-        (lineObj.isBold && /^(\d+(\.\d+)*\.?\s+[A-Z]|Appendix)/i.test(lineObj.text)) ||
-        ((lineObj.isBold || lineObj.isItalic) && /^\d+\.\d+(?:\.\d+)*\.?\s+[A-Z]/.test(lineObj.text) && lineObj.text.length < 130);
+        (lineObj.isBold && /^(\d+(\.\d+)*\.?\s+[A-ZÀ-Ỹ]|Appendix)/i.test(lineObj.text)) ||
+        ((lineObj.isBold || lineObj.isItalic) && /^\d+\.\d+(?:\.\d+)*\.?\s+[A-ZÀ-Ỹ]/.test(lineObj.text) && lineObj.text.length < 130);
 
       const isNewHeadingOrCaption =
         FIG_CAPTION_RE.test(ln.text) ||
@@ -2080,8 +2080,9 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         ln.right < pageBodyRight - 36 && Math.abs((ln.x + ln.right) / 2 - pageW / 2) <= 28;
 
       const isHangingHeadingCont =
-        prev.isBold &&
-        ln.isBold &&
+        ((prev.isBold && ln.isBold) || (prev.isItalic && ln.isItalic)) &&
+        prev.lineCount <= 3 &&
+        prev.text.length < 140 &&
         /^\d+(?:\.\d+)*\.?\s+/.test(prev.text) &&
         !/^\d+(?:\.\d+)*\.?\s+/.test(ln.text) &&
         ln.x >= prev.firstLineX - 4 &&
@@ -2119,6 +2120,11 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         /^[A-ZÀ-Ỹ0-9"“(\[]/.test(ln.text);
 
       const verticalGap = ln.y - prev.bottom;
+      const prevIsCentredLine =
+        prev.lineCount === 1 &&
+        prev.right < pageBodyRight - 36 &&
+        Math.abs((prev.x + prev.right) / 2 - pageW / 2) <= 28;
+      const centredLinesApart = isTrulyCenteredShortLine && prevIsCentredLine && verticalGap > prev.fontSize * 0.33;
       const hasHorizRule =
         verticalGap > 1 &&
         hasHorizontalBorderBetween(pagePixels, pageW, pageH, Math.min(prev.x, ln.x), Math.max(prev.right, ln.right), prev.bottom, ln.y);
@@ -2174,6 +2180,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         !startsNewIndentedParagraph &&
         !prevEndedParagraphShort &&
         !prevEndedSemicolonItem &&
+        !centredLinesApart &&
         !isMetaBoundary &&
         (!isNewHeadingOrCaption || isHangingHeadingCont) &&
         !hasHorizRule &&
@@ -2406,7 +2413,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     } else if (
       (b.fontSize >= medianBodySize * 1.38 && b.lineCount <= 2 && clean.length < 130 && !/^[“"']/.test(clean)) ||
       (b.isBold && b.lineCount <= 3 && clean.length < 150) ||
-      (b.isItalic && /^\d+\.\d+(?:\.\d+)*\.?\s+[A-Z]/.test(clean) && clean.length < 140)
+      (b.isItalic && /^\d+\.\d+(?:\.\d+)*\.?\s+[A-ZÀ-Ỹ]/.test(clean) && clean.length < 140)
     ) {
       type = 'heading';
     } else if (/^(Funding:|Conflicts of Interest:|Publisher’s Note:|Publisher's Note:)/i.test(clean)) {
