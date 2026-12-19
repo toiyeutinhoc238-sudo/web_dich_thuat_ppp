@@ -1839,7 +1839,10 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
   border: 1px solid rgba(15, 23, 42, 0.12);
   border-radius: 6px;
   box-shadow: 0 2px 4px rgba(15, 23, 42, 0.06), 0 14px 32px -8px rgba(15, 23, 42, 0.18);
-  padding: 40px 48px 54px;
+  --pad-t: 40px;
+  --pad-x: 48px;
+  --pad-b: 54px;
+  padding: var(--pad-t) var(--pad-x) var(--pad-b);
   font-size: calc(13.5px * var(--paper-scale, 1));
   line-height: 1.62;
   display: flex;
@@ -3034,7 +3037,7 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
 
   .studio-tiles { grid-template-columns: 1fr; }
   .paper-mirror-sheet {
-    padding: 26px 26px 36px;
+    --pad-t: 26px; --pad-x: 26px; --pad-b: 36px;
     min-height: auto;
   }
   .pane-body.pdf-visual-mode {
@@ -3227,7 +3230,7 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
 
   /* Crisp Mobile A4 Mirror Sheet — generous readable text, zero clipping, swipeable tables */
   .paper-mirror-sheet {
-    padding: 18px 15px 26px;
+    --pad-t: 18px; --pad-x: 15px; --pad-b: 26px;
     min-height: auto;
     border-radius: 8px;
     font-size: calc(13.2px * var(--paper-scale, 1));

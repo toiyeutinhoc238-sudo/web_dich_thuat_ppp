@@ -1263,8 +1263,8 @@ function makeOriginalStrip(url, kind) {
   const d = document.createElement(kind === 'header' ? 'header' : 'footer');
   d.className = `paper-original-strip paper-original-${kind}`;
   d.style.cssText = kind === 'header'
-    ? 'margin:-40px -48px 14px;padding:0;line-height:0;'
-    : 'margin:auto -48px -54px;padding:16px 0 0;line-height:0;';
+    ? 'margin:calc(-1 * var(--pad-t, 40px)) calc(-1 * var(--pad-x, 48px)) 14px;padding:0;line-height:0;'
+    : 'margin:auto calc(-1 * var(--pad-x, 48px)) calc(-1 * var(--pad-b, 54px));padding:16px 0 0;line-height:0;';
   const img = document.createElement('img');
   img.src = url;
   img.alt = '';
