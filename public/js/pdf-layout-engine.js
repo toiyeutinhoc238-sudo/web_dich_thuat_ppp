@@ -762,10 +762,27 @@ function detectPreLineGutters(rawItems, pageW, pageH) {
   );
   if (bodyItems.length < 14) return [];
 
-  // Bucket raw items into sorted visual horizontal rows (~10px tall)
+  // Bucket raw items into visual rows as tall as the page's REAL line pitch. A fixed ~10px bucket splits the left/right column
+  // lines of a page whose two columns have baselines offset by a few px (very common), so no gutter was ever "seen" there and
+  // the two columns were read as one wide row. A pitch-tall bucket always holds exactly one line of each column.
+  const ys = bodyItems.map((it) => it.y).sort((p, q) => p - q);
+  const pitchVotes = new Map();
+  for (let i = 1; i < ys.length; i++) {
+    const d = Math.round(ys[i] - ys[i - 1]);
+    if (d >= 8 && d <= 60) pitchVotes.set(d, (pitchVotes.get(d) || 0) + 1);
+  }
+  let pitch = 10;
+  let bestVotes = 0;
+  for (const [d, v] of pitchVotes) {
+    if (v > bestVotes || (v === bestVotes && d < pitch)) {
+      bestVotes = v;
+      pitch = d;
+    }
+  }
+  const bucketH = Math.max(10, Math.min(40, Math.round(pitch * 0.95)));
   const rowsMap = new Map();
   for (const it of bodyItems) {
-    const rk = Math.round(it.y / 10);
+    const rk = Math.floor(it.y / bucketH);
     if (!rowsMap.has(rk)) rowsMap.set(rk, []);
     rowsMap.get(rk).push(it);
   }
