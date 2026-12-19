@@ -146,7 +146,9 @@ function serveStatic(req, res, pathname) {
       return;
     }
     const ext = path.extname(fullPath).toLowerCase();
-    res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
+    // Always revalidate app code so a normal reload picks up new deployments (no stale cached modules)
+    const noCache = ['.html', '.js', '.mjs', '.css'].includes(ext) ? { 'Cache-Control': 'no-cache' } : {};
+    res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream', ...noCache });
     res.end(content);
   });
 }
