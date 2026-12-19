@@ -11,6 +11,7 @@ import {
   maskAcademicPlaceholders,
   restoreAcademicPlaceholders
 } from './rosettex-pipeline.js';
+import { checkTranslation, blockingIssues, issueNote } from './translation-checks.mjs';
 import { DOMAIN_NAMES } from './domains.js';
 
 const KEY_STORAGE = 'ppp_gemini_api_key';
@@ -291,7 +292,7 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
       const maskedChunk = rawChunk.map((b) => {
         const { masked, map } = maskAcademicPlaceholders(b.source);
         maskLookup.set(b.id, map);
-        return { id: b.id, type: b.type, source: masked };
+        return b.note ? { id: b.id, type: b.type, source: masked, fix: b.note } : { id: b.id, type: b.type, source: masked };
       });
 
       const prompt = [
@@ -311,6 +312,8 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
         '3. NEVER add new LaTeX $...$ or \\% around plain numbers, percentages, means, or sample sizes (write 88.2%, 4.35, n = 68 in plain text unless the input already had $...$).',
         '4. Strictly obey the user Glossary below:',
         glossaryRules || '(No custom glossary rules)',
+        '',
+        'If an item has a "fix" field, your previous translation had that problem: correct it.',
         '',
         'OUTPUT FORMAT:',
         'Return ONLY a valid JSON array where each element has {"id": string, "translated": string} containing EVERY input id.',
@@ -369,6 +372,24 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
   });
   if (missed.length > 0) {
     await translateChunkList(missed, 4, 2000, true);
+  }
+
+  // Rule-based validation (numbers, digits, placeholders, length): re-ask only the blocks that fail, keep the better answer.
+  const bad = [];
+  for (const b of translatable) {
+    const val = translatedMap.get(b.id);
+    if (!val) continue;
+    const iss = blockingIssues(checkTranslation({ source: b.source, translated: val, type: b.type }, targetLang));
+    if (iss.length) bad.push({ b, count: iss.length, note: issueNote(iss), prev: val });
+  }
+  if (bad.length > 0 && bad.length <= 40) {
+    for (const x of bad) translatedMap.delete(x.b.id);
+    await translateChunkList(bad.map((x) => ({ ...x.b, note: x.note })), 4, 2000, true);
+    for (const x of bad) {
+      const nv = translatedMap.get(x.b.id);
+      const nc = nv ? blockingIssues(checkTranslation({ source: x.b.source, translated: nv, type: x.b.type }, targetLang)).length : 99;
+      if (!nv || nc >= x.count) translatedMap.set(x.b.id, x.prev);
+    }
   }
 
   return blocks.map((b) => {

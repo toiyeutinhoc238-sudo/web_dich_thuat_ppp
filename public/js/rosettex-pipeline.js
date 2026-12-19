@@ -7,6 +7,7 @@
  * 4. Automated Translation Quality Audit (`PPP Check` — inspired by `rosettex check`)
  */
 
+import { getLangStyleRules } from './translation-checks.mjs';
 export const LANGUAGES_19 = [
   { code: 'vi', label: 'Tiếng Việt (Vietnamese)' },
   { code: 'en', label: 'English (Tiếng Anh)' },
@@ -48,6 +49,8 @@ export const LANGUAGE_STYLE_GUIDES = {
 };
 
 export function getStyleGuideForLanguage(langCode) {
+  const rich = getLangStyleRules(langCode);
+  if (rich) return (langCode === 'vi' ? LANGUAGE_STYLE_GUIDES.vi + ' ' : '') + rich;
   return (
     LANGUAGE_STYLE_GUIDES[langCode] ||
     `Use rigorous, peer-reviewed academic prose in the target language (${langCode}). Never translate proper nouns, model names, dataset names, or author surnames. Keep every placeholder token, number, and citation exact.`
