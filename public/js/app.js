@@ -1245,7 +1245,7 @@ function renderPdfRehydratingPanes(doc) {
       page.pageNum,
       pagesToDraw.length
     );
-    ftr.innerHTML = `<span>PPP Translate · Bản dịch chuẩn xuất bản</span><span>${escapeHtml(footerPageText)}</span>`;
+    ftr.innerHTML = `<span>${escapeHtml(page.runningFooterText || 'PPP Translate · Bản dịch chuẩn xuất bản')}</span><span>${escapeHtml(footerPageText)}</span>`;
     trgSheet.appendChild(ftr);
 
     els.targetPane.appendChild(trgSheet);
@@ -1412,7 +1412,7 @@ function renderVisualPdfPanes(doc, visualPages) {
       page.pageNum,
       visualPages.length
     );
-    ftr.innerHTML = `<span>PPP Translate · Bản dịch chuẩn xuất bản</span><span>${escapeHtml(footerPageText)}</span>`;
+    ftr.innerHTML = `<span>${escapeHtml(page.runningFooterText || 'PPP Translate · Bản dịch chuẩn xuất bản')}</span><span>${escapeHtml(footerPageText)}</span>`;
     trgSheet.appendChild(ftr);
 
     els.sourcePane.appendChild(srcSheet);

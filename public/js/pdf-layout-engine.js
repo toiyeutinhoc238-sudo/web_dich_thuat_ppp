@@ -1934,6 +1934,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
   // Step 4: Cluster prose lines cleanly (preserving indented paragraphs, short-ending paragraph breaks, bullets, affiliations & references!)
   let runningHeader = null;
   let runningFooterPage = null;
+  let runningFooterText = '';
   const copyrightLines = [];
   const journalMastheadLines = [];
   const grouped = [];
@@ -1955,6 +1956,16 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     // Running page number footer (e.g. "Page | 46" or standalone bottom page number "7", "29", "39")
     if (ln.y > pageH * 0.915 && /^(?:Page\s*\|\s*)?\d{1,4}$/i.test(ln.text.trim())) {
       runningFooterPage = ln.text.trim();
+      continue;
+    }
+
+    // Running footer text on every page (e.g. "Journal homepage: www.xxx.vn", ISSN, © line) — page furniture, not body/reference text
+    if (
+      ln.y > pageH * 0.925 &&
+      ln.text.trim().length < 100 &&
+      /homepage|www\.|https?:\/\/|©|ISSN|e-?ISSN|DOI:|Vol(?:ume)?\.?\s*\d/i.test(ln.text)
+    ) {
+      runningFooterText = runningFooterText ? `${runningFooterText}  ${ln.text.trim()}` : ln.text.trim();
       continue;
     }
 
@@ -2519,6 +2530,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       pageNum,
       runningHeader: runningHeader || '',
       runningFooterPage: runningFooterPage || `Trang ${pageNum}`,
+      runningFooterText,
       isTwoCol,
       colCount: maxPageCols
     }
@@ -2633,6 +2645,7 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
         pageNum: pg.pageNum,
         runningHeader: pg.runningHeader || '',
         runningFooterPage: pg.runningFooterPage || `Trang ${pg.pageNum}`,
+        runningFooterText: pg.runningFooterText || '',
         isTwoCol: Boolean(pg.isTwoCol),
         colCount: pg.colCount || (pg.isTwoCol ? 2 : 1)
       }))
@@ -2734,6 +2747,7 @@ export async function renderOriginalPdfVisualsFromBuffer(arrayBuffer, doc, onPro
       imageUrl: canvas.toDataURL('image/jpeg', 0.88),
       runningHeader: meta?.runningHeader || '',
       runningFooterPage: meta?.runningFooterPage || `Trang ${p}`,
+      runningFooterText: meta?.runningFooterText || '',
       isTwoCol: colCount >= 2,
       colCount
     });
