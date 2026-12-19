@@ -1304,6 +1304,7 @@ function fixUrlBreaks(t) {
   if (typeof t !== 'string' || !/https?:\/\//.test(t)) return t;
   return t
     .replace(/(https?:\/\/[^\s]*[\/_=?&-])\s+(?=[a-z0-9])/g, '$1')
+    .replace(/(https?:\/\/\S*-)\s+(?=\S)/g, '$1')
     .replace(/(doi\.org\/10\.)\s+(?=\d)/g, '$1')
     .replace(/(doi\.org\/\S*?[A-Za-z])\.\s+(?=[a-z]+\.\d)/g, '$1.');
 }
@@ -2314,10 +2315,18 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         ln.x > prev.firstLineX &&
         ln.x - prev.firstLineX <= prev.fontSize * 4.2;
 
+      // A long URL wrapped at "-" or "/" leaves its tail alone on the next line ("…kT-" + "TDgoo/edit"): it belongs to the same block
+      const isUrlWrapCont =
+        /https?:\/\/\S*$/.test(prev.text) &&
+        /^\S+$/.test(ln.text) &&
+        ln.text.length <= 60 &&
+        ln.y - prev.bottom <= prev.fontSize * 1.3 &&
+        ln.x >= prev.firstLineX - 4;
       const startsNewIndentedParagraph =
         !prev.isBulletStart &&
         !prevIsNumberedStep &&
         !isHangingHeadingCont &&
+        !isUrlWrapCont &&
         !isHangingStepCont &&
         !ln.isBulletStart &&
         !isTrulyCenteredShortLine &&
@@ -2400,6 +2409,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       const styleMatches =
         isKeywordsCont ||
         isBoldNumberedWrap ||
+        isUrlWrapCont ||
         (prev.isBold === ln.isBold && (prev.isItalic === ln.isItalic || midSentenceCont)) ||
         isRunInBoldLeadIn ||
         isInlineBoldItalicCont;
@@ -2863,7 +2873,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
-export const EXTRACT_VERSION = 10;
+export const EXTRACT_VERSION = 11;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null) {
   const pdfjs = await ensurePdfJs();
