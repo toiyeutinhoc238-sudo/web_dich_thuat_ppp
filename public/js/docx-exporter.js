@@ -1063,6 +1063,9 @@ function buildAppPropsXml() {
    ========================================================================== */
 
 function resolveUnifiedFontName(doc, fontStyleOverride = null) {
+  // Keep the source PDF's real typeface (Times New Roman, Arial, Calibri, Cambria...) unless user forced serif/sans
+  const realFamily = !fontStyleOverride ? doc?.sourceMeta?.docFontFamily : null;
+  if (realFamily) return realFamily;
   const mode = fontStyleOverride || doc?.sourceMeta?.docFontStyle || 'serif';
   // Times New Roman & Arial are natively present across Windows, macOS, iOS, Android, Google Docs & LibreOffice
   // with 100% Vietnamese Unicode diacritic coverage!

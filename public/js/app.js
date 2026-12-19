@@ -5,6 +5,14 @@ import { extractPdfWithVisualLayout, renderOriginalPdfVisualsFromBuffer } from '
 import { LANGUAGES_19, runQualityAudit } from './rosettex-pipeline.js';
 import { buildDomainOptgroupsHtml, getDomainLabel } from './domains.js';
 import { generateAcademicDocx } from './docx-exporter.js';
+import { hasConfiguredApiKey, ocrFigureWithGemini } from './gemini-client.js';
+import {
+  ocrRasterFigures,
+  translateFigureTexts,
+  figureNeedsComposition,
+  figureCacheKey,
+  composeTranslatedFigure
+} from './figure-translator.js';
 
 const SESSION_EXP_STORAGE_KEY = 'ppp_last_session_exp';
 const DEFAULT_SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
@@ -427,6 +435,42 @@ function setDocumentPdfAssets(docId, assetsMap) {
   state.pdfAssetCache.set(String(docId), scoped);
 }
 
+const figImgCache = new Map(); // figureCacheKey -> translated figure dataUrl
+const figImgPending = new Set();
+
+/** Figure image with translated labels painted over it (falls back to the original until composed). */
+function getTargetFigureUrl(block, originalUrl) {
+  if (!figureNeedsComposition(block)) return originalUrl;
+  return figImgCache.get(figureCacheKey(block)) || originalUrl;
+}
+
+async function warmFigureCache(doc) {
+  if (!doc || !Array.isArray(doc.blocks)) return;
+  const stack = getDocFontStack(doc) || undefined;
+  let changed = false;
+  for (const b of doc.blocks) {
+    if (!figureNeedsComposition(b)) continue;
+    const key = figureCacheKey(b);
+    if (figImgCache.has(key) || figImgPending.has(key)) continue;
+    const { imageUrl } = getBlockAsset(b, doc.id);
+    if (!imageUrl) continue;
+    figImgPending.add(key);
+    try {
+      const url = await composeTranslatedFigure(imageUrl, b.figTexts, stack);
+      figImgCache.set(key, url);
+      changed = true;
+      document.querySelectorAll('img[data-fig-id]').forEach((img) => {
+        if (img.dataset.figId === b.id) img.src = url;
+      });
+    } catch {
+      // keep original figure if composition fails
+    } finally {
+      figImgPending.delete(key);
+    }
+  }
+  return changed;
+}
+
 function getBlockAsset(block, docId = state.activeDoc?.id) {
   const scoped = docId ? state.pdfAssetCache.get(String(docId)) : null;
   const cached = scoped ? scoped.get(block.id) : null;
@@ -443,7 +487,7 @@ function renderBlockInner(block, side) {
   if (block.type === 'figure') {
     const { imageUrl } = getBlockAsset(block);
     if (!imageUrl) return `<div style="font-size:12px;color:var(--text-muted);text-align:center;">[Hình minh họa gốc]</div>`;
-    return `<div class="paper-figure-wrap"><img class="paper-figure-img" src="${imageUrl}" alt="Hình minh họa" /></div>`;
+    return `<div class="paper-figure-wrap"><img class="paper-figure-img" data-fig-id="${block.id}" src="${side === 'target' ? getTargetFigureUrl(block, imageUrl) : imageUrl}" alt="Hình minh họa" /></div>`;
   }
 
   if (block.type === 'masthead') {
@@ -934,7 +978,7 @@ function buildPaperBlockInnerHtml(block, glossary = [], highlightGlossary = true
   }
   if (block.type === 'figure') {
     if (!imageUrl) return '';
-    return `<div class="paper-figure-wrap"><img class="paper-figure-img" src="${imageUrl}" alt="Hình minh họa gốc" /></div>`;
+    return `<div class="paper-figure-wrap"><img class="paper-figure-img" data-fig-id="${block.id}" src="${getTargetFigureUrl(block, imageUrl)}" alt="Hình minh họa" /></div>`;
   }
   if (block.type === 'table') {
     return renderPaperTableHtml(val, glossary, highlightGlossary);
@@ -1092,6 +1136,18 @@ function renderBlocksWithExactColumns(sheetBody, pageBlocks, isTwoCol, buildDomE
   }
 }
 
+const SERIF_FAMILIES = new Set(['Times New Roman', 'Cambria', 'Georgia', 'Garamond', 'Palatino Linotype', 'Century Schoolbook']);
+const MONO_FAMILIES = new Set(['Courier New']);
+
+/** Real source font stack (e.g. Times New Roman) unless the user manually toggled serif/sans. */
+function getDocFontStack(doc) {
+  const fam = !state.pdfFontOverride ? doc?.sourceMeta?.docFontFamily : null;
+  if (!fam) return null;
+  const generic = MONO_FAMILIES.has(fam) ? 'monospace' : SERIF_FAMILIES.has(fam) ? 'serif' : 'sans-serif';
+  const mid = generic === 'serif' ? '"Times New Roman", Georgia, ' : generic === 'sans-serif' ? 'Arial, ' : '';
+  return `"${fam}", ${mid}${generic}`;
+}
+
 function getPaperMirrorFontClass(doc) {
   const mode = state.pdfFontOverride || doc?.sourceMeta?.docFontStyle || 'sans';
   return mode === 'serif' ? 'font-serif' : 'font-sans';
@@ -1106,6 +1162,7 @@ function renderPdfRehydratingPanes(doc) {
   const isLoading = state.pdfLoadingDocs.has(doc.id);
   const maxWidthPx = Math.round(780 * state.pdfZoom);
   const fontCls = getPaperMirrorFontClass(doc);
+  warmFigureCache(doc);
 
   // LEFT PANE: NEVER convert original PDF into plain text blocks — show loading or 1-click reattach card!
   const leftCard = document.createElement('div');
@@ -1157,6 +1214,7 @@ function renderPdfRehydratingPanes(doc) {
     const pageBlocks = blocksByPage.get(page.pageNum) || [];
     const trgSheet = document.createElement('article');
     trgSheet.className = `paper-mirror-sheet ${fontCls}`;
+    { const stack = getDocFontStack(doc); if (stack) trgSheet.style.fontFamily = stack; }
     trgSheet.style.maxWidth = `${maxWidthPx}px`;
     trgSheet.style.setProperty('--paper-scale', String(state.pdfZoom));
     trgSheet.dataset.pageNum = String(page.pageNum);
@@ -1211,6 +1269,7 @@ function renderVisualPdfPanes(doc, visualPages) {
 
   const maxWidthPx = Math.round(780 * state.pdfZoom);
   const fontCls = getPaperMirrorFontClass(doc);
+  warmFigureCache(doc);
 
   for (const page of visualPages) {
     const pageBlocks = blocksByPage.get(page.pageNum) || [];
@@ -1235,6 +1294,7 @@ function renderVisualPdfPanes(doc, visualPages) {
     // RIGHT: Publication-Grade Reflowable A4 Paper Mirror Sheet (100% uniform, zero clip)
     const trgSheet = document.createElement('article');
     trgSheet.className = `paper-mirror-sheet ${fontCls}`;
+    { const stack = getDocFontStack(doc); if (stack) trgSheet.style.fontFamily = stack; }
     trgSheet.style.maxWidth = `${maxWidthPx}px`;
     trgSheet.style.setProperty('--paper-scale', String(state.pdfZoom));
     trgSheet.dataset.pageNum = String(page.pageNum);
@@ -1780,7 +1840,32 @@ async function translateBlocksProgressively(blocks, options, onProgress = null) 
     }
   }
 
-  return out;
+  // Translate the text labels inside figures (artwork stays; only labels are replaced)
+  const srcById = new Map(blocks.map((b) => [b.id, b]));
+  let withFig = out.map((b) =>
+    b.type === 'figure' && !b.figTexts && srcById.get(b.id)?.figTexts ? { ...b, figTexts: srcById.get(b.id).figTexts } : b
+  );
+  // Raster figures (photos / scans / screenshots): read their pixel text with Gemini Vision OCR
+  if (options.sourceLang !== options.targetLang && hasConfiguredApiKey() && withFig.some((b) => b.type === 'figure')) {
+    if (onProgress) onProgress(totalChunks, totalChunks, total, total, 'Đang đọc chữ trong ảnh chụp bằng Gemini Vision (OCR)...');
+    try {
+      withFig = await ocrRasterFigures(withFig, (b) => getBlockAsset(b).imageUrl, ocrFigureWithGemini);
+    } catch (err) {
+      if (err?.status === 401) throw err;
+    }
+  }
+  if (options.sourceLang !== options.targetLang && withFig.some((b) => b.type === 'figure' && b.figTexts)) {
+    if (onProgress) onProgress(totalChunks, totalChunks, total, total, 'Đang dịch chữ bên trong hình vẽ, sơ đồ...');
+    try {
+      return await translateFigureTexts(withFig, async (fake) => {
+        const r = await api.translateBlocks({ blocks: fake, ...options, forceRetranslateFromSource: true });
+        return r.blocks;
+      });
+    } catch (err) {
+      if (err?.status === 401) throw err;
+    }
+  }
+  return withFig;
 }
 
 async function translateActiveDocument(forceRetranslateFromSource = true) {
@@ -2096,10 +2181,12 @@ function triggerDownload(filename, content, mime) {
 
 function exportLayoutPreservedPdf(doc, twoColumn = false) {
   const fontCls = getPaperMirrorFontClass(doc);
+  warmFigureCache(doc);
   const fontFamilyCss =
-    fontCls === 'font-serif'
+    getDocFontStack(doc) ||
+    (fontCls === 'font-serif'
       ? '"Source Serif 4", "Times New Roman", Georgia, serif'
-      : '"Inter", "Segoe UI", Arial, sans-serif';
+      : '"Inter", "Segoe UI", Arial, sans-serif');
 
   const htmlBlocks = (doc.blocks || [])
     .map((b) => {
@@ -2173,10 +2260,12 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
   }
 
   const fontCls = getPaperMirrorFontClass(doc);
+  warmFigureCache(doc);
   const fontFamilyCss =
-    fontCls === 'font-serif'
+    getDocFontStack(doc) ||
+    (fontCls === 'font-serif'
       ? '"Source Serif 4", "Times New Roman", Georgia, serif'
-      : '"Inter", "Segoe UI", Arial, sans-serif';
+      : '"Inter", "Segoe UI", Arial, sans-serif');
 
   const blocksByPage = new Map();
   for (const b of doc.blocks || []) {
@@ -2388,9 +2477,13 @@ async function handleExport(format) {
         await ensureOriginalPdfLoaded(state.activeDoc);
       }
 
+      await warmFigureCache(state.activeDoc);
       const docx = await generateAcademicDocx(state.activeDoc, {
         bilingual: format === 'bilingual-docx',
-        getAsset: (b) => getBlockAsset(b, state.activeDoc?.id),
+        getAsset: (b) => {
+          const a = getBlockAsset(b, state.activeDoc?.id);
+          return b.type === 'figure' && a.imageUrl ? { ...a, imageUrl: getTargetFigureUrl(b, a.imageUrl) } : a;
+        },
         fontStyleOverride: state.pdfFontOverride
       });
       triggerDownload(docx.filename, docx.blob || docx.bytes, docx.mime);

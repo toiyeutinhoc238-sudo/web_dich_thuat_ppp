@@ -44,6 +44,56 @@ function makeBlockId(pageNum, idx, docTag = '') {
   return docTag ? `pdf-${docTag}-p${pageNum}-b${idx}` : `pdf-p${pageNum}-b${idx}`;
 }
 
+/**
+ * Collects the text labels that sit INSIDE a cropped figure/table image, merged into label groups
+ * (multi-line labels become one phrase), with coordinates in the cropped image's pixel space.
+ */
+function collectFigureTexts(allLines, origin, imgW, imgH) {
+  const inside = allLines
+    .filter((ln) => {
+      const cx = ln.x + ln.width * 0.5;
+      const cy = ln.y + ln.height * 0.5;
+      return cx >= origin.x && cx <= origin.x + imgW && cy >= origin.y && cy <= origin.y + imgH && ln.text.trim();
+    })
+    .sort((a, b) => a.y - b.y || a.x - b.x);
+
+  const groups = [];
+  for (const ln of inside) {
+    const g = groups.find((gr) => {
+      const last = gr.lines[gr.lines.length - 1];
+      const gap = ln.y - last.bottom;
+      const sameSize = Math.abs((ln.fontSize || 0) - (last.fontSize || 0)) <= 1.5;
+      const aligned = Math.abs(ln.x - last.x) <= (ln.fontSize || 10) * 0.6 || Math.abs((ln.x + ln.right) / 2 - (last.x + last.right) / 2) <= (ln.fontSize || 10) * 0.8;
+      return sameSize && aligned && gap >= -3 && gap <= (ln.fontSize || 10) * 0.55;
+    });
+    if (g) g.lines.push(ln);
+    else groups.push({ lines: [ln] });
+  }
+
+  return groups.slice(0, 120).map((g) => {
+    const x = Math.min(...g.lines.map((l) => l.x));
+    const right = Math.max(...g.lines.map((l) => l.right));
+    const y = Math.min(...g.lines.map((l) => l.y));
+    const bottom = Math.max(...g.lines.map((l) => l.bottom));
+    const text = g.lines
+      .map((l) => l.text.trim())
+      .reduce((acc, cur) => (acc.endsWith('-') && /^[a-z]/.test(cur) ? acc.slice(0, -1) + cur : `${acc} ${cur}`.trim()), '')
+      .replace(/\s+/g, ' ');
+    const leftAligned = g.lines.length >= 2 && g.lines.every((l) => Math.abs(l.x - x) <= 2);
+    return {
+      x: Math.round(x - origin.x),
+      y: Math.round(y - origin.y),
+      w: Math.round(right - x),
+      h: Math.round(bottom - y),
+      text,
+      fs: Math.round((g.lines[0].fontSize || (bottom - y)) * 10) / 10,
+      bold: Boolean(g.lines[0].isBold),
+      italic: Boolean(g.lines[0].isItalic),
+      align: leftAligned ? 'left' : 'center'
+    };
+  });
+}
+
 function cropCanvasRegion(sourceCanvas, x, y, w, h, pad = 4) {
   const sx = Math.max(0, Math.floor(x - pad));
   const sy = Math.max(0, Math.floor(y - pad));
@@ -395,6 +445,76 @@ function findHeaderLogoBounds(pagePixels, canvasW, canvasH, yTop, yBottom, xMin,
     return null;
   }
   return { x: minX, y: minY, right: maxX, bottom: maxY, w, h };
+}
+
+/**
+ * Rebuilds a shaded/colored vector table as a NATIVE translatable grid (headers + rows)
+ * purely from text-line geometry (x/y white-channel projection), so every cell gets translated
+ * instead of the table being frozen into an untranslatable image. Returns null if unreliable.
+ */
+function buildNativeTableFromRegion(region, lines) {
+  const inside = lines.filter((ln) => {
+    const cx = ln.x + ln.width * 0.5;
+    const cy = ln.y + ln.height * 0.5;
+    return cx >= region.x - 2 && cx <= region.right + 2 && cy >= region.y - 2 && cy <= region.bottom + 2;
+  });
+  // Full-width lines (captions / titles / footnotes) stay as prose, they are not grid cells
+  const grid = inside.filter((ln) => ln.width < region.w * 0.8 && ln.text.trim().length > 0);
+  if (grid.length < 4) return null;
+
+  const mergeIntervals = (ivs, minGap) => {
+    const sorted = ivs.slice().sort((a, b) => a[0] - b[0]);
+    const out = [];
+    for (const iv of sorted) {
+      const last = out[out.length - 1];
+      if (last && iv[0] - last[1] < minGap) last[1] = Math.max(last[1], iv[1]);
+      else out.push([iv[0], iv[1]]);
+    }
+    return out;
+  };
+
+  const heights = grid.map((g) => g.height).sort((a, b) => a - b);
+  const medH = heights[Math.floor(heights.length / 2)] || 12;
+
+  const cols = mergeIntervals(grid.map((g) => [g.x, g.right]), 10);
+  const rows = mergeIntervals(grid.map((g) => [g.y, g.bottom]), Math.max(2, medH * 0.3));
+  if (cols.length < 2 || cols.length > 8 || rows.length < 2) return null;
+
+  const cells = Array.from({ length: rows.length }, () => Array.from({ length: cols.length }, () => []));
+  for (const ln of grid) {
+    const cx = ln.x + ln.width * 0.5;
+    const cy = ln.y + ln.height * 0.5;
+    const c = cols.findIndex((iv) => cx >= iv[0] - 1 && cx <= iv[1] + 1);
+    const r = rows.findIndex((iv) => cy >= iv[0] - 1 && cy <= iv[1] + 1);
+    if (c < 0 || r < 0) return null;
+    cells[r][c].push(ln);
+  }
+  const joinCell = (arr) =>
+    arr
+      .sort((a, b) => a.y - b.y || a.x - b.x)
+      .reduce((acc, cur) => {
+        if (!acc) return cur.text;
+        if (acc.endsWith('-') && /^[a-z]/.test(cur.text)) return acc.slice(0, -1) + cur.text;
+        return `${acc} ${cur.text}`;
+      }, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  const matrix = cells.map((row) => row.map(joinCell)).filter((row) => row.some((c) => c.length > 0));
+  if (matrix.length < 2) return null;
+  const multiCellRows = matrix.filter((row) => row.filter((c) => c.length > 0).length >= 2).length;
+  if (multiCellRows < Math.max(2, Math.ceil(matrix.length * 0.6))) return null;
+
+  return {
+    grid: new Set(grid),
+    block: {
+      x: Math.min(...grid.map((g) => g.x)) - 2,
+      right: Math.max(...grid.map((g) => g.right)) + 2,
+      y: Math.min(...grid.map((g) => g.y)) - 2,
+      bottom: Math.max(...grid.map((g) => g.bottom)) + 2,
+      type: 'table',
+      source: { headers: matrix[0], rows: matrix.slice(1) }
+    }
+  };
 }
 
 /**
@@ -947,7 +1067,33 @@ function resolveRealFontMeta(page, item, styleObj = {}) {
     /times|cambria|georgia|garamond|palatino|charter|cmr|computer\s?modern|nimbus\s?rom|mincho|baskerville|book\s?antiqua/i.test(realName);
 
   const isSerif = !isMono && explicitlySerif && !explicitlySans;
-  return { isBold, isItalic, isMono, isSerif };
+  return { isBold, isItalic, isMono, isSerif, family: mapToSafeFontFamily(realName, styleFamily) };
+}
+
+/**
+ * Maps a PDF-embedded font name (e.g. "ABCDEF+TimesNewRomanPS-BoldMT") to a real font family that
+ * exists on Windows/macOS/Office with full Vietnamese coverage. Returns null if unrecognised.
+ */
+function mapToSafeFontFamily(realName, styleFamily = '') {
+  const n = `${realName} ${styleFamily}`.toLowerCase().replace(/[\s_-]+/g, '');
+  const table = [
+    [/times|liberationserif|nimbusrom|tinos|cmr|stix/, 'Times New Roman'],
+    [/arial|liberationsans|arimo|helvetica|nimbussans/, 'Arial'],
+    [/calibri|carlito/, 'Calibri'],
+    [/cambria|caladea/, 'Cambria'],
+    [/georgia/, 'Georgia'],
+    [/garamond/, 'Garamond'],
+    [/palatino|bookantiqua|pagella/, 'Palatino Linotype'],
+    [/verdana/, 'Verdana'],
+    [/tahoma/, 'Tahoma'],
+    [/trebuchet/, 'Trebuchet MS'],
+    [/segoeui/, 'Segoe UI'],
+    [/couriernew|courier|liberationmono/, 'Courier New'],
+    [/centuryschoolbook|newcenturyschlbk|schoolbook/, 'Century Schoolbook'],
+    [/cambriamath/, 'Cambria']
+  ];
+  for (const [re, fam] of table) if (re.test(n)) return fam;
+  return null;
 }
 
 /* ==========================================================================
@@ -973,6 +1119,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
   const realImageRegions = [];
   for (const reg of imageRegions) {
     let overlaidWordCount = 0;
+    const overlaidRows = new Map();
     for (const item of textContent.items || []) {
       if (!item.str || !item.str.trim()) continue;
       const tx = window.pdfjsLib.Util.transform(viewport.transform, item.transform);
@@ -984,11 +1131,16 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       const cx = ix + iw * 0.5;
       const cy = iy + ih * 0.5;
       if (cx >= reg.x - 2 && cx <= reg.right + 2 && cy >= reg.y - 2 && cy <= reg.bottom + 2) {
-        overlaidWordCount += item.str.trim().split(/\s+/).filter(Boolean).length;
+        const wc = item.str.trim().split(/\s+/).filter(Boolean).length;
+        overlaidWordCount += wc;
+        const rowKey = Math.round(cy / Math.max(4, fs * 0.7));
+        overlaidRows.set(rowKey, (overlaidRows.get(rowKey) || 0) + wc);
       }
     }
-    // Real charts/logos have 0 (or few) PDF text spans inside; drop-shadow callout boxes carry 18+ prose words!
-    if (overlaidWordCount >= 18) continue;
+    // Real charts/logos have 0 (or few) PDF text spans inside; drop-shadow callout boxes carry prose.
+    // Prose = many words OR several sentence-like rows (>= 4 words each) even in short callouts.
+    const proseRows = [...overlaidRows.values()].filter((n) => n >= 4).length;
+    if (overlaidWordCount >= 18 || (overlaidWordCount >= 8 && proseRows >= 2)) continue;
     realImageRegions.push(reg);
   }
 
@@ -1370,15 +1522,26 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
   // Step 2b: Detect full-width colored/shaded vector tables (e.g. UNESCO green Tables 1-7)
   // Crop them as crisp visual figures so complex multi-column tables NEVER shatter into jumbled words!
   const shadedTableRegions = detectShadedTableRegions(pagePixels, pageW, pageH, lines);
+  const shadedNativeBlocks = [];
+  const shadedNativeLines = new Set();
   for (const st of shadedTableRegions) {
     const overlapsExisting = bodyFigureRegions.some(
       (r) => Math.min(r.bottom, st.bottom) - Math.max(r.y, st.y) > 20 && Math.min(r.right, st.right) - Math.max(r.x, st.x) > 40
     );
-    if (!overlapsExisting) bodyFigureRegions.push(st);
+    if (overlapsExisting) continue;
+    // Prefer a NATIVE translatable table; only fall back to a frozen image crop if the grid is unreliable
+    const native = buildNativeTableFromRegion(st, lines);
+    if (native) {
+      shadedNativeBlocks.push(native.block);
+      native.grid.forEach((ln) => shadedNativeLines.add(ln));
+    } else {
+      bodyFigureRegions.push(st);
+    }
   }
 
   // Filter out ONLY lines sitting inside detected figures / cropped shaded tables (NEVER delete yellow-highlighted prose!)
   const cleanLines = lines.filter((ln) => {
+    if (shadedNativeLines.has(ln)) return false;
     const cx = ln.x + ln.width * 0.5;
     const cy = ln.y + ln.height * 0.5;
     if (isPointInRegions(cx, cy, bodyFigureRegions, 4)) return false;
@@ -1460,6 +1623,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       }
     }
   }
+
+  nativeTableBlocks.push(...shadedNativeBlocks);
 
   // Remaining non-table lines for prose, headings, bullets, captions & references
   const proseLines = cleanLines.filter((ln) => !consumedTableLines.has(ln));
@@ -2026,6 +2191,14 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     const cropH = Math.max(20, cropBot - cropY);
     const dataUrl = cropCanvasRegion(canvas, fig.x, cropY, fig.w, cropH, fig.isShadedTable ? 2 : 1);
     if (dataUrl) {
+      const figPad = fig.isShadedTable ? 2 : 1;
+      const figOrigin = { x: Math.max(0, Math.floor(fig.x - figPad)), y: Math.max(0, Math.floor(cropY - figPad)) };
+      const figTexts = collectFigureTexts(
+        lines,
+        figOrigin,
+        Math.min(canvas.width - figOrigin.x, Math.ceil(fig.w + figPad * 2)),
+        Math.min(canvas.height - figOrigin.y, Math.ceil(cropH + figPad * 2))
+      );
       const bc = assignBandAndCol(fig.x, fig.x + fig.w, cropY, cropY + cropH, fig.w);
       pageItems.push({
         sortY: cropY,
@@ -2039,6 +2212,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         source: '',
         translated: '',
         imageUrl: dataUrl,
+        figTexts: figTexts.length ? figTexts : undefined,
         bbox: { x: fig.x, y: cropY, w: fig.w, h: cropH }
       });
     }
@@ -2186,6 +2360,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     level: it.type === 'heading' ? 2 : undefined,
     refNumber: it.refNumber || undefined,
     imageUrl: it.imageUrl || undefined,
+    figTexts: it.figTexts || undefined,
     logoUrl: it.logoUrl || undefined,
     source: it.source,
     translated: it.translated,
@@ -2244,6 +2419,7 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
   const docTag = `${Date.now().toString(36).slice(-4)}${Math.random().toString(36).slice(2, 5)}`;
   let maxDocCols = 1;
   let inRefs = false;
+  const fontFamilyTally = new Map();
   let serifChars = 0;
   let sansChars = 0;
 
@@ -2269,6 +2445,7 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
     for (const item of textContent.items || []) {
       if (!item.str || item.str.trim().length < 2) continue;
       const fm = resolveRealFontMeta(page, item, textContent.styles?.[item.fontName] || {});
+      if (fm.family) fontFamilyTally.set(fm.family, (fontFamilyTally.get(fm.family) || 0) + item.str.length);
       if (fm.isSerif) serifChars += item.str.length;
       else sansChars += item.str.length;
     }
@@ -2304,6 +2481,8 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
   }
 
   const docFontStyle = serifChars > sansChars * 1.15 ? 'serif' : 'sans';
+  // Dominant REAL font family of the source (e.g. Times New Roman) so the translation keeps the same typeface
+  const docFontFamily = [...fontFamilyTally.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || null;
   const titleBlk = allBlocks.find((b) => b.type === 'title');
   const title =
     titleBlk?.source ||
@@ -2322,6 +2501,7 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
       layout: layoutLabel,
       maxCols: maxDocCols,
       docFontStyle,
+      docFontFamily,
       citationId: `PDF Chuẩn Xuất Bản (${pdf.numPages} trang)`,
       hasVisualPdf: true,
       hasOriginalPdf: true,
