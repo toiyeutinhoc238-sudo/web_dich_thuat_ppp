@@ -93,6 +93,10 @@ export async function ocrRasterFigures(blocks, getImageUrl, ocrFn, concurrency =
         out.set(b.id, { figOcr: true, figTexts: figTexts.length ? figTexts : undefined });
       } catch (err) {
         if (err?.status === 401) throw err;
+        if (err?.noOcr) {
+          cursor = todo.length; // OCR unavailable (no key anywhere): stop asking
+          return;
+        }
         // leave unmarked so a later run can retry
       }
     }

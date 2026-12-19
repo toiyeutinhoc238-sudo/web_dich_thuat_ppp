@@ -174,6 +174,7 @@ export async function ocrFigureWithGemini(imageDataUrl) {
   const raw = await callGemini(prompt, { images: [{ mime: m[1], data: m[2] }] });
   const arr = Array.isArray(raw) ? raw : Array.isArray(raw?.items) ? raw.items : [];
   return arr
+    .map((it) => (it && Array.isArray(it.box_2d) && Array.isArray(it.box_2d[0]) ? { ...it, box_2d: it.box_2d[0] } : it)) // tolerate [[y0,x0,y1,x1]]
     .filter((it) => it && typeof it.text === 'string' && it.text.trim() && Array.isArray(it.box_2d) && it.box_2d.length === 4)
     .map((it) => ({
       text: it.text.replace(/\s+/g, ' ').trim(),

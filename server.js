@@ -35,7 +35,7 @@ const {
   verifyGoogleIdToken
 } = require('./lib/auth');
 const { parseAcademicText, parseUploadedFile, parsePaperUrl } = require('./lib/parser');
-const { translateBlocks, generateAcademicSummary, explainAcademicTerm } = require('./lib/translator');
+const { translateBlocks, generateAcademicSummary, explainAcademicTerm, ocrFigureImage } = require('./lib/translator');
 const { exportMarkdown, exportBilingualMarkdown, exportDocxPackage } = require('./lib/exporter');
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -312,6 +312,18 @@ async function handleApi(req, res, pathname) {
       forceRetranslateFromSource: Boolean(body.forceRetranslateFromSource)
     });
     return sendJson(res, 200, result);
+  }
+
+  // POST /api/ocr-figure -> Gemini Vision OCR of a raster figure with the server-side key (login required, like /api/translate)
+  if (method === 'POST' && pathname === '/api/ocr-figure') {
+    const body = await readRequestBody(req);
+    const img = typeof body.imageDataUrl === 'string' ? body.imageDataUrl : '';
+    if (img.length > 9 * 1024 * 1024) return sendJson(res, 413, { error: 'Ảnh quá lớn để OCR.' });
+    const result = await ocrFigureImage(img);
+    if (!result.available) {
+      return sendJson(res, 503, { error: 'Máy chủ chưa cấu hình GEMINI_API_KEY.', code: 'NO_SERVER_KEY' });
+    }
+    return sendJson(res, 200, { items: result.items });
   }
 
   // POST /api/documents -> create or update document in history

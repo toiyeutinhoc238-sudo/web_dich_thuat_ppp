@@ -1,5 +1,5 @@
 import { localEngine } from './local-engine.js';
-import { hasConfiguredApiKey } from './gemini-client.js';
+import { hasConfiguredApiKey, ocrFigureWithGemini } from './gemini-client.js';
 
 const SESSION_TOKEN_KEY = 'ppp_session_token_v1';
 const PDF_IDB_NAME = 'ppp_pdf_files_v1';
@@ -272,6 +272,19 @@ export const api = {
       () => requestJson('/api/parse-url', { method: 'POST', body: JSON.stringify({ url }) }),
       () => localEngine.parsePaperUrl(url)
     ),
+
+  /** OCR a raster figure: user's own Gemini key if set, otherwise the server's key. Throws {noOcr:true} if unavailable. */
+  ocrFigure: async (imageDataUrl) => {
+    if (hasConfiguredApiKey()) return ocrFigureWithGemini(imageDataUrl);
+    try {
+      const r = await requestJson('/api/ocr-figure', { method: 'POST', body: JSON.stringify({ imageDataUrl }) });
+      return r.items || [];
+    } catch (err) {
+      if (err?.status === 401) throw err;
+      if (err?.status === 503 || err?.status === 404 || err?.status === 0 || !err?.status) err.noOcr = true;
+      throw err;
+    }
+  },
 
   translateBlocks: (payload) =>
     hasConfiguredApiKey()

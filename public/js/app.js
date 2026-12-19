@@ -5,7 +5,6 @@ import { extractPdfWithVisualLayout, renderOriginalPdfVisualsFromBuffer } from '
 import { LANGUAGES_19, runQualityAudit } from './rosettex-pipeline.js';
 import { buildDomainOptgroupsHtml, getDomainLabel } from './domains.js';
 import { generateAcademicDocx } from './docx-exporter.js';
-import { hasConfiguredApiKey, ocrFigureWithGemini } from './gemini-client.js';
 import {
   ocrRasterFigures,
   translateFigureTexts,
@@ -1846,10 +1845,10 @@ async function translateBlocksProgressively(blocks, options, onProgress = null) 
     b.type === 'figure' && !b.figTexts && srcById.get(b.id)?.figTexts ? { ...b, figTexts: srcById.get(b.id).figTexts } : b
   );
   // Raster figures (photos / scans / screenshots): read their pixel text with Gemini Vision OCR
-  if (options.sourceLang !== options.targetLang && hasConfiguredApiKey() && withFig.some((b) => b.type === 'figure')) {
+  if (options.sourceLang !== options.targetLang && withFig.some((b) => b.type === 'figure' && !b.figOcr && !b.figTexts)) {
     if (onProgress) onProgress(totalChunks, totalChunks, total, total, 'Đang đọc chữ trong ảnh chụp bằng Gemini Vision (OCR)...');
     try {
-      withFig = await ocrRasterFigures(withFig, (b) => getBlockAsset(b).imageUrl, ocrFigureWithGemini);
+      withFig = await ocrRasterFigures(withFig, (b) => getBlockAsset(b).imageUrl, (url) => api.ocrFigure(url));
     } catch (err) {
       if (err?.status === 401) throw err;
     }
