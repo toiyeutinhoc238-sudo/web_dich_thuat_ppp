@@ -1731,14 +1731,32 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
 
     // Find bottom of last normal (non-diagram) body prose/heading line above this Figure caption (across ANY column!)
     let proseBottomAbove = pageH * 0.08;
+    const wideProse = [];
     for (const ln of lines) {
       if (ln.y >= cap.y - 8 || ln.y <= pageH * 0.05) continue;
       const isDiagramNode =
         (ln.bgSat >= 14 && ln.width < pageW * 0.68) ||
         (ln.x > pageW * 0.22 && ln.width < pageW * 0.55 && ln.text.length < 22 && !/[.?!]$/.test(ln.text));
-      if (!isDiagramNode && (ln.x < pageW * 0.24 || ln.width > pageW * 0.55 || ln.text.length >= 22) && ln.bottom > proseBottomAbove) {
+      // Narrow labels (< 26% of the page wide) are diagram node text, not body prose, wherever they sit
+      const isNarrowLabel = ln.width < pageW * 0.26;
+      if (!isDiagramNode && !isNarrowLabel && (ln.x < pageW * 0.24 || ln.width > pageW * 0.55 || ln.text.length >= 22) && ln.bottom > proseBottomAbove) {
         proseBottomAbove = ln.bottom;
       }
+      if (!isDiagramNode && ln.width >= pageW * 0.26) wideProse.push(ln);
+    }
+    // the short last line of the paragraph just above the figure is still prose: it starts at the same left edge, right under it
+    for (let guard = 0; guard < 4; guard++) {
+      const tail = lines.find(
+        (ln) =>
+          ln.width < pageW * 0.26 &&
+          ln.y >= proseBottomAbove - 2 &&
+          ln.y <= proseBottomAbove + ln.fontSize * 1.1 &&
+          ln.y < cap.y - 8 &&
+          ln.bottom > proseBottomAbove &&
+          wideProse.some((w) => Math.abs(w.x - ln.x) <= 4)
+      );
+      if (!tail) break;
+      proseBottomAbove = tail.bottom;
     }
 
     const vecBox = findVectorArtworkBounds(pagePixels, pageW, pageH, proseBottomAbove + 8, cap.y - 8);
@@ -2832,7 +2850,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
-export const EXTRACT_VERSION = 8;
+export const EXTRACT_VERSION = 9;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null) {
   const pdfjs = await ensurePdfJs();
