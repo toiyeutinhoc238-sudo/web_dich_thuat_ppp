@@ -168,6 +168,7 @@ export async function ocrFigureWithGemini(imageDataUrl) {
     '- A label that wraps over several lines is ONE item (join its words with single spaces) and "lines" is its line count.',
     '- Copy the text EXACTLY as printed, in its original language. Do not translate, correct or invent text.',
     '- Skip pure numbers, tick values and decorative symbols. Skip text you cannot read confidently.',
+    '- Skip logos, organization / brand wordmarks, watermarks, signatures and page furniture. They must never be translated.',
     '- If there is no text, return [].'
   ].join('\n');
   const raw = await callGemini(prompt, { images: [{ mime: m[1], data: m[2] }] });

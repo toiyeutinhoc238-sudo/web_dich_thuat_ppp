@@ -70,7 +70,7 @@ export async function ocrRasterFigures(blocks, getImageUrl, ocrFn, concurrency =
         const img = await loadImage(url);
         const W = img.naturalWidth;
         const H = img.naturalHeight;
-        if (W < 120 || H < 60) continue;
+        if (W < 120 || H < 60 || W * H < 45000) continue; // tiny images are almost always logos / icons
         const items = await ocrFn(url);
         const figTexts = items.map((it) => {
           const [y0, x0, y1, x1] = it.box;
