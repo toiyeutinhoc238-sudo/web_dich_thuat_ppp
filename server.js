@@ -36,7 +36,7 @@ const {
 } = require('./lib/auth');
 const { parseAcademicText, parseUploadedFile, parsePaperUrl } = require('./lib/parser');
 const { translateBlocks, generateAcademicSummary, explainAcademicTerm } = require('./lib/translator');
-const { exportMarkdown, exportBilingualMarkdown, exportWordDoc } = require('./lib/exporter');
+const { exportMarkdown, exportBilingualMarkdown, exportDocxPackage } = require('./lib/exporter');
 
 const PORT = Number(process.env.PORT) || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -399,13 +399,14 @@ async function handleApi(req, res, pathname) {
       const content = exportBilingualMarkdown(doc);
       return sendJson(res, 200, { filename: `${safeName}_bilingual.md`, mime: 'text/markdown;charset=utf-8', content });
     }
-    if (format === 'docx') {
-      const content = exportWordDoc(doc, false);
-      return sendJson(res, 200, { filename: `${safeName}.doc`, mime: 'application/msword;charset=utf-8', content });
-    }
-    if (format === 'bilingual-docx') {
-      const content = exportWordDoc(doc, true);
-      return sendJson(res, 200, { filename: `${safeName}_bilingual.doc`, mime: 'application/msword;charset=utf-8', content });
+    if (format === 'docx' || format === 'bilingual-docx') {
+      const pkg = await exportDocxPackage(doc, format === 'bilingual-docx');
+      return sendJson(res, 200, {
+        filename: pkg.filename,
+        mime: pkg.mime,
+        encoding: 'base64',
+        content: Buffer.from(pkg.bytes).toString('base64')
+      });
     }
     return sendJson(res, 400, { error: 'Định dạng xuất không hỗ trợ' });
   }

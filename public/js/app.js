@@ -4,6 +4,7 @@ import { extractDocxFile } from './doc-extractor.js';
 import { extractPdfWithVisualLayout, renderOriginalPdfVisualsFromBuffer } from './pdf-layout-engine.js';
 import { LANGUAGES_19, runQualityAudit } from './rosettex-pipeline.js';
 import { buildDomainOptgroupsHtml, getDomainLabel } from './domains.js';
+import { generateAcademicDocx } from './docx-exporter.js';
 
 const SESSION_EXP_STORAGE_KEY = 'ppp_last_session_exp';
 const DEFAULT_SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
@@ -1867,7 +1868,7 @@ async function handleParseAndTranslatePaste() {
    EXPORT ENGINE (PDF Layout-Preserved, DOCX, Markdown, Bilingual)
    ========================================================================== */
 function triggerDownload(filename, content, mime) {
-  const blob = new Blob([content], { type: mime });
+  const blob = content instanceof Blob ? content : new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -1875,7 +1876,7 @@ function triggerDownload(filename, content, mime) {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
 function exportLayoutPreservedPdf(doc, twoColumn = false) {
@@ -2091,9 +2092,42 @@ async function handleExport(format) {
     return;
   }
 
+  if (format === 'docx' || format === 'bilingual-docx') {
+    try {
+      // Ensure cropped original PDF figures & journal logo are loaded before building .docx
+      if (
+        isPdfDoc(state.activeDoc) &&
+        !state.pdfVisualCache.has(state.activeDoc.id) &&
+        !state.pdfMissingDocs.has(state.activeDoc.id)
+      ) {
+        showToast('Đang nạp hình ảnh & logo gốc để nhúng vào file Word (.docx)...');
+        await ensureOriginalPdfLoaded(state.activeDoc);
+      }
+
+      const docx = await generateAcademicDocx(state.activeDoc, {
+        bilingual: format === 'bilingual-docx',
+        getAsset: getBlockAsset,
+        fontStyleOverride: state.pdfFontOverride
+      });
+      triggerDownload(docx.filename, docx.blob || docx.bytes, docx.mime);
+      const imgSummary = docx.imageCount > 0 ? ` · ${docx.imageCount} hình ảnh gốc` : '';
+      showToast(`Đã xuất file Word chuẩn ${docx.filename} (Font ${docx.fontName}${imgSummary})`);
+    } catch (err) {
+      showToast(`Lỗi xuất file Word (.docx): ${err.message}`);
+    }
+    return;
+  }
+
   try {
     const file = await api.exportDocument(state.activeDoc, format);
-    triggerDownload(file.filename, file.content, file.mime);
+    if (file.encoding === 'base64' && typeof file.content === 'string') {
+      const bin = atob(file.content);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      triggerDownload(file.filename, bytes, file.mime);
+    } else {
+      triggerDownload(file.filename, file.content, file.mime);
+    }
     showToast(`Đã xuất file ${file.filename}`);
   } catch (err) {
     showToast(`Lỗi xuất file: ${err.message}`);

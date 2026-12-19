@@ -6,6 +6,7 @@
  * - Real extractive summary & multi-format exporters (LaTeX .tex, Markdown, Word, Bilingual)
  */
 
+import { generateAcademicDocx } from './docx-exporter.js';
 import {
   hasConfiguredApiKey,
   translateBlocksWithGemini,
@@ -598,21 +599,11 @@ export const localEngine = {
     }
 
     const bilingual = format === 'bilingual-docx';
-    const body = bilingual
-      ? `<h1>${escapeHtml(doc.title)}</h1><table border="1" cellspacing="0" cellpadding="8" style="width:100%;border-collapse:collapse;"><thead><tr><th>Văn bản gốc</th><th>Bản dịch học thuật</th></tr></thead><tbody>${(doc.blocks || []).map((b) => b.type === 'table' ? `<tr><td>${tableToHtml(b.source)}</td><td>${tableToHtml(b.translated || b.source)}</td></tr>` : `<tr><td>${escapeHtml(b.source)}</td><td>${escapeHtml(b.translated || b.source)}</td></tr>`).join('')}</tbody></table>`
-      : (doc.blocks || []).map((b) => {
-          const v = b.translated || b.source;
-          if (b.type === 'title') return `<h1>${escapeHtml(v)}</h1>`;
-          if (b.type === 'heading') return `<h2>${escapeHtml(v)}</h2>`;
-          if (b.type === 'table') return tableToHtml(v);
-          return `<p>${escapeHtml(v)}</p>`;
-        }).join('\n');
-
-    const html = `<!DOCTYPE html><html xmlns:w="urn:schemas-microsoft-com:office:word"><head><meta charset="utf-8"><title>${escapeHtml(doc.title)}</title><style>body{font-family:Georgia,serif;line-height:1.6;margin:2cm}table{border-collapse:collapse;width:100%}th,td{border:1px solid #cbd5e1;padding:6px 8px;vertical-align:top}th{background:#eef2ff}</style></head><body>${body}</body></html>`;
+    const pkg = await generateAcademicDocx(doc, { bilingual });
     return {
-      filename: `${safeName}${bilingual ? '_bilingual' : ''}.doc`,
-      mime: 'application/msword;charset=utf-8',
-      content: html
+      filename: pkg.filename,
+      mime: pkg.mime,
+      content: pkg.bytes
     };
   }
 };

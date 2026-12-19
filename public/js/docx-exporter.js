@@ -1,0 +1,1571 @@
+/**
+ * PPP Translate — Publication-Grade OOXML (.docx) Export Engine
+ *
+ * Generates 100% standards-compliant ISO/IEC 29500 Microsoft Word (.docx)
+ * packages directly in the browser with ZERO external CDN dependencies:
+ *   - Real ZIP archive (CRC-32 + Deflate-Raw / Store fallback)
+ *   - Strictly unified cross-OS Unicode font (Times New Roman / Arial) across
+ *     w:ascii, w:hAnsi, w:cs, w:eastAsia + vi-VN language tags (zero Vietnamese
+ *     diacritic font fallback glitches in Word Windows/macOS/iOS/Android/Google Docs)
+ *   - Native DrawingML (<w:drawing>) embedded high-DPI PNG/JPEG images for
+ *     journal masthead logo & all paper figures (exact aspect ratio preserved!)
+ *   - Publication tables (<w:tblHeader>, <w:cantSplit>, centered numeric cols)
+ *   - Real Word superscripts/subscripts for authors, affiliations & inline LaTeX math
+ *   - Native Word Outline levels (Navigation Pane / TOC) & dynamic Page X / Y footer
+ *   - Both Single-Language A4 Portrait (.docx) and Bilingual 2-Column A4 Landscape (.docx)
+ */
+
+const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+// A4 Portrait (210mm x 297mm) in twips (1 mm = 56.6929 twips; 1 cm = 360000 EMU)
+const A4_PORTRAIT = {
+  w: 11906,
+  h: 16838,
+  marginTop: 1134,    // 20 mm
+  marginBottom: 1134, // 20 mm
+  marginLeft: 1247,   // 22 mm
+  marginRight: 1247,  // 22 mm
+  printableTwips: 11906 - 1247 * 2, // 9412 twips (~16.6 cm)
+  printableEmu: 5976000             // 16.6 cm in EMU
+};
+
+// A4 Landscape (297mm x 210mm) for spacious 2-column bilingual reading
+const A4_LANDSCAPE = {
+  w: 16838,
+  h: 11906,
+  marginTop: 964,     // 17 mm
+  marginBottom: 964,  // 17 mm
+  marginLeft: 1020,   // 18 mm
+  marginRight: 1020,  // 18 mm
+  printableTwips: 16838 - 1020 * 2, // 14798 twips (~26.1 cm)
+  printableEmu: 9396000             // 26.1 cm in EMU
+};
+
+/* ==========================================================================
+   XML & BINARY UTILITIES
+   ========================================================================== */
+
+/** Strip illegal XML 1.0 control characters & escape XML entities */
+function escapeXml(str) {
+  return String(str ?? '')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\uFFFE\uFFFF]/g, '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function utf8Bytes(str) {
+  return new TextEncoder().encode(str);
+}
+
+function base64ToUint8Array(b64) {
+  const clean = b64.replace(/\s+/g, '');
+  const binary = atob(clean);
+  const len = binary.length;
+  const out = new Uint8Array(len);
+  for (let i = 0; i < len; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+/** Normalize any image data URL (including webp/svg) into PNG/JPEG bytes + exact pixel dims */
+async function decodeImageDataUrl(dataUrl) {
+  if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) return null;
+
+  let workingUrl = dataUrl;
+  const mimeMatch = workingUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]+)$/);
+  if (!mimeMatch) return null;
+
+  let mime = mimeMatch[1].toLowerCase();
+  let b64 = mimeMatch[2];
+
+  // Convert non-PNG/JPEG formats (e.g., webp) to PNG so every Word version renders cleanly
+  if (mime !== 'image/png' && mime !== 'image/jpeg' && mime !== 'image/jpg') {
+    if (typeof document !== 'undefined') {
+      try {
+        workingUrl = await rasterizeToPngDataUrl(workingUrl);
+        const reMatch = workingUrl.match(/^data:(image\/png);base64,([\s\S]+)$/);
+        if (reMatch) {
+          mime = 'image/png';
+          b64 = reMatch[2];
+        }
+      } catch {
+        return null;
+      }
+    } else {
+      return null;
+    }
+  }
+
+  let bytes;
+  try {
+    bytes = base64ToUint8Array(b64);
+  } catch {
+    return null;
+  }
+  if (!bytes || bytes.length < 24) return null;
+
+  const ext = mime === 'image/png' ? 'png' : 'jpeg';
+  const dims = readImagePixelDimensions(bytes, ext);
+  return {
+    bytes,
+    ext,
+    contentType: ext === 'png' ? 'image/png' : 'image/jpeg',
+    widthPx: dims.width,
+    heightPx: dims.height
+  };
+}
+
+function rasterizeToPngDataUrl(srcUrl) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = img.naturalWidth || img.width || 400;
+      canvas.height = img.naturalHeight || img.height || 300;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0);
+      resolve(canvas.toDataURL('image/png'));
+    };
+    img.onerror = reject;
+    img.src = srcUrl;
+  });
+}
+
+/** Read exact pixel width & height directly from PNG IHDR or JPEG SOF markers */
+function readImagePixelDimensions(bytes, ext) {
+  if (ext === 'png' && bytes.length >= 24) {
+    // PNG signature: 89 50 4E 47 0D 0A 1A 0A; IHDR width @ 16..19, height @ 20..23
+    if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+      const width =
+        ((bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19]) >>> 0;
+      const height =
+        ((bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23]) >>> 0;
+      if (width > 0 && height > 0) return { width, height };
+    }
+  } else if (ext === 'jpeg' && bytes.length >= 16) {
+    let i = 2;
+    while (i + 9 < bytes.length) {
+      if (bytes[i] !== 0xff) {
+        i++;
+        continue;
+      }
+      const marker = bytes[i + 1];
+      // SOF0..SOF3, SOF5..SOF7, SOF9..SOF11, SOF13..SOF15
+      if (
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf)
+      ) {
+        const height = (bytes[i + 5] << 8) | bytes[i + 6];
+        const width = (bytes[i + 7] << 8) | bytes[i + 8];
+        if (width > 0 && height > 0) return { width, height };
+      }
+      if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+        i += 2;
+      } else {
+        const segLen = (bytes[i + 2] << 8) | bytes[i + 3];
+        if (segLen < 2) break;
+        i += 2 + segLen;
+      }
+    }
+  }
+  return { width: 800, height: 500 };
+}
+
+/** Calculate aspect-ratio-locked EMU dimensions for Word DrawingML */
+function computeImageEmu(widthPx, heightPx, maxWidthEmu, maxHeightEmu, dpiAssumed = 150) {
+  const safeW = Math.max(16, widthPx || 600);
+  const safeH = Math.max(16, heightPx || 400);
+  let cx = Math.round((safeW * 914400) / dpiAssumed);
+  let cy = Math.round((safeH * 914400) / dpiAssumed);
+
+  // Upscale tiny low-res figures slightly if needed, never exceed max box
+  const scaleDown = Math.min(1, maxWidthEmu / cx, maxHeightEmu / cy);
+  cx = Math.round(cx * scaleDown);
+  cy = Math.round(cy * scaleDown);
+
+  return {
+    cx: Math.max(180000, cx), // >= 0.5 cm
+    cy: Math.max(120000, cy)  // >= 0.33 cm
+  };
+}
+
+/* ==========================================================================
+   MINIMAL ZERO-DEPENDENCY ZIP ARCHIVE WRITER (CRC-32 + Deflate-Raw / Store)
+   ========================================================================== */
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(bytes) {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) {
+    c = CRC32_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+async function tryDeflateRaw(bytes) {
+  if (typeof CompressionStream === 'undefined' || bytes.length < 128) return null;
+  try {
+    const cs = new CompressionStream('deflate-raw');
+    const writer = cs.writable.getWriter();
+    writer.write(bytes);
+    writer.close();
+    const chunks = [];
+    const reader = cs.readable.getReader();
+    let total = 0;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      total += value.length;
+    }
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const ch of chunks) {
+      out.set(ch, offset);
+      offset += ch.length;
+    }
+    return out.length < bytes.length ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+function getDosDateTime(date = new Date()) {
+  const dosTime =
+    ((date.getHours() & 0x1f) << 11) |
+    ((date.getMinutes() & 0x3f) << 5) |
+    ((date.getSeconds() >> 1) & 0x1f);
+  const dosDate =
+    (((Math.max(1980, date.getFullYear()) - 1980) & 0x7f) << 9) |
+    (((date.getMonth() + 1) & 0x0f) << 5) |
+    (date.getDate() & 0x1f);
+  return { dosTime, dosDate };
+}
+
+async function buildZipArchive(entries) {
+  const { dosTime, dosDate } = getDosDateTime();
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBytes = utf8Bytes(entry.name);
+    const rawData = entry.data instanceof Uint8Array ? entry.data : utf8Bytes(String(entry.data));
+    const checksum = crc32(rawData);
+
+    // Compress XML/rels with deflate-raw; store already-compressed PNG/JPEG verbatim
+    let method = 0;
+    let payload = rawData;
+    if (entry.compress !== false) {
+      const deflated = await tryDeflateRaw(rawData);
+      if (deflated) {
+        method = 8;
+        payload = deflated;
+      }
+    }
+
+    // Local File Header (30 bytes + name)
+    const lfh = new Uint8Array(30 + nameBytes.length);
+    const lv = new DataView(lfh.buffer);
+    lv.setUint32(0, 0x04034b50, true); // signature
+    lv.setUint16(4, 20, true);         // version needed (2.0)
+    lv.setUint16(6, 0x0800, true);     // UTF-8 filename flag
+    lv.setUint16(8, method, true);     // compression method (0 = store, 8 = deflate)
+    lv.setUint16(10, dosTime, true);
+    lv.setUint16(12, dosDate, true);
+    lv.setUint32(14, checksum, true);
+    lv.setUint32(18, payload.length, true);
+    lv.setUint32(22, rawData.length, true);
+    lv.setUint16(26, nameBytes.length, true);
+    lv.setUint16(28, 0, true);         // extra length
+    lfh.set(nameBytes, 30);
+
+    localParts.push(lfh, payload);
+
+    // Central Directory Header (46 bytes + name)
+    const cdh = new Uint8Array(46 + nameBytes.length);
+    const cv = new DataView(cdh.buffer);
+    cv.setUint32(0, 0x02014b50, true); // signature
+    cv.setUint16(4, 20, true);         // version made by
+    cv.setUint16(6, 20, true);         // version needed
+    cv.setUint16(8, 0x0800, true);     // UTF-8 flag
+    cv.setUint16(10, method, true);
+    cv.setUint16(12, dosTime, true);
+    cv.setUint16(14, dosDate, true);
+    cv.setUint32(16, checksum, true);
+    cv.setUint32(20, payload.length, true);
+    cv.setUint32(24, rawData.length, true);
+    cv.setUint16(28, nameBytes.length, true);
+    cv.setUint16(30, 0, true);         // extra len
+    cv.setUint16(32, 0, true);         // comment len
+    cv.setUint16(34, 0, true);         // disk start
+    cv.setUint16(36, 0, true);         // internal attrs
+    cv.setUint32(38, 0, true);         // external attrs
+    cv.setUint32(42, offset, true);    // local header offset
+    cdh.set(nameBytes, 46);
+
+    centralParts.push(cdh);
+    offset += lfh.length + payload.length;
+  }
+
+  let centralSize = 0;
+  for (const c of centralParts) centralSize += c.length;
+
+  // End of Central Directory (22 bytes)
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(4, 0, true);
+  ev.setUint16(6, 0, true);
+  ev.setUint16(8, entries.length, true);
+  ev.setUint16(10, entries.length, true);
+  ev.setUint32(12, centralSize, true);
+  ev.setUint32(16, offset, true);
+  ev.setUint16(20, 0, true);
+
+  const totalSize = offset + centralSize + eocd.length;
+  const result = new Uint8Array(totalSize);
+  let pos = 0;
+  for (const p of localParts) {
+    result.set(p, pos);
+    pos += p.length;
+  }
+  for (const c of centralParts) {
+    result.set(c, pos);
+    pos += c.length;
+  }
+  result.set(eocd, pos);
+  return result;
+}
+
+/* ==========================================================================
+   OOXML RUNS, ACADEMIC INLINE MATH & RICH TEXT FORMATTER
+   ========================================================================== */
+
+function buildRunProps(fontName, opts = {}) {
+  const parts = [];
+  const fn = escapeXml(opts.font || fontName);
+  parts.push(`<w:rFonts w:ascii="${fn}" w:hAnsi="${fn}" w:cs="${fn}" w:eastAsia="${fn}"/>`);
+  if (opts.bold) parts.push('<w:b/><w:bCs/>');
+  if (opts.italic) parts.push('<w:i/><w:iCs/>');
+  if (opts.color) parts.push(`<w:color w:val="${opts.color.replace(/^#/, '')}"/>`);
+  if (opts.sizePt) {
+    const halfPts = Math.round(opts.sizePt * 2);
+    parts.push(`<w:sz w:val="${halfPts}"/><w:szCs w:val="${halfPts}"/>`);
+  }
+  if (opts.underline) parts.push('<w:u w:val="single"/>');
+  if (opts.vertAlign === 'superscript' || opts.vertAlign === 'subscript') {
+    parts.push(`<w:vertAlign w:val="${opts.vertAlign}"/>`);
+  }
+  parts.push('<w:lang w:val="vi-VN" w:eastAsia="zh-CN" w:bidi="en-US"/>');
+  return `<w:rPr>${parts.join('')}</w:rPr>`;
+}
+
+function makeTabRun(fontName, opts = {}) {
+  return `<w:r>${buildRunProps(fontName, opts)}<w:tab/></w:r>`;
+}
+
+function makeTextRun(text, fontName, opts = {}) {
+  const str = String(text ?? '');
+  if (!str) return '';
+  const rPr = buildRunProps(fontName, opts);
+  // Preserve explicit newlines inside a single block as soft line breaks <w:br/>
+  const lines = str.split('\n');
+  if (lines.length === 1) {
+    return `<w:r>${rPr}<w:t xml:space="preserve">${escapeXml(lines[0])}</w:t></w:r>`;
+  }
+  return lines
+    .map((line, idx) => {
+      const br = idx > 0 ? '<w:br/>' : '';
+      return `<w:r>${rPr}${br}<w:t xml:space="preserve">${escapeXml(line)}</w:t></w:r>`;
+    })
+    .join('');
+}
+
+/** Clean LaTeX command normalization into crisp Unicode academic symbols */
+function latexCommandToUnicode(tex) {
+  let s = String(tex || '')
+    .trim()
+    .replace(/^\$\$|\$\$$/g, '')
+    .replace(/^\$|\$$/g, '')
+    .trim();
+
+  // Fix European/Vietnamese LaTeX decimal commas like 88{,}2\% -> 88,2%
+  s = s.replace(/\{,\}/g, ',').replace(/\{\.\}/g, '.').replace(/\\%/g, '%');
+  // Unwrap simple formatting wrappers
+  s = s.replace(/\\(?:text|mathrm|mathbf|mathit|operatorname)\{([^{}]+)\}/g, '$1');
+  // Fractions & roots
+  s = s.replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, '($1)/($2)');
+  s = s.replace(/\\sqrt\{([^{}]+)\}/g, '√($1)');
+
+  const map = [
+    [/\\mathcal\{L\}/g, 'ℒ'],
+    [/\\mathbb\{E\}/g, '𝔼'],
+    [/\\mathbb\{R\}/g, 'ℝ'],
+    [/\\mathbb\{N\}/g, 'ℕ'],
+    [/\\arg\\min/g, 'arg min'],
+    [/\\arg\\max/g, 'arg max'],
+    [/\\sum/g, '∑'],
+    [/\\prod/g, '∏'],
+    [/\\int/g, '∫'],
+    [/\\infty/g, '∞'],
+    [/\\alpha/g, 'α'],
+    [/\\beta/g, 'β'],
+    [/\\gamma/g, 'γ'],
+    [/\\delta/g, 'δ'],
+    [/\\Delta/g, 'Δ'],
+    [/\\epsilon|\\varepsilon/g, 'ε'],
+    [/\\theta/g, 'θ'],
+    [/\\lambda/g, 'λ'],
+    [/\\mu/g, 'μ'],
+    [/\\sigma/g, 'σ'],
+    [/\\Sigma/g, 'Σ'],
+    [/\\eta/g, 'η'],
+    [/\\psi/g, 'ψ'],
+    [/\\phi|\\varphi/g, 'φ'],
+    [/\\pi/g, 'π'],
+    [/\\omega/g, 'ω'],
+    [/\\Omega/g, 'Ω'],
+    [/\\ell/g, 'ℓ'],
+    [/\\cdot/g, '·'],
+    [/\\times/g, '×'],
+    [/\\div/g, '÷'],
+    [/\\pm/g, '±'],
+    [/\\leq|\\le\b/g, '≤'],
+    [/\\geq|\\ge\b/g, '≥'],
+    [/\\neq|\\ne\b/g, '≠'],
+    [/\\approx/g, '≈'],
+    [/\\equiv/g, '≡'],
+    [/\\sim/g, '~'],
+    [/\\in\b/g, '∈'],
+    [/\\notin\b/g, '∉'],
+    [/\\subset/g, '⊂'],
+    [/\\to\b|\\rightarrow/g, '→'],
+    [/\\leftarrow/g, '←'],
+    [/\\leftrightarrow/g, '↔'],
+    [/\\Rightarrow/g, '⇒'],
+    [/\\mid\b/g, '|'],
+    [/\\quad|\\qquad/g, '  '],
+    [/\\left|\\right/g, ''],
+    [/\\,/g, ' '],
+    [/\\;/g, ' '],
+    [/\\!/g, ''],
+    [/\\\{/g, '{'],
+    [/\\\}/g, '}'],
+    [/\\\|/g, '‖']
+  ];
+  for (const [re, rep] of map) s = s.replace(re, rep);
+  return s;
+}
+
+/** Convert an inline LaTeX formula into properly styled Word runs (italics + real sup/sub) */
+function makeMathRuns(tex, fontName, baseOpts = {}) {
+  const normalized = latexCommandToUnicode(tex);
+  const runs = [];
+  // Split into superscripts ^{...}/^x, subscripts _{...}/_x, and normal math text
+  const tokenRe = /(\^\{[^{}]+\}|\^[A-Za-z0-9]|_\{[^{}]+\}|_[A-Za-z0-9])/g;
+  let last = 0;
+  let m;
+
+  const pushMathChunk = (chunk, extraOpts = {}) => {
+    // Italicize single Latin variable names (e.g., n, p, t, F, x), keep numbers/operators upright
+    const parts = chunk.split(/([A-Za-z]+)/);
+    for (const part of parts) {
+      if (!part) continue;
+      const isVar = /^[A-Za-z]{1,2}$/.test(part);
+      runs.push(
+        makeTextRun(part, fontName, {
+          ...baseOpts,
+          ...extraOpts,
+          italic: isVar ? true : Boolean(baseOpts.italic)
+        })
+      );
+    }
+  };
+
+  while ((m = tokenRe.exec(normalized)) !== null) {
+    if (m.index > last) pushMathChunk(normalized.slice(last, m.index));
+    const tok = m[0];
+    const isSup = tok.startsWith('^');
+    const inner = tok.slice(1).replace(/^\{|\}$/g, '');
+    pushMathChunk(inner, { vertAlign: isSup ? 'superscript' : 'subscript' });
+    last = tokenRe.lastIndex;
+  }
+  if (last < normalized.length) pushMathChunk(normalized.slice(last));
+  return runs.join('');
+}
+
+/**
+ * Parse academic text with:
+ *   - Inline LaTeX math ($...$) -> crisp Word math runs (zero raw $ signs)
+ *   - Markdown **bold** and *italic* -> real Word runs
+ *   - Citations [1], [2, 3] -> subtle academic navy accent
+ */
+function buildRichAcademicRuns(rawText, fontName, baseOpts = {}, highlightCitations = true) {
+  const text = String(rawText ?? '');
+  if (!text) return '';
+
+  const tokenRe = /(\$[^$\n]+?\$|\*\*[^*\n]+?\*\*|(?<!\*)\*[^*\n]+?\*(?!\*)|\[\d+(?:[\s,–-]+\d+)*\])/g;
+  const out = [];
+  let last = 0;
+  let m;
+
+  while ((m = tokenRe.exec(text)) !== null) {
+    if (m.index > last) {
+      out.push(makeTextRun(text.slice(last, m.index), fontName, baseOpts));
+    }
+    const tok = m[0];
+    if (tok.startsWith('$') && tok.endsWith('$')) {
+      out.push(makeMathRuns(tok.slice(1, -1), fontName, baseOpts));
+    } else if (tok.startsWith('**') && tok.endsWith('**')) {
+      out.push(makeTextRun(tok.slice(2, -2), fontName, { ...baseOpts, bold: true }));
+    } else if (tok.startsWith('*') && tok.endsWith('*')) {
+      out.push(makeTextRun(tok.slice(1, -1), fontName, { ...baseOpts, italic: true }));
+    } else if (tok.startsWith('[') && tok.endsWith(']') && highlightCitations) {
+      out.push(makeTextRun(tok, fontName, { ...baseOpts, bold: true, color: '1D3E8A' }));
+    } else {
+      out.push(makeTextRun(tok, fontName, baseOpts));
+    }
+    last = tokenRe.lastIndex;
+  }
+
+  if (last < text.length) {
+    out.push(makeTextRun(text.slice(last), fontName, baseOpts));
+  }
+  return out.join('');
+}
+
+/** Bold concise lead-in labels before ':' (e.g., "Ánh xạ trực tiếp: ...", "Tài trợ: ...") */
+function buildLeadInRuns(rawText, fontName, baseOpts = {}) {
+  const s = String(rawText || '').trim();
+  const colonIdx = s.indexOf(':');
+  if (colonIdx > 1 && colonIdx <= 68 && !/^https?$/i.test(s.slice(0, colonIdx))) {
+    const lead = s.slice(0, colonIdx + 1);
+    const rest = s.slice(colonIdx + 1).trim();
+    if (rest.length > 0 && !lead.includes('://')) {
+      return (
+        makeTextRun(`${lead} `, fontName, { ...baseOpts, bold: true }) +
+        buildRichAcademicRuns(rest, fontName, baseOpts)
+      );
+    }
+  }
+  return buildRichAcademicRuns(s, fontName, baseOpts);
+}
+
+/** Convert author names with trailing affiliation numbers into true Word superscripts */
+function buildAuthorRuns(rawText, fontName, baseOpts = {}) {
+  const s = String(rawText || '').trim();
+  const out = [];
+  const re = /([A-Za-zÀ-ỹ])\s*([1-9](?:,[1-9])*)(?=\s*(?:,|✉|$))/g;
+  let last = 0;
+  let m;
+  while ((m = re.exec(s)) !== null) {
+    if (m.index > last) out.push(makeTextRun(s.slice(last, m.index), fontName, baseOpts));
+    out.push(makeTextRun(m[1], fontName, baseOpts));
+    out.push(makeTextRun(m[2], fontName, { ...baseOpts, vertAlign: 'superscript' }));
+    last = re.lastIndex;
+  }
+  if (last < s.length) out.push(makeTextRun(s.slice(last), fontName, baseOpts));
+  return out.join('');
+}
+
+/** Format affiliation lines with leading superscript number or bold Corresponding Author lead-in */
+function buildAffiliationRuns(rawText, fontName, baseOpts = {}) {
+  const s = String(rawText || '').trim();
+  if (/^(Corresponding Author|Tác giả liên hệ)/i.test(s)) {
+    return buildLeadInRuns(s, fontName, { ...baseOpts, italic: false, color: '1E293B' });
+  }
+  const m = s.match(/^(\d+)\s*([\s\S]+)$/);
+  if (m) {
+    return (
+      makeTextRun(m[1], fontName, { ...baseOpts, vertAlign: 'superscript' }) +
+      buildRichAcademicRuns(m[2].trim(), fontName, baseOpts, false)
+    );
+  }
+  return buildRichAcademicRuns(s, fontName, baseOpts, false);
+}
+
+/* ==========================================================================
+   OOXML PARAGRAPH, DRAWING & TABLE BUILDERS
+   ========================================================================== */
+
+function makeParagraph(runsXml, opts = {}) {
+  const pPr = [];
+  if (opts.keepNext) pPr.push('<w:keepNext/>');
+  if (opts.keepLines) pPr.push('<w:keepLines/>');
+  if (opts.pageBreakBefore) pPr.push('<w:pageBreakBefore/>');
+
+  if (opts.borders) {
+    const b = [];
+    if (opts.borders.top) b.push(`<w:top ${opts.borders.top}/>`);
+    if (opts.borders.left) b.push(`<w:left ${opts.borders.left}/>`);
+    if (opts.borders.bottom) b.push(`<w:bottom ${opts.borders.bottom}/>`);
+    if (opts.borders.right) b.push(`<w:right ${opts.borders.right}/>`);
+    if (b.length) pPr.push(`<w:pBdr>${b.join('')}</w:pBdr>`);
+  }
+
+  if (opts.shading) {
+    pPr.push(`<w:shd w:val="clear" w:color="auto" w:fill="${opts.shading.replace(/^#/, '')}"/>`);
+  }
+
+  if (opts.tabs && opts.tabs.length > 0) {
+    pPr.push(
+      `<w:tabs>${opts.tabs
+        .map((t) => `<w:tab w:val="${t.val || 'left'}" w:pos="${t.pos}"/>`)
+        .join('')}</w:tabs>`
+    );
+  }
+
+  const spAttrs = [];
+  if (opts.spaceBefore !== undefined) spAttrs.push(`w:before="${opts.spaceBefore}"`);
+  if (opts.spaceAfter !== undefined) spAttrs.push(`w:after="${opts.spaceAfter}"`);
+  if (opts.line !== undefined) spAttrs.push(`w:line="${opts.line}" w:lineRule="auto"`);
+  if (spAttrs.length) pPr.push(`<w:spacing ${spAttrs.join(' ')}/>`);
+
+  const indAttrs = [];
+  if (opts.indentLeft !== undefined) indAttrs.push(`w:left="${opts.indentLeft}"`);
+  if (opts.indentRight !== undefined) indAttrs.push(`w:right="${opts.indentRight}"`);
+  if (opts.hanging !== undefined) indAttrs.push(`w:hanging="${opts.hanging}"`);
+  if (opts.firstLine !== undefined) indAttrs.push(`w:firstLine="${opts.firstLine}"`);
+  if (indAttrs.length) pPr.push(`<w:ind ${indAttrs.join(' ')}/>`);
+
+  if (opts.align) pPr.push(`<w:jc w:val="${opts.align}"/>`);
+  if (opts.outlineLvl !== undefined) pPr.push(`<w:outlineLvl w:val="${opts.outlineLvl}"/>`);
+
+  const pPrXml = pPr.length ? `<w:pPr>${pPr.join('')}</w:pPr>` : '';
+  return `<w:p>${pPrXml}${runsXml}</w:p>`;
+}
+
+/** Standards-compliant DrawingML inline image run (<w:r><w:drawing>...</w:drawing></w:r>) */
+function makeDrawingRun(rId, docPrId, name, cx, cy) {
+  const safeName = escapeXml(name);
+  return `<w:r><w:drawing>
+    <wp:inline distT="0" distB="0" distL="0" distR="0">
+      <wp:extent cx="${cx}" cy="${cy}"/>
+      <wp:effectExtent l="0" t="0" r="0" b="0"/>
+      <wp:docPr id="${docPrId}" name="${safeName}"/>
+      <wp:cNvGraphicFramePr>
+        <a:graphicFrameLocks noChangeAspect="1"/>
+      </wp:cNvGraphicFramePr>
+      <a:graphic>
+        <a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">
+          <pic:pic>
+            <pic:nvPicPr>
+              <pic:cNvPr id="${docPrId}" name="${safeName}"/>
+              <pic:cNvPicPr/>
+            </pic:nvPicPr>
+            <pic:blipFill>
+              <a:blip r:embed="${rId}"/>
+              <a:stretch><a:fillRect/></a:stretch>
+            </pic:blipFill>
+            <pic:spPr>
+              <a:xfrm>
+                <a:off x="0" y="0"/>
+                <a:ext cx="${cx}" cy="${cy}"/>
+              </a:xfrm>
+              <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+            </pic:spPr>
+          </pic:pic>
+        </a:graphicData>
+      </a:graphic>
+    </wp:inline>
+  </w:drawing></w:r>`;
+}
+
+function isNumericCell(val) {
+  const s = String(val || '').trim();
+  return (
+    /^[-+]?\d+(?:[.,]\d+)?%?(?:\s*[–-]\s*\d+(?:[.,]\d+)?%?)?$/.test(s) ||
+    /^n\s*=\s*\d+$/i.test(s)
+  );
+}
+
+function normalizeTableData(tbl) {
+  if (tbl && Array.isArray(tbl.headers) && tbl.headers.length > 0) return tbl;
+  if (typeof tbl === 'string' && tbl.includes('|')) {
+    const lines = tbl
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l.startsWith('|'));
+    if (lines.length >= 2) {
+      const splitRow = (ln) =>
+        ln
+          .replace(/^\||\|$/g, '')
+          .split('|')
+          .map((c) => c.trim());
+      const headers = splitRow(lines[0]);
+      const bodyStart = /^\|?[\s:-]+(?:\|[\s:-]+)+\|?$/.test(lines[1]) ? 2 : 1;
+      const rows = lines.slice(bodyStart).map(splitRow);
+      if (headers.length > 0) return { headers, rows };
+    }
+  }
+  return null;
+}
+
+/** Build a native OOXML academic table with crisp borders, repeating header & smart widths */
+function makeAcademicTable(rawTbl, fontName, totalWidthTwips, fontSizePt = 9.5, isNested = false) {
+  const tbl = normalizeTableData(rawTbl);
+  if (!tbl || !Array.isArray(tbl.headers) || tbl.headers.length === 0) return '';
+  const headers = tbl.headers;
+  const rows = Array.isArray(tbl.rows) ? tbl.rows : [];
+  const colCount = headers.length;
+
+  // Smart proportional column widths based on longest single word + average cell length
+  const colWeights = headers.map((h, cIdx) => {
+    let maxLen = String(h || '').length;
+    let longestWord = 0;
+    const scanWords = (val) => {
+      for (const w of String(val || '').split(/\s+/)) {
+        if (w.length > longestWord) longestWord = w.length;
+      }
+    };
+    scanWords(h);
+    for (const r of rows) {
+      const cell = String(r?.[cIdx] || '');
+      maxLen = Math.max(maxLen, cell.length);
+      scanWords(cell);
+    }
+    return Math.min(60, Math.max(10, longestWord * 1.15, Math.sqrt(maxLen) * 4.8));
+  });
+  const totalWeight = colWeights.reduce((a, b) => a + b, 0) || colCount;
+  const minColW = Math.min(1180, Math.floor(totalWidthTwips / colCount));
+  const colWidths = colWeights.map((w) => Math.max(minColW, Math.floor((w / totalWeight) * totalWidthTwips)));
+  // Adjust widest column so sum matches totalWidthTwips exactly without squishing the last col
+  const sumW = colWidths.reduce((a, b) => a + b, 0);
+  if (sumW !== totalWidthTwips) {
+    let widestIdx = 0;
+    for (let i = 1; i < colWidths.length; i++) {
+      if (colWidths[i] > colWidths[widestIdx]) widestIdx = i;
+    }
+    colWidths[widestIdx] = Math.max(minColW, colWidths[widestIdx] + (totalWidthTwips - sumW));
+  }
+
+  const centeredCols = headers.map((_, cIdx) => {
+    if (rows.length === 0) return false;
+    const numCount = rows.filter((r) => isNumericCell(r?.[cIdx])).length;
+    return numCount >= Math.ceil(rows.length * 0.65);
+  });
+
+  const borderSpec = 'w:val="single" w:sz="6" w:space="0" w:color="475569"';
+  const innerBorderSpec = 'w:val="single" w:sz="4" w:space="0" w:color="94A3B8"';
+
+  const tblGrid = `<w:tblGrid>${colWidths.map((w) => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>`;
+
+  const headerCells = headers
+    .map((h, cIdx) => {
+      const align = centeredCols[cIdx] ? 'center' : 'left';
+      const runs = buildRichAcademicRuns(h, fontName, { sizePt: fontSizePt, bold: true, color: '0F172A' }, false);
+      const p = makeParagraph(runs, { align, spaceBefore: 20, spaceAfter: 20, line: 276 });
+      return `<w:tc>
+        <w:tcPr>
+          <w:tcW w:w="${colWidths[cIdx]}" w:type="dxa"/>
+          <w:shd w:val="clear" w:color="auto" w:fill="EEF2F6"/>
+          <w:tcMar><w:top w:w="90" w:type="dxa"/><w:left w:w="120" w:type="dxa"/><w:bottom w:w="90" w:type="dxa"/><w:right w:w="120" w:type="dxa"/></w:tcMar>
+          <w:vAlign w:val="center"/>
+        </w:tcPr>
+        ${p}
+      </w:tc>`;
+    })
+    .join('');
+
+  const headerRow = `<w:tr><w:trPr><w:cantSplit/>${isNested ? '' : '<w:tblHeader/>'}</w:trPr>${headerCells}</w:tr>`;
+
+  const bodyRows = rows
+    .map((row, rIdx) => {
+      const fill = rIdx % 2 === 1 ? '<w:shd w:val="clear" w:color="auto" w:fill="F8FAFC"/>' : '';
+      const cells = headers
+        .map((_, cIdx) => {
+          const cellVal = row?.[cIdx] ?? '';
+          const align = centeredCols[cIdx] ? 'center' : 'left';
+          const runs = buildRichAcademicRuns(cellVal, fontName, { sizePt: fontSizePt, color: '141821' }, false);
+          const p = makeParagraph(runs, { align, spaceBefore: 20, spaceAfter: 20, line: 276 });
+          return `<w:tc>
+            <w:tcPr>
+              <w:tcW w:w="${colWidths[cIdx]}" w:type="dxa"/>
+              ${fill}
+              <w:tcMar><w:top w:w="80" w:type="dxa"/><w:left w:w="120" w:type="dxa"/><w:bottom w:w="80" w:type="dxa"/><w:right w:w="120" w:type="dxa"/></w:tcMar>
+              <w:vAlign w:val="top"/>
+            </w:tcPr>
+            ${p}
+          </w:tc>`;
+        })
+        .join('');
+      return `<w:tr><w:trPr><w:cantSplit/></w:trPr>${cells}</w:tr>`;
+    })
+    .join('');
+
+  return `<w:tbl>
+    <w:tblPr>
+      <w:tblW w:w="${totalWidthTwips}" w:type="dxa"/>
+      <w:jc w:val="center"/>
+      <w:tblBorders>
+        <w:top ${borderSpec}/>
+        <w:left ${borderSpec}/>
+        <w:bottom ${borderSpec}/>
+        <w:right ${borderSpec}/>
+        <w:insideH ${innerBorderSpec}/>
+        <w:insideV ${innerBorderSpec}/>
+      </w:tblBorders>
+      <w:tblLayout w:type="fixed"/>
+    </w:tblPr>
+    ${tblGrid}
+    ${headerRow}
+    ${bodyRows}
+  </w:tbl>`;
+}
+
+/** Build a clean 2-column borderless masthead header table (Journal meta left + Logo right) */
+function makeMastheadXml(text, logoMedia, fontName, totalWidthTwips) {
+  const lines = String(text || '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const textParagraphs = lines
+    .map((ln, idx) =>
+      makeParagraph(
+        makeTextRun(ln, fontName, {
+          sizePt: idx === 0 ? 10.5 : 9,
+          bold: idx === 0,
+          color: idx === 0 ? '0F172A' : '475569'
+        }),
+        { spaceBefore: 0, spaceAfter: idx === lines.length - 1 ? 40 : 20, line: 264 }
+      )
+    )
+    .join('');
+
+  if (!logoMedia) {
+    return makeParagraph(
+      lines
+        .map((ln, idx) =>
+          makeTextRun((idx > 0 ? '\n' : '') + ln, fontName, {
+            sizePt: idx === 0 ? 10.5 : 9,
+            bold: idx === 0,
+            color: idx === 0 ? '0F172A' : '475569'
+          })
+        )
+        .join(''),
+      {
+        borders: { bottom: 'w:val="single" w:sz="12" w:space="6" w:color="CBD5E1"' },
+        spaceBefore: 0,
+        spaceAfter: 160,
+        line: 264
+      }
+    );
+  }
+
+  const leftW = Math.round(totalWidthTwips * 0.72);
+  const rightW = totalWidthTwips - leftW;
+  const { cx, cy } = computeImageEmu(logoMedia.widthPx, logoMedia.heightPx, 1512000, 612000, 150);
+  const logoRun = makeDrawingRun(logoMedia.rId, logoMedia.docPrId, `Logo_${logoMedia.docPrId}`, cx, cy);
+  const logoP = makeParagraph(logoRun, { align: 'right', spaceBefore: 0, spaceAfter: 20 });
+
+  return `<w:tbl>
+    <w:tblPr>
+      <w:tblW w:w="${totalWidthTwips}" w:type="dxa"/>
+      <w:tblBorders>
+        <w:top w:val="none" w:sz="0" w:space="0" w:color="auto"/>
+        <w:left w:val="none" w:sz="0" w:space="0" w:color="auto"/>
+        <w:bottom w:val="single" w:sz="12" w:space="0" w:color="CBD5E1"/>
+        <w:right w:val="none" w:sz="0" w:space="0" w:color="auto"/>
+        <w:insideH w:val="none" w:sz="0" w:space="0" w:color="auto"/>
+        <w:insideV w:val="none" w:sz="0" w:space="0" w:color="auto"/>
+      </w:tblBorders>
+      <w:tblLayout w:type="fixed"/>
+    </w:tblPr>
+    <w:tblGrid><w:gridCol w:w="${leftW}"/><w:gridCol w:w="${rightW}"/></w:tblGrid>
+    <w:tr>
+      <w:trPr><w:cantSplit/></w:trPr>
+      <w:tc>
+        <w:tcPr>
+          <w:tcW w:w="${leftW}" w:type="dxa"/>
+          <w:tcMar><w:top w:w="0" w:type="dxa"/><w:left w:w="0" w:type="dxa"/><w:bottom w:w="100" w:type="dxa"/><w:right w:w="120" w:type="dxa"/></w:tcMar>
+          <w:vAlign w:val="center"/>
+        </w:tcPr>
+        ${textParagraphs || '<w:p/>'}
+      </w:tc>
+      <w:tc>
+        <w:tcPr>
+          <w:tcW w:w="${rightW}" w:type="dxa"/>
+          <w:tcMar><w:top w:w="0" w:type="dxa"/><w:left w:w="60" w:type="dxa"/><w:bottom w:w="100" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tcMar>
+          <w:vAlign w:val="center"/>
+        </w:tcPr>
+        ${logoP}
+      </w:tc>
+    </w:tr>
+  </w:tbl>
+  ${makeParagraph('', { spaceBefore: 0, spaceAfter: 100 })}`;
+}
+
+/* ==========================================================================
+   OOXML PACKAGE XML TEMPLATES
+   ========================================================================== */
+
+function buildContentTypesXml(mediaItems) {
+  const hasPng = mediaItems.some((m) => m.ext === 'png');
+  const hasJpeg = mediaItems.some((m) => m.ext === 'jpeg');
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  ${hasPng ? '<Default Extension="png" ContentType="image/png"/>' : ''}
+  ${hasJpeg ? '<Default Extension="jpeg" ContentType="image/jpeg"/>' : ''}
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+  <Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>
+  <Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>
+  <Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>
+  <Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>
+</Types>`;
+}
+
+function buildRootRelsXml() {
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>
+  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/>
+</Relationships>`;
+}
+
+function buildDocumentRelsXml(mediaItems) {
+  const imgRels = mediaItems
+    .map(
+      (m) =>
+        `  <Relationship Id="${m.rId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/${m.filename}"/>`
+    )
+    .join('\n');
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+  <Relationship Id="rIdSettings" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/>
+  <Relationship Id="rIdFooter" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>
+${imgRels}
+</Relationships>`;
+}
+
+function buildStylesXml(fontName) {
+  const fn = escapeXml(fontName);
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:docDefaults>
+    <w:rPrDefault>
+      <w:rPr>
+        <w:rFonts w:ascii="${fn}" w:hAnsi="${fn}" w:cs="${fn}" w:eastAsia="${fn}"/>
+        <w:color w:val="141821"/>
+        <w:sz w:val="22"/>
+        <w:szCs w:val="22"/>
+        <w:lang w:val="vi-VN" w:eastAsia="zh-CN" w:bidi="en-US"/>
+      </w:rPr>
+    </w:rPrDefault>
+    <w:pPrDefault>
+      <w:pPr>
+        <w:spacing w:after="120" w:line="312" w:lineRule="auto"/>
+      </w:pPr>
+    </w:pPrDefault>
+  </w:docDefaults>
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+    <w:name w:val="Normal"/>
+    <w:qFormat/>
+    <w:rPr>
+      <w:rFonts w:ascii="${fn}" w:hAnsi="${fn}" w:cs="${fn}" w:eastAsia="${fn}"/>
+      <w:color w:val="141821"/>
+      <w:sz w:val="22"/>
+      <w:szCs w:val="22"/>
+      <w:lang w:val="vi-VN" w:eastAsia="zh-CN" w:bidi="en-US"/>
+    </w:rPr>
+  </w:style>
+</w:styles>`;
+}
+
+function buildSettingsXml() {
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:zoom w:percent="100"/>
+  <w:updateFields w:val="true"/>
+  <w:compat>
+    <w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/>
+  </w:compat>
+</w:settings>`;
+}
+
+function buildFooterXml(fontName, printableTwips) {
+  const rPr = buildRunProps(fontName, { sizePt: 8.5, color: '64748B' });
+  const fieldInstr = (code) =>
+    `<w:r>${rPr}<w:fldChar w:fldCharType="begin"/></w:r>` +
+    `<w:r>${rPr}<w:instrText xml:space="preserve"> ${code} </w:instrText></w:r>` +
+    `<w:r>${rPr}<w:fldChar w:fldCharType="separate"/></w:r>` +
+    `<w:r>${rPr}<w:t>1</w:t></w:r>` +
+    `<w:r>${rPr}<w:fldChar w:fldCharType="end"/></w:r>`;
+
+  const runs =
+    makeTextRun('PPP Translate · Bản dịch học thuật chuẩn xuất bản', fontName, { sizePt: 8.5, color: '64748B' }) +
+    `<w:r>${rPr}<w:tab/></w:r>` +
+    makeTextRun('Trang ', fontName, { sizePt: 8.5, color: '64748B' }) +
+    fieldInstr('PAGE') +
+    makeTextRun(' / ', fontName, { sizePt: 8.5, color: '64748B' }) +
+    fieldInstr('NUMPAGES');
+
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  ${makeParagraph(runs, {
+    borders: { top: 'w:val="single" w:sz="4" w:space="6" w:color="E2E8F0"' },
+    tabs: [{ val: 'right', pos: printableTwips }],
+    spaceBefore: 40,
+    spaceAfter: 0
+  })}
+</w:ftr>`;
+}
+
+function buildCorePropsXml(title) {
+  const iso = new Date().toISOString();
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<cp:coreProperties
+  xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"
+  xmlns:dc="http://purl.org/dc/elements/1.1/"
+  xmlns:dcterms="http://purl.org/dc/terms/"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <dc:title>${escapeXml(title || 'PPP Translate Academic Paper')}</dc:title>
+  <dc:creator>PPP Translate</dc:creator>
+  <cp:lastModifiedBy>PPP Translate</cp:lastModifiedBy>
+  <dcterms:created xsi:type="dcterms:W3CDTF">${iso}</dcterms:created>
+  <dcterms:modified xsi:type="dcterms:W3CDTF">${iso}</dcterms:modified>
+</cp:coreProperties>`;
+}
+
+function buildAppPropsXml() {
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties">
+  <Application>PPP Translate Academic Studio</Application>
+</Properties>`;
+}
+
+/* ==========================================================================
+   MAIN DOCUMENT BODY COMPILERS (Single-Language & Bilingual 2-Column)
+   ========================================================================== */
+
+function resolveUnifiedFontName(doc, fontStyleOverride = null) {
+  const mode = fontStyleOverride || doc?.sourceMeta?.docFontStyle || 'serif';
+  // Times New Roman & Arial are natively present across Windows, macOS, iOS, Android, Google Docs & LibreOffice
+  // with 100% Vietnamese Unicode diacritic coverage!
+  return mode === 'sans' ? 'Arial' : 'Times New Roman';
+}
+
+function renderSingleBlockXml(block, fontName, mediaByBlock, printableTwips, printableEmu) {
+  const val = block.translated || block.source || '';
+  const type = block.type || 'paragraph';
+
+  if (type === 'masthead') {
+    const logoMedia = mediaByBlock.get(`${block.id}:logo`) || null;
+    return makeMastheadXml(val, logoMedia, fontName, printableTwips);
+  }
+
+  if (type === 'figure') {
+    const figMedia = mediaByBlock.get(`${block.id}:figure`);
+    if (!figMedia) return '';
+    const maxW = Math.round(printableEmu * 0.94); // ~15.6 cm
+    const maxH = 4320000;                          // 12.0 cm max height so figures never overflow page
+    const { cx, cy } = computeImageEmu(figMedia.widthPx, figMedia.heightPx, maxW, maxH, 133);
+    const run = makeDrawingRun(figMedia.rId, figMedia.docPrId, `Figure_${figMedia.docPrId}`, cx, cy);
+    return makeParagraph(run, {
+      align: 'center',
+      keepNext: true,
+      spaceBefore: 160,
+      spaceAfter: 60
+    });
+  }
+
+  if (type === 'table') {
+    const tblXml = makeAcademicTable(val, fontName, printableTwips, 9.5);
+    return tblXml ? `${tblXml}${makeParagraph('', { spaceBefore: 0, spaceAfter: 120 })}` : '';
+  }
+
+  if (type === 'math') {
+    const runs = makeMathRuns(val, fontName, { sizePt: 11, color: '0F172A' });
+    return makeParagraph(runs, {
+      align: 'center',
+      shading: 'F8FAFC',
+      borders: { left: 'w:val="single" w:sz="18" w:space="10" w:color="1D3E8A"' },
+      indentLeft: 240,
+      indentRight: 240,
+      spaceBefore: 120,
+      spaceAfter: 120,
+      keepLines: true
+    });
+  }
+
+  if (type === 'section-tag') {
+    const clean = String(val).replace(/^\|\s*/, '').trim().toUpperCase();
+    return makeParagraph(
+      makeTextRun(clean, fontName, { sizePt: 9.5, bold: true, color: '1D3E8A' }),
+      {
+        borders: { left: 'w:val="single" w:sz="18" w:space="8" w:color="1D3E8A"' },
+        keepNext: true,
+        spaceBefore: 180,
+        spaceAfter: 60
+      }
+    );
+  }
+
+  if (type === 'title') {
+    return makeParagraph(
+      buildRichAcademicRuns(val, fontName, { sizePt: 16, bold: true, color: '0F172A' }, false),
+      {
+        keepNext: true,
+        outlineLvl: 0,
+        spaceBefore: 80,
+        spaceAfter: 120,
+        line: 290
+      }
+    );
+  }
+
+  if (type === 'authors') {
+    return makeParagraph(
+      buildAuthorRuns(val, fontName, { sizePt: 10.5, bold: true, color: '141821' }),
+      { spaceBefore: 20, spaceAfter: 60, line: 280 }
+    );
+  }
+
+  if (type === 'affiliation') {
+    const isCorr = /^(Corresponding Author|Tác giả liên hệ)/i.test(String(val).trim());
+    return makeParagraph(
+      buildAffiliationRuns(val, fontName, { sizePt: 9.5, italic: !isCorr, color: '334155' }),
+      { spaceBefore: isCorr ? 60 : 10, spaceAfter: isCorr ? 100 : 30, line: 264 }
+    );
+  }
+
+  if (type === 'info-bar') {
+    return makeParagraph(
+      buildRichAcademicRuns(val, fontName, { sizePt: 9, color: '334155' }, false),
+      {
+        shading: 'F8FAFC',
+        borders: {
+          top: 'w:val="single" w:sz="4" w:space="4" w:color="CBD5E1"',
+          bottom: 'w:val="single" w:sz="4" w:space="4" w:color="CBD5E1"'
+        },
+        spaceBefore: 80,
+        spaceAfter: 140,
+        line: 264
+      }
+    );
+  }
+
+  if (type === 'heading') {
+    const level = Math.min(3, Math.max(1, Number(block.level) || 2));
+    const sizePt = level === 1 ? 13 : level === 2 ? 12 : 11;
+    return makeParagraph(
+      buildRichAcademicRuns(val, fontName, { sizePt, bold: true, color: '0F172A' }, false),
+      {
+        keepNext: true,
+        outlineLvl: level,
+        spaceBefore: 200,
+        spaceAfter: 80,
+        line: 288
+      }
+    );
+  }
+
+  if (type === 'caption') {
+    const isTableCaption = /^(Table|Bảng)\s+\d+/i.test(String(val).trim());
+    return makeParagraph(
+      buildRichAcademicRuns(val, fontName, { sizePt: 10, bold: true, color: '1E293B' }, false),
+      {
+        align: 'center',
+        keepNext: isTableCaption,
+        spaceBefore: isTableCaption ? 140 : 40,
+        spaceAfter: isTableCaption ? 60 : 140,
+        line: 276
+      }
+    );
+  }
+
+  if (type === 'bullet') {
+    const bulletRuns =
+      makeTextRun('•', fontName, { sizePt: 11, bold: true, color: '1D3E8A' }) +
+      makeTabRun(fontName, { sizePt: 11 }) +
+      buildLeadInRuns(val, fontName, { sizePt: 11, color: '141821' });
+    return makeParagraph(bulletRuns, {
+      align: 'both',
+      indentLeft: 540,
+      hanging: 240,
+      tabs: [{ val: 'left', pos: 540 }],
+      spaceBefore: 40,
+      spaceAfter: 80,
+      line: 312
+    });
+  }
+
+  if (type === 'note-line') {
+    return makeParagraph(
+      buildLeadInRuns(val, fontName, { sizePt: 10, color: '1E293B' }),
+      { align: 'both', spaceBefore: 60, spaceAfter: 60, line: 288 }
+    );
+  }
+
+  if (type === 'reference') {
+    const numTag = block.refNumber ? String(block.refNumber).trim() : '•';
+    const refRuns =
+      makeTextRun(numTag, fontName, { sizePt: 9.5, bold: true, color: '0F172A' }) +
+      makeTabRun(fontName, { sizePt: 9.5 }) +
+      buildRichAcademicRuns(val, fontName, { sizePt: 9.5, color: '1E293B' }, false);
+    return makeParagraph(refRuns, {
+      align: 'both',
+      indentLeft: 540,
+      hanging: 540,
+      tabs: [{ val: 'left', pos: 540 }],
+      spaceBefore: 30,
+      spaceAfter: 70,
+      line: 276,
+      keepLines: true
+    });
+  }
+
+  if (type === 'copyright' || type === 'footnote') {
+    return makeParagraph(
+      buildRichAcademicRuns(val, fontName, { sizePt: 8.5, color: '475569' }, false),
+      {
+        align: 'both',
+        borders: { top: 'w:val="single" w:sz="4" w:space="6" w:color="CBD5E1"' },
+        spaceBefore: 160,
+        spaceAfter: 80,
+        line: 252
+      }
+    );
+  }
+
+  // Standard academic body paragraph
+  return makeParagraph(
+    buildRichAcademicRuns(val, fontName, { sizePt: 11, color: '141821' }, true),
+    {
+      align: 'both',
+      firstLine: block.pdfLayout?.hasIndent ? 420 : undefined,
+      spaceBefore: 0,
+      spaceAfter: 110,
+      line: 312
+    }
+  );
+}
+
+/** Build Bilingual 2-Column Side-by-Side Document Body (A4 Landscape, real Word tables & figures) */
+function renderBilingualBodyXml(doc, fontName, mediaByBlock, page) {
+  const halfW = Math.floor(page.printableTwips / 2);
+  const innerCellW = halfW - 240; // subtract cell horizontal padding
+  const out = [];
+
+  // Render journal masthead + logo cleanly above the bilingual table (never nested inside gridSpan!)
+  const mastheadBlocks = (doc.blocks || []).filter((b) => b.type === 'masthead');
+  for (const mb of mastheadBlocks) {
+    const logoMedia = mediaByBlock.get(`${mb.id}:logo`) || null;
+    out.push(makeMastheadXml(mb.translated || mb.source || '', logoMedia, fontName, page.printableTwips));
+  }
+
+  // Title banner
+  out.push(
+    makeParagraph(
+      makeTextRun(doc.title || 'Bản đối chiếu song ngữ học thuật', fontName, {
+        sizePt: 15,
+        bold: true,
+        color: '0F172A'
+      }),
+      { spaceBefore: 0, spaceAfter: 60, keepNext: true }
+    )
+  );
+  out.push(
+    makeParagraph(
+      makeTextRun(
+        `Đối chiếu song ngữ (${(doc.sourceLang || 'AUTO').toUpperCase()} → ${(doc.targetLang || 'VI').toUpperCase()}) · PPP Translate Academic Studio`,
+        fontName,
+        { sizePt: 9.5, italic: true, color: '475569' }
+      ),
+      { spaceBefore: 0, spaceAfter: 140, keepNext: true }
+    )
+  );
+
+  const borderOuter = 'w:val="single" w:sz="6" w:space="0" w:color="475569"';
+  const borderInner = 'w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"';
+
+  const makeHeaderCell = (label, width) => `<w:tc>
+    <w:tcPr>
+      <w:tcW w:w="${width}" w:type="dxa"/>
+      <w:shd w:val="clear" w:color="auto" w:fill="1D3E8A"/>
+      <w:tcMar><w:top w:w="100" w:type="dxa"/><w:left w:w="120" w:type="dxa"/><w:bottom w:w="100" w:type="dxa"/><w:right w:w="120" w:type="dxa"/></w:tcMar>
+      <w:vAlign w:val="center"/>
+    </w:tcPr>
+    ${makeParagraph(makeTextRun(label, fontName, { sizePt: 10.5, bold: true, color: 'FFFFFF' }), { spaceBefore: 0, spaceAfter: 0 })}
+  </w:tc>`;
+
+  const rowsXml = [];
+  rowsXml.push(
+    `<w:tr><w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>${makeHeaderCell('Văn bản gốc (Source)', halfW)}${makeHeaderCell('Bản dịch học thuật (Translation)', page.printableTwips - halfW)}</w:tr>`
+  );
+
+  for (const block of doc.blocks || []) {
+    const type = block.type || 'paragraph';
+    if (type === 'masthead') continue;
+
+    // Span figures cleanly across both columns so charts/diagrams stay sharp & legible
+    if (type === 'figure') {
+      const figMedia = mediaByBlock.get(`${block.id}:figure`);
+      if (!figMedia) continue;
+      const { cx, cy } = computeImageEmu(figMedia.widthPx, figMedia.heightPx, Math.round(page.printableEmu * 0.72), 3600000, 144);
+      const run = makeDrawingRun(figMedia.rId, figMedia.docPrId, `Figure_${figMedia.docPrId}`, cx, cy);
+      rowsXml.push(`<w:tr>
+        <w:trPr><w:cantSplit/></w:trPr>
+        <w:tc>
+          <w:tcPr>
+            <w:tcW w:w="${page.printableTwips}" w:type="dxa"/>
+            <w:gridSpan w:val="2"/>
+            <w:shd w:val="clear" w:color="auto" w:fill="FAFBFC"/>
+            <w:tcMar><w:top w:w="100" w:type="dxa"/><w:left w:w="120" w:type="dxa"/><w:bottom w:w="100" w:type="dxa"/><w:right w:w="120" w:type="dxa"/></w:tcMar>
+          </w:tcPr>
+          ${makeParagraph(run, { align: 'center', spaceBefore: 20, spaceAfter: 20 })}
+        </w:tc>
+      </w:tr>`);
+      continue;
+    }
+
+    const renderCellContent = (sideVal, isTarget) => {
+      if (type === 'table') {
+        const nestedTbl = makeAcademicTable(sideVal, fontName, innerCellW, 8.5, true);
+        // CRITICAL OOXML RULE: Every <w:tc> ending with a nested <w:tbl> MUST be followed by a trailing <w:p>!
+        return `${nestedTbl}${makeParagraph('', { spaceBefore: 0, spaceAfter: 0 })}`;
+      }
+      if (type === 'math') {
+        return makeParagraph(makeMathRuns(sideVal, fontName, { sizePt: 10, color: '0F172A' }), {
+          align: 'center',
+          shading: 'F8FAFC',
+          spaceBefore: 20,
+          spaceAfter: 20
+        });
+      }
+      const isHeadingLike = type === 'title' || type === 'heading' || type === 'section-tag';
+      const prefix =
+        type === 'reference' && block.refNumber
+          ? `${block.refNumber} `
+          : type === 'bullet'
+            ? '• '
+            : '';
+      const txt = `${prefix}${String(sideVal || '')}`;
+      const runs =
+        type === 'authors'
+          ? buildAuthorRuns(txt, fontName, { sizePt: 9.5, bold: true, color: '141821' })
+          : buildRichAcademicRuns(
+              txt,
+              fontName,
+              {
+                sizePt: type === 'title' ? 11.5 : isHeadingLike ? 10.5 : 9.8,
+                bold: isHeadingLike,
+                italic: type === 'affiliation',
+                color: isHeadingLike ? '1D3E8A' : '141821'
+              },
+              isTarget
+            );
+      return makeParagraph(runs, { align: isHeadingLike ? 'left' : 'both', spaceBefore: 20, spaceAfter: 20, line: 276 });
+    };
+
+    const leftContent = renderCellContent(block.source, false);
+    const rightContent = renderCellContent(block.translated || block.source, true);
+
+    const smallTable = type === 'table' && ((block.source?.rows?.length || 0) <= 6);
+    const trPr = (type !== 'table' || smallTable) ? '<w:trPr><w:cantSplit/></w:trPr>' : '';
+    rowsXml.push(`<w:tr>
+      ${trPr}
+      <w:tc>
+        <w:tcPr>
+          <w:tcW w:w="${halfW}" w:type="dxa"/>
+          <w:tcMar><w:top w:w="90" w:type="dxa"/><w:left w:w="120" w:type="dxa"/><w:bottom w:w="90" w:type="dxa"/><w:right w:w="120" w:type="dxa"/></w:tcMar>
+          <w:vAlign w:val="top"/>
+        </w:tcPr>
+        ${leftContent}
+      </w:tc>
+      <w:tc>
+        <w:tcPr>
+          <w:tcW w:w="${page.printableTwips - halfW}" w:type="dxa"/>
+          <w:tcMar><w:top w:w="90" w:type="dxa"/><w:left w:w="120" w:type="dxa"/><w:bottom w:w="90" w:type="dxa"/><w:right w:w="120" w:type="dxa"/></w:tcMar>
+          <w:vAlign w:val="top"/>
+        </w:tcPr>
+        ${rightContent}
+      </w:tc>
+    </w:tr>`);
+  }
+
+  out.push(`<w:tbl>
+    <w:tblPr>
+      <w:tblW w:w="${page.printableTwips}" w:type="dxa"/>
+      <w:jc w:val="center"/>
+      <w:tblBorders>
+        <w:top ${borderOuter}/>
+        <w:left ${borderOuter}/>
+        <w:bottom ${borderOuter}/>
+        <w:right ${borderOuter}/>
+        <w:insideH ${borderInner}/>
+        <w:insideV ${borderInner}/>
+      </w:tblBorders>
+      <w:tblLayout w:type="fixed"/>
+    </w:tblPr>
+    <w:tblGrid><w:gridCol w:w="${halfW}"/><w:gridCol w:w="${page.printableTwips - halfW}"/></w:tblGrid>
+    ${rowsXml.join('\n')}
+  </w:tbl>`);
+
+  return out.join('\n');
+}
+
+/* ==========================================================================
+   PUBLIC API — GENERATE REAL BINARY .DOCX BLOB
+   ========================================================================== */
+
+/**
+ * Generate a 100% valid, publication-grade Microsoft Word (.docx) Uint8Array.
+ *
+ * @param {object} doc - Active academic document with blocks[]
+ * @param {object} options
+ * @param {boolean} [options.bilingual=false] - Single-language A4 Portrait vs Bilingual 2-Column A4 Landscape
+ * @param {function} [options.getAsset] - (block) => { imageUrl, logoUrl } resolver for cropped PDF assets
+ * @param {string|null} [options.fontStyleOverride] - 'serif' | 'sans' | null
+ * @returns {Promise<{ bytes: Uint8Array, blob: Blob, filename: string, mime: string, imageCount: number, fontName: string }>}
+ */
+export async function generateAcademicDocx(doc, options = {}) {
+  const bilingual = Boolean(options.bilingual);
+  const getAsset = typeof options.getAsset === 'function' ? options.getAsset : (b) => ({ imageUrl: b.imageUrl || null, logoUrl: b.logoUrl || null });
+  const fontName = resolveUnifiedFontName(doc, options.fontStyleOverride);
+  const page = bilingual ? A4_LANDSCAPE : A4_PORTRAIT;
+
+  // 1. Collect & decode every embedded PNG/JPEG image (journal logo + all body figures)
+  const mediaItems = [];
+  const mediaByBlock = new Map();
+  let nextDocPrId = 1;
+
+  for (const block of doc.blocks || []) {
+    const asset = getAsset(block) || {};
+    if (block.type === 'masthead' && asset.logoUrl) {
+      const decoded = await decodeImageDataUrl(asset.logoUrl);
+      if (decoded) {
+        const idx = mediaItems.length + 1;
+        const item = {
+          ...decoded,
+          rId: `rIdImg${idx}`,
+          docPrId: nextDocPrId++,
+          filename: `image${idx}.${decoded.ext}`
+        };
+        mediaItems.push(item);
+        mediaByBlock.set(`${block.id}:logo`, item);
+      }
+    } else if (block.type === 'figure' && asset.imageUrl) {
+      const decoded = await decodeImageDataUrl(asset.imageUrl);
+      if (decoded) {
+        const idx = mediaItems.length + 1;
+        const item = {
+          ...decoded,
+          rId: `rIdImg${idx}`,
+          docPrId: nextDocPrId++,
+          filename: `image${idx}.${decoded.ext}`
+        };
+        mediaItems.push(item);
+        mediaByBlock.set(`${block.id}:figure`, item);
+      }
+    }
+  }
+
+  // 2. Compile document body XML
+  let bodyContentXml = '';
+  if (bilingual) {
+    bodyContentXml = renderBilingualBodyXml(doc, fontName, mediaByBlock, page);
+  } else {
+    const parts = [];
+    const deferredCopyright = [];
+    for (const block of doc.blocks || []) {
+      const chunk = renderSingleBlockXml(block, fontName, mediaByBlock, page.printableTwips, page.printableEmu);
+      if (!chunk) continue;
+      // Keep page-1 copyright footers at end of continuous Word document so they never cut body prose mid-sentence
+      if (block.type === 'copyright') {
+        deferredCopyright.push(chunk);
+      } else {
+        parts.push(chunk);
+      }
+    }
+    parts.push(...deferredCopyright);
+    if (parts.length === 0) {
+      parts.push(
+        makeParagraph(makeTextRun(doc.title || 'Tài liệu dịch thuật', fontName, { sizePt: 12 }), {})
+      );
+    }
+    bodyContentXml = parts.join('\n');
+  }
+
+  const orientAttr = bilingual ? ' w:orient="landscape"' : '';
+  const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document
+  xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+  xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+  xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+  xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+  xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
+  <w:body>
+    ${bodyContentXml}
+    <w:sectPr>
+      <w:footerReference w:type="default" r:id="rIdFooter"/>
+      <w:pgSz w:w="${page.w}" w:h="${page.h}"${orientAttr}/>
+      <w:pgMar w:top="${page.marginTop}" w:right="${page.marginRight}" w:bottom="${page.marginBottom}" w:left="${page.marginLeft}" w:header="708" w:footer="708" w:gutter="0"/>
+    </w:sectPr>
+  </w:body>
+</w:document>`;
+
+  // 3. Assemble OOXML ZIP package
+  const zipEntries = [
+    { name: '[Content_Types].xml', data: buildContentTypesXml(mediaItems), compress: true },
+    { name: '_rels/.rels', data: buildRootRelsXml(), compress: true },
+    { name: 'docProps/core.xml', data: buildCorePropsXml(doc.title), compress: true },
+    { name: 'docProps/app.xml', data: buildAppPropsXml(), compress: true },
+    { name: 'word/_rels/document.xml.rels', data: buildDocumentRelsXml(mediaItems), compress: true },
+    { name: 'word/styles.xml', data: buildStylesXml(fontName), compress: true },
+    { name: 'word/settings.xml', data: buildSettingsXml(), compress: true },
+    { name: 'word/footer1.xml', data: buildFooterXml(fontName, page.printableTwips), compress: true },
+    { name: 'word/document.xml', data: documentXml, compress: true }
+  ];
+
+  for (const m of mediaItems) {
+    zipEntries.push({
+      name: `word/media/${m.filename}`,
+      data: m.bytes,
+      compress: false // PNG/JPEG already compressed — store verbatim per OOXML best practice
+    });
+  }
+
+  const bytes = await buildZipArchive(zipEntries);
+  const safeBase = String(doc.title || 'PPP_Translate_Paper')
+    .replace(/[^a-zA-Z0-9\u00C0-\u024F\u1E00-\u1EFF _-]+/g, '')
+    .trim()
+    .replace(/\s+/g, '_')
+    .slice(0, 64) || 'PPP_Translate_Paper';
+
+  const filename = bilingual ? `${safeBase}_song_ngu.docx` : `${safeBase}.docx`;
+  const blob = typeof Blob !== 'undefined' ? new Blob([bytes], { type: DOCX_MIME }) : null;
+
+  return {
+    bytes,
+    blob,
+    filename,
+    mime: DOCX_MIME,
+    imageCount: mediaItems.length,
+    fontName
+  };
+}
