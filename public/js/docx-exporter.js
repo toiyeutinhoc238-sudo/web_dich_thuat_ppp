@@ -919,7 +919,7 @@ function makeMastheadXml(text, logoMedia, fontName, totalWidthTwips) {
    OOXML PACKAGE XML TEMPLATES
    ========================================================================== */
 
-function buildContentTypesXml(mediaItems) {
+function buildContentTypesXml(mediaItems, headerParts = []) {
   const hasPng = mediaItems.some((m) => m.ext === 'png');
   const hasJpeg = mediaItems.some((m) => m.ext === 'jpeg');
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -932,6 +932,7 @@ function buildContentTypesXml(mediaItems) {
   <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
   <Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>
   <Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>
+  ${headerParts.map((h) => `<Override PartName="/word/${h.part}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>`).join('\n  ')}
   <Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>
   <Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>
 </Types>`;
@@ -946,7 +947,7 @@ function buildRootRelsXml() {
 </Relationships>`;
 }
 
-function buildDocumentRelsXml(mediaItems) {
+function buildDocumentRelsXml(mediaItems, headerParts = []) {
   const imgRels = mediaItems
     .map(
       (m) =>
@@ -958,6 +959,7 @@ function buildDocumentRelsXml(mediaItems) {
   <Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
   <Relationship Id="rIdSettings" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/>
   <Relationship Id="rIdFooter" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>
+${headerParts.map((h) => `  <Relationship Id="${h.rId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="${h.part}"/>`).join('\n')}
 ${imgRels}
 </Relationships>`;
 }
@@ -996,18 +998,19 @@ function buildStylesXml(fontName) {
 </w:styles>`;
 }
 
-function buildSettingsXml() {
+function buildSettingsXml(evenOdd = false) {
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:zoom w:percent="100"/>
   <w:updateFields w:val="true"/>
+  ${evenOdd ? '<w:evenAndOddHeaders/>' : ''}
   <w:compat>
     <w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/>
   </w:compat>
 </w:settings>`;
 }
 
-function buildFooterXml(fontName, printableTwips) {
+function buildFooterXml(fontName, printableTwips, originalText = '', hasOriginalFooter = false, pageLabelPrefix = '') {
   const rPr = buildRunProps(fontName, { sizePt: 8.5, color: '64748B' });
   const fieldInstr = (code) =>
     `<w:r>${rPr}<w:fldChar w:fldCharType="begin"/></w:r>` +
@@ -1016,13 +1019,18 @@ function buildFooterXml(fontName, printableTwips) {
     `<w:r>${rPr}<w:t>1</w:t></w:r>` +
     `<w:r>${rPr}<w:fldChar w:fldCharType="end"/></w:r>`;
 
-  const runs =
-    makeTextRun('PPP Translate · Bản dịch học thuật chuẩn xuất bản', fontName, { sizePt: 8.5, color: '64748B' }) +
-    `<w:r>${rPr}<w:tab/></w:r>` +
-    makeTextRun('Trang ', fontName, { sizePt: 8.5, color: '64748B' }) +
-    fieldInstr('PAGE') +
-    makeTextRun(' / ', fontName, { sizePt: 8.5, color: '64748B' }) +
-    fieldInstr('NUMPAGES');
+  const runs = originalText || hasOriginalFooter
+    ? // Original running footer text kept verbatim + live page number
+      makeTextRun(originalText, fontName, { sizePt: 8.5, color: '64748B' }) +
+      `<w:r>${rPr}<w:tab/></w:r>` +
+      (pageLabelPrefix ? makeTextRun(pageLabelPrefix, fontName, { sizePt: 8.5, color: '64748B' }) : '') +
+      fieldInstr('PAGE')
+    : makeTextRun('PPP Translate · Bản dịch học thuật chuẩn xuất bản', fontName, { sizePt: 8.5, color: '64748B' }) +
+      `<w:r>${rPr}<w:tab/></w:r>` +
+      makeTextRun('Trang ', fontName, { sizePt: 8.5, color: '64748B' }) +
+      fieldInstr('PAGE') +
+      makeTextRun(' / ', fontName, { sizePt: 8.5, color: '64748B' }) +
+      fieldInstr('NUMPAGES');
 
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
@@ -1033,6 +1041,73 @@ function buildFooterXml(fontName, printableTwips) {
     spaceAfter: 0
   })}
 </w:ftr>`;
+}
+
+/** Running page header = the untouched crop of the original page (never translated). */
+function buildHeaderXml(item, page) {
+  const cx = page.w * 635; // full page width in EMU (1 twip = 635 EMU)
+  const cy = Math.round((cx * (item.heightPx || 100)) / (item.widthPx || 1000));
+  const run = makeDrawingRun(item.rId, item.docPrId, 'Original page header', cx, cy);
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+  xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+  xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+  xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+  xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
+  <w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:ind w:left="-${page.marginLeft}"/></w:pPr>${run}</w:p>
+</w:hdr>`;
+}
+
+function buildHeaderRelsXml(item) {
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="${item.rId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/${item.filename}"/>
+</Relationships>`;
+}
+
+/** Picks first / odd / even header strips and the original footer text from the PDF's visual pages. */
+async function prepareHeaderFooter(visualPages, mediaItems, page) {
+  const out = { headers: [], footerText: '', hasOriginalFooter: false, pageLabelPrefix: '', evenOdd: false, titlePg: false };
+  const vps = Array.isArray(visualPages) ? visualPages : [];
+  if (vps.length === 0) return out;
+  const withHdr = (pred) => vps.find((v) => v.headerStripUrl && pred(v.pageNum));
+  const firstPg = withHdr((n) => n === 1);
+  const oddPg = withHdr((n) => n >= 3 && n % 2 === 1);
+  const evenPg = withHdr((n) => n >= 2 && n % 2 === 0);
+  const body = oddPg || evenPg;
+  const addItem = async (url, docPrId) => {
+    const decoded = await decodeImageDataUrl(url);
+    if (!decoded) return null;
+    const idx = mediaItems.length + 1;
+    const item = { ...decoded, rId: `rIdImg${idx}`, docPrId, filename: `image${idx}.${decoded.ext}` };
+    mediaItems.push(item);
+    return item;
+  };
+  let n = 0;
+  const addHeader = async (type, url) => {
+    const item = await addItem(url, 9000 + n);
+    if (!item) return;
+    n += 1;
+    out.headers.push({ type, part: `header${n}.xml`, rId: `rIdHdr${n}`, xml: buildHeaderXml(item, page), relsXml: buildHeaderRelsXml(item) });
+  };
+  if (body) {
+    await addHeader('default', (oddPg || evenPg).headerStripUrl);
+    await addHeader('even', (evenPg || oddPg).headerStripUrl);
+    out.evenOdd = true;
+  }
+  if (firstPg) {
+    await addHeader('first', firstPg.headerStripUrl);
+    out.titlePg = true;
+  } else if (body) {
+    // no distinct first page header: show the regular one on page 1 as well
+    out.titlePg = false;
+  }
+  const ft = vps.find((v) => v.pageNum >= 2 && v.runningFooterText)?.runningFooterText || '';
+  out.footerText = ft.replace(/\s{2,}/g, '   ').trim();
+  out.hasOriginalFooter = vps.some((v) => v.pageNum >= 2 && v.footerStripUrl);
+  const pgLabel = vps.find((v) => v.pageNum >= 2 && v.footerStripUrl)?.runningFooterPage || '';
+  out.pageLabelPrefix = /\d/.test(pgLabel) ? pgLabel.replace(/\d+.*$/, '').replace(/^Trang\s*$/i, '') : '';
+  return out;
 }
 
 function buildCorePropsXml(title) {
@@ -1501,6 +1576,11 @@ export async function generateAcademicDocx(doc, options = {}) {
     }
   }
 
+  // 1b. Running headers (original page crops) + original footer text — single-language export only
+  const hf = bilingual
+    ? { headers: [], footerText: '', hasOriginalFooter: false, pageLabelPrefix: '', evenOdd: false, titlePg: false }
+    : await prepareHeaderFooter(options.visualPages, mediaItems, page);
+
   // 2. Compile document body XML
   let bodyContentXml = '';
   if (bilingual) {
@@ -1538,23 +1618,31 @@ export async function generateAcademicDocx(doc, options = {}) {
   <w:body>
     ${bodyContentXml}
     <w:sectPr>
+      ${hf.headers.map((h) => `<w:headerReference w:type="${h.type}" r:id="${h.rId}"/>`).join('\n      ')}
       <w:footerReference w:type="default" r:id="rIdFooter"/>
+      ${hf.evenOdd ? '<w:footerReference w:type="even" r:id="rIdFooter"/>' : ''}
+      ${hf.titlePg ? '<w:footerReference w:type="first" r:id="rIdFooter"/>' : ''}
       <w:pgSz w:w="${page.w}" w:h="${page.h}"${orientAttr}/>
-      <w:pgMar w:top="${page.marginTop}" w:right="${page.marginRight}" w:bottom="${page.marginBottom}" w:left="${page.marginLeft}" w:header="708" w:footer="708" w:gutter="0"/>
+      <w:pgMar w:top="${page.marginTop}" w:right="${page.marginRight}" w:bottom="${page.marginBottom}" w:left="${page.marginLeft}" w:header="${hf.headers.length ? 0 : 708}" w:footer="708" w:gutter="0"/>
+      ${hf.titlePg ? '<w:titlePg/>' : ''}
     </w:sectPr>
   </w:body>
 </w:document>`;
 
   // 3. Assemble OOXML ZIP package
   const zipEntries = [
-    { name: '[Content_Types].xml', data: buildContentTypesXml(mediaItems), compress: true },
+    { name: '[Content_Types].xml', data: buildContentTypesXml(mediaItems, hf.headers), compress: true },
     { name: '_rels/.rels', data: buildRootRelsXml(), compress: true },
     { name: 'docProps/core.xml', data: buildCorePropsXml(doc.title), compress: true },
     { name: 'docProps/app.xml', data: buildAppPropsXml(), compress: true },
-    { name: 'word/_rels/document.xml.rels', data: buildDocumentRelsXml(mediaItems), compress: true },
+    { name: 'word/_rels/document.xml.rels', data: buildDocumentRelsXml(mediaItems, hf.headers), compress: true },
     { name: 'word/styles.xml', data: buildStylesXml(fontName), compress: true },
-    { name: 'word/settings.xml', data: buildSettingsXml(), compress: true },
-    { name: 'word/footer1.xml', data: buildFooterXml(fontName, page.printableTwips), compress: true },
+    { name: 'word/settings.xml', data: buildSettingsXml(hf.evenOdd), compress: true },
+    { name: 'word/footer1.xml', data: buildFooterXml(fontName, page.printableTwips, hf.footerText, hf.hasOriginalFooter, hf.pageLabelPrefix), compress: true },
+    ...hf.headers.flatMap((h) => [
+      { name: `word/${h.part}`, data: h.xml, compress: true },
+      { name: `word/_rels/${h.part}.rels`, data: h.relsXml, compress: true }
+    ]),
     { name: 'word/document.xml', data: documentXml, compress: true }
   ];
 

@@ -2528,6 +2528,7 @@ async function handleExport(format) {
       await warmFigureCache(state.activeDoc);
       const docx = await generateAcademicDocx(state.activeDoc, {
         bilingual: format === 'bilingual-docx',
+        visualPages: state.pdfVisualCache.get(state.activeDoc.id) || null,
         getAsset: (b) => {
           const a = getBlockAsset(b, state.activeDoc?.id);
           return b.type === 'figure' && a.imageUrl ? { ...a, imageUrl: getTargetFigureUrl(b, a.imageUrl) } : a;
