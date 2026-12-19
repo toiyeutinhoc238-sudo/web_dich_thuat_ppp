@@ -2268,7 +2268,14 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
   const pageItems = [];
 
   // Journal masthead on Page 1
-  if (journalMastheadLines.length > 0 || headerLogoUrl) {
+  if (pageNum === 1 && (journalMastheadLines.length > 0 || headerLogoBox)) {
+    // Keep the page-1 masthead exactly as in the original: shown as an untouched crop of the page top (never translated)
+    let bottom = 0;
+    for (const l of journalMastheadLines) bottom = Math.max(bottom, (l.bottom || l.y + (l.fontSize || 10) * 1.2) + 5);
+    if (headerLogoBox) bottom = Math.max(bottom, headerLogoBox.y + headerLogoBox.h + 5);
+    if (Number.isFinite(page1FirstTitleY)) bottom = Math.min(bottom, page1FirstTitleY - 4);
+    headerBottomPx = Math.max(headerBottomPx, bottom);
+  } else if (journalMastheadLines.length > 0 || headerLogoUrl) {
     const mastText = journalMastheadLines.map((l) => l.text).join('\n');
     pageItems.push({
       sortY: 0,
@@ -2564,7 +2571,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       runningHeader: runningHeader || '',
       runningFooterPage: runningFooterPage || `Trang ${pageNum}`,
       runningFooterText,
-      headerBottomPct: runningHeader ? Math.min(9, (headerBottomPx / pageH) * 100) : 0,
+      headerBottomPct: headerBottomPx > 0 ? Math.min(pageNum === 1 ? 14 : 9, (headerBottomPx / pageH) * 100) : 0,
       footerTopPct: footerTopPx < Infinity ? Math.max(86, (footerTopPx / pageH) * 100) : 0,
       isTwoCol,
       colCount: maxPageCols
