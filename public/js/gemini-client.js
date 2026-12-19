@@ -89,6 +89,7 @@ const RETIRED_MODELS = new Set(['gemini-2.0-flash', 'gemini-2.0-flash-lite', 'ge
 const deadEndpoints = new Map(); // url-host -> until (403 API disabled / 404 not found: stop retrying that host)
 let nextSlotAt = 0;
 let minGapMs = 1200;
+const FREE_TIER_GAP_MS = 6500; // free tier ≈ 10 requests/min: once we see a 429, pace to that for the rest of the session
 let quotaBlockedUntil = 0;
 
 async function waitForSlot() {
@@ -139,13 +140,15 @@ async function callGemini(prompt, { expectJson = true, apiKeyOverride = null, mo
     });
 
   let lastError = null;
+  let rateLimitWaits = 0;
   for (const url of getEndpointCandidates(apiKey, model)) {
     const host = new URL(url).host;
     if ((deadEndpoints.get(host) || 0) > Date.now()) continue;
 
     // Thinking off first (faster/cheaper); only a 400 falls back to the plain config on the SAME endpoint
     const configs = supportsThinking ? [{ ...baseGenConfig, thinkingConfig: { thinkingBudget: 0 } }, baseGenConfig] : [baseGenConfig];
-    for (const generationConfig of configs) {
+    for (let ci = 0; ci < configs.length; ci++) {
+      const generationConfig = configs[ci];
       await waitForSlot();
       let res;
       let data = {};
@@ -171,11 +174,19 @@ async function callGemini(prompt, { expectJson = true, apiKeyOverride = null, mo
       lastError = new Error(msg);
       lastError.status = res.status;
       if (res.status === 429) {
-        // Quota / rate limit: retrying immediately only burns more quota. Back off hard and stop.
-        minGapMs = Math.min(15000, minGapMs * 2);
-        const retryMs = Number((String(msg).match(/retry in ([\d.]+)s/i) || [])[1]) * 1000 || 60000;
-        quotaBlockedUntil = Date.now() + Math.min(Math.max(retryMs, 20000), 120000);
-        throw quotaError(msg, quotaBlockedUntil - Date.now());
+        const isDaily = /PerDay|per day|daily/i.test(JSON.stringify(data?.error || msg));
+        minGapMs = Math.max(minGapMs, FREE_TIER_GAP_MS);
+        const hintMs = Number((String(JSON.stringify(data?.error || msg)).match(/retry(?: in|Delay"?:?\s*")\s*"?([\d.]+)s/i) || [])[1]) * 1000;
+        // Daily quota (or a very long wait) will not clear soon: stop and tell the user.
+        // Per-minute limit: WAIT for the window to reopen and retry THIS request, so no text is left untranslated.
+        if (isDaily || (hintMs && hintMs > 90000) || rateLimitWaits >= 4) {
+          quotaBlockedUntil = Date.now() + (isDaily ? 10 * 60 * 1000 : 60000);
+          throw quotaError(isDaily ? 'Đã hết hạn mức Gemini trong ngày (gói miễn phí). Hãy thử lại vào ngày mai hoặc bật thanh toán.' : msg, quotaBlockedUntil - Date.now());
+        }
+        rateLimitWaits += 1;
+        await new Promise((r) => setTimeout(r, Math.min(Math.max(hintMs || 0, 15000), 70000)));
+        ci -= 1; // retry the very same config
+        continue;
       }
       if (res.status === 403 || res.status === 404) {
         deadEndpoints.set(host, Date.now() + 10 * 60 * 1000); // API disabled / model gone: skip this host for 10 min
