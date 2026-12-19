@@ -2784,15 +2784,12 @@ function bindEvents() {
       els.sourceLangSelect.value = trg;
       els.targetLangSelect.value = src;
     }
-    translateActiveDocument(true);
+    // selecting languages never translates by itself: only the "Dịch tài liệu" button does
   });
 
   els.translateBtn.addEventListener('click', () => translateActiveDocument(true));
-  els.toneSelect.addEventListener('change', () => translateActiveDocument(false));
-  els.domainSelect.addEventListener('change', () => translateActiveDocument(false));
   els.targetLangSelect.addEventListener('change', () => {
     state.tgtLangTouched = true;
-    translateActiveDocument(true);
   });
   els.sourceLangSelect.addEventListener('change', () => {
     state.srcLangTouched = true;
