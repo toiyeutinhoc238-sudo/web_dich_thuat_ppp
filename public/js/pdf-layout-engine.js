@@ -1183,7 +1183,74 @@ const REF_START_RE = /^(\[\d{1,3}\]\.?\s+|\d{1,3}\.\s+[A-ZÀ-Ỹ]|[A-ZÀ-Ỹ][A-
 const FIG_CAPTION_RE = /^(?:(?:Figure|Fig\.?|Chart|Diagram|Hình)\s+\d+(?:\.\d+)*|图\s*\d+)(?:\s*[.:：\-–—]|\s+|$)/;
 const TABLE_CAPTION_RE = /^(?:(?:Table|Bảng)\s+\d+(?:\.\d+)*|表\s*\d+)(?:\s*[.:：\-–—]|\s+|$)/;
 
+/**
+ * Some producers (Word -> PDF with font fallback) emit an accented glyph as a zero-width item followed by a
+ * whitespace-only item that actually carries the glyph's advance ("ph" + "á"[w=0] + " "[w=4.8] + "p"). Merge them so the
+ * word is not split ("phá p") and the glyph keeps its real width.
+ */
+function fixZeroWidthGlyphs(items) {
+  const src = items || [];
+  const out = [];
+  for (let i = 0; i < src.length; i++) {
+    const it = src[i];
+    if (typeof it?.str === 'string' && it.str.trim() && (it.width || 0) < 0.5 && it.transform) {
+      let j = i + 1;
+      while (j < src.length && src[j].str === '') j++;
+      const nx = src[j];
+      if (
+        nx &&
+        typeof nx.str === 'string' &&
+        nx.str.length > 0 &&
+        nx.str.trim() === '' &&
+        nx.transform &&
+        Math.abs(nx.transform[4] - it.transform[4]) < 1.5 &&
+        Math.abs(nx.transform[5] - it.transform[5]) < 1.5 &&
+        (nx.width || 0) > 0.5
+      ) {
+        out.push({ ...it, width: nx.width });
+        i = j;
+        continue;
+      }
+    }
+    out.push(it);
+  }
+  // A narrow whitespace-only item sitting right after a text item is a real inter-word space: keep it on that item,
+  // otherwise the line assembler (which skips blank items) glues words together ("cụGenAI").
+  const merged = [];
+  for (let i = 0; i < out.length; i++) {
+    const it = out[i];
+    const prev = merged[merged.length - 1];
+    if (
+      prev &&
+      typeof it?.str === 'string' &&
+      it.str.length > 0 &&
+      it.str.trim() === '' &&
+      prev.str.trim() &&
+      !/\s$/.test(prev.str) &&
+      prev.transform &&
+      it.transform &&
+      Math.abs(it.transform[5] - prev.transform[5]) < 1.5 &&
+      Math.abs(it.transform[4] - (prev.transform[4] + (prev.width || 0))) < 1.2 &&
+      !(() => {
+        // never put a space before closing punctuation or a superscript marker / footnote number that follows
+        const nx = out[i + 1];
+        if (!nx || typeof nx.str !== 'string') return false;
+        const t = nx.str.trim();
+        if (/^[.,;:!?)\]’”%]/.test(t)) return true;
+        const fsOf = (x) => Math.hypot(x.transform?.[0] || 0, x.transform?.[1] || 0);
+        return /^[\d,*†‡]+$/.test(t) && fsOf(nx) < fsOf(prev) * 0.9;
+      })()
+    ) {
+      merged[merged.length - 1] = { ...prev, str: prev.str + ' ' };
+      continue;
+    }
+    merged.push(it);
+  }
+  return merged;
+}
+
 function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas, pagePixels, imageRegions, initialInRefs, docTag = '', totalPages = 1) {
+  textContent = { ...textContent, items: fixZeroWidthGlyphs(textContent.items) };
   const pageW = Math.round(viewport.width);
   const pageH = Math.round(viewport.height);
   const styles = textContent.styles || {};
@@ -1244,15 +1311,31 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     }
     rawSizes.sort((a, b) => a - b);
     const rawMedianFs = rawSizes.length ? rawSizes[Math.floor(rawSizes.length / 2)] : Math.max(12, viewport.scale * 10);
+    // Accent-split producers emit short fragments per glyph: judge by the total text of the whole baseline instead
+    const baselineLen = new Map();
+    const baselineText = new Map();
+    for (const item of textContent.items || []) {
+      const k = Math.round(item.transform?.[5] || 0);
+      baselineLen.set(k, (baselineLen.get(k) || 0) + (item.str || '').trim().length);
+      baselineText.set(k, (baselineText.get(k) || '') + (item.str || ''));
+    }
+    // A mostly-UPPERCASE line only slightly larger than body text (ALL-CAPS journal titles) is still the title
+    const isCapsTitleLine = (k) => {
+      const t = (baselineText.get(k) || '').replace(/[^\p{L}]/gu, '');
+      if (t.length < 14) return false;
+      const up = (t.match(/\p{Lu}/gu) || []).length;
+      return up / t.length > 0.85;
+    };
     for (const item of textContent.items || []) {
       const trimmedIt = (item.str || '').trim();
-      if (trimmedIt.length < 10) continue;
+      if (trimmedIt.length < 1 || (trimmedIt.length < 10 && (baselineLen.get(Math.round(item.transform?.[5] || 0)) || 0) < 14)) continue;
       const tx = window.pdfjsLib.Util.transform(viewport.transform, item.transform);
       const fs = Math.max(7, Math.hypot(tx[0], tx[1]));
       const ix = tx[4];
       const iy = tx[5] - fs * 0.88;
       // Ignore right-side journal logo wordmarks (e.g. "JWEEP", "Hans 汉斯" at x > 55%) when locating main title Y!
-      if (ix < pageW * 0.55 && iy >= 0 && iy < pageH * 0.36 && fs >= rawMedianFs * 1.32) {
+      const bk = Math.round(item.transform?.[5] || 0);
+      if (ix < pageW * 0.55 && iy >= 0 && iy < pageH * 0.36 && (fs >= rawMedianFs * 1.32 || (fs >= rawMedianFs * 1.15 && isCapsTitleLine(bk)))) {
         rawPage1TitleY = Math.min(rawPage1TitleY, iy);
       }
     }
@@ -1316,7 +1399,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     ) {
       continue;
     }
-    if (pageNum === 1 && headerLogoBox && x > pageW * 0.66 && y < page1HeaderMaxY) {
+    if (pageNum === 1 && headerLogoBox && x > pageW * 0.66 && y < Math.min(page1HeaderMaxY, headerLogoBox.y + headerLogoBox.h + 8)) {
       continue;
     }
 
@@ -1372,6 +1455,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     const aSpecial = (SUP_TOKEN_RE.test(a.str.trim()) && a.fontSize < 13.5) || a.isBulletGlyph ? 1 : 0;
     const bSpecial = (SUP_TOKEN_RE.test(b.str.trim()) && b.fontSize < 13.5) || b.isBulletGlyph ? 1 : 0;
     if (Math.abs(a.y - b.y) <= 10 && aSpecial !== bSpecial) return aSpecial - bSpecial;
+    // Same baseline (sub-pixel jitter between fonts, e.g. math glyph runs): left-to-right, otherwise top-to-bottom
+    if (Math.abs(a.y - b.y) < 1.6) return a.x - b.x;
     return a.y - b.y || a.x - b.x;
   });
   const lines = [];
