@@ -3501,3 +3501,11 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
 .mj-display { text-align:center; margin:.3em 0; overflow-x:auto; }
 .mj-inline svg { vertical-align:-0.25em; }
 .mj-display svg, .mj-inline svg { max-width:100%; }
+
+/* Wikipedia / Wiktionary block in the term popover */
+.popover-wiki { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border, #d8d8e0); font-size: .82em; line-height: 1.45; }
+.popover-wiki.hidden { display: none; }
+.popover-wiki p { margin: 4px 0; color: inherit; opacity: .9; }
+.popover-wiki-head { display: flex; justify-content: space-between; gap: 8px; font-size: .78em; text-transform: uppercase; letter-spacing: .04em; opacity: .75; }
+.popover-wiki-head a, .popover-wiki-tr a { color: inherit; font-weight: 600; text-decoration: underline; }
+.popover-wiki-tr { margin-top: 4px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }

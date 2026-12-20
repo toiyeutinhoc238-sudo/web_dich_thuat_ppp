@@ -6,6 +6,7 @@
  */
 
 import { suggestTerms, mergeGlossary } from './vocab.mjs';
+import { suggestGlossarySoon } from './wikimedia.mjs';
 import {
   LANGUAGES_19,
   getStyleGuideForLanguage,
@@ -298,7 +299,12 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
 
   // Domain term hints from the vocabulary lists (only the terms that actually occur in this call)
   const termHints = await suggestTerms(translatable.map((b) => b.source).join('\n'), domain, sourceLang, targetLang);
-  const glossaryRules = mergeGlossary(glossary, termHints)
+  // Wikipedia: terms that have an article in both languages (best effort, short timeout)
+  const joinedSource = translatable.map((b) => b.source).join('\n');
+  const wikiSl = sourceLang && sourceLang !== 'auto' ? sourceLang : /[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af\u0400-\u04ff]/.test(joinedSource) ? '' : 'en';
+  const takenTerms = new Set([...(glossary || []), ...termHints].map((g) => String(g.source || '').toLowerCase()));
+  const wikiTerms = wikiSl ? (await suggestGlossarySoon(joinedSource, wikiSl, targetLang).catch(() => [])).filter((h) => !takenTerms.has(h.source)) : [];
+  const glossaryRules = mergeGlossary(glossary, [...termHints, ...wikiTerms])
     .map((g) =>
       g.mode === 'keep'
         ? `- "${g.source}" => KEEP EXACTLY "${g.source}"`

@@ -1,6 +1,7 @@
 import { api, clearSavedSessionToken } from './api.js';
 import { syncAdminButton } from './admin.js';
 import { escapeHtml, renderLatex, renderRichAcademicText } from './math-renderer.js';
+import { lookupTerm } from './wikimedia.mjs';
 import { detectLanguageFromBlocks } from './lang-detect.js';
 import { extractDocxFile } from './doc-extractor.js';
 import { extractPdfWithVisualLayout, renderOriginalPdfVisualsFromBuffer, EXTRACT_VERSION } from './pdf-layout-engine.js';
@@ -181,6 +182,7 @@ const els = {
   popoverTermTitle: $('popoverTermTitle'),
   popoverDefinition: $('popoverDefinition'),
   popoverUsage: $('popoverUsage'),
+  popoverWiki: $('popoverWiki'),
   closePopoverBtn: $('closePopoverBtn'),
   popoverPinKeepBtn: $('popoverPinKeepBtn'),
   popoverPinCustomBtn: $('popoverPinCustomBtn'),
@@ -1669,10 +1671,58 @@ function setupSelectionTermLookup() {
     els.popoverTermTitle.textContent = text;
     els.popoverDefinition.textContent = 'Đang phân tích ngữ cảnh học thuật...';
     els.popoverUsage.textContent = '';
+    els.popoverWiki.classList.add('hidden');
+    els.popoverWiki.innerHTML = '';
 
     els.selectionPopover.classList.remove('hidden');
     els.selectionPopover.style.left = `${left}px`;
     els.selectionPopover.style.top = `${Math.max(14, top - 165)}px`;
+
+    const reposition = () => {
+      const popH = els.selectionPopover.offsetHeight;
+      els.selectionPopover.style.top = `${rect.top - popH - 12 > 14 ? rect.top - popH - 12 : rect.bottom + 12}px`;
+    };
+    // Wikipedia / Wiktionary in parallel: a real encyclopedia entry (and the article's title in the other language) next to the AI explanation
+    {
+      const inTarget = Boolean(e.target.closest && e.target.closest('#targetPane'));
+      const docSl = state.activeDoc?.sourceLang && state.activeDoc.sourceLang !== 'auto' ? state.activeDoc.sourceLang : 'en';
+      const docTl = state.activeDoc?.targetLang || els.targetLangSelect?.value || 'vi';
+      const [lookLang, otherLang] = inTarget ? [docTl, docSl] : [docSl, docTl];
+      const phrase = text;
+      lookupTerm(phrase, lookLang, otherLang)
+        .then((w) => {
+          if (!w || state.selectedPhrase !== phrase || els.selectionPopover.classList.contains('hidden')) return;
+          const clip = (t, n) => (t.length > n ? t.slice(0, n).replace(/\s+\S*$/, '') + '…' : t);
+          const srcName = w.source === 'wiktionary' ? 'Wiktionary' : 'Wikipedia';
+          els.popoverWiki.innerHTML =
+            `<div class="popover-wiki-head"><span>${srcName} · ${escapeHtml(w.lang.toUpperCase())}</span><a href="${escapeHtml(w.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(w.title)} ↗</a></div>` +
+            `<p>${escapeHtml(clip(w.extract, 260))}</p>` +
+            (w.targetTitle
+              ? `<div class="popover-wiki-tr">${escapeHtml(w.targetLang.toUpperCase())}: <a href="${escapeHtml(w.targetUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(w.targetTitle)}</a>` +
+                (!inTarget ? ` <button type="button" class="btn-outline btn-xs" id="popoverWikiPin">Ghim "${escapeHtml(w.targetTitle)}"</button>` : '') +
+                `</div>`
+              : '');
+          els.popoverWiki.classList.remove('hidden');
+          const pin = $('popoverWikiPin');
+          if (pin) {
+            pin.addEventListener('click', async () => {
+              const entry = await api.addGlossaryTerm({
+                source: phrase,
+                mode: 'fixed',
+                target: w.targetTitle.replace(/\s*\([^)]*\)\s*$/, ''),
+                domain: state.activeDoc?.domain || els.domainSelect.value
+              });
+              upsertLocalGlossary(entry);
+              els.selectionPopover.classList.add('hidden');
+              renderGlossary();
+              renderWorkspacePanes();
+              showToast(`Đã ghim "${entry.source}" → "${entry.target}" (theo Wikipedia)`);
+            });
+          }
+          reposition();
+        })
+        .catch(() => {});
+    }
 
     try {
       const info = await api.explainTerm(text, state.activeDoc?.domain || els.domainSelect.value);
