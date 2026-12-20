@@ -6,6 +6,8 @@
  * so the caller can fall back to the equation image.
  */
 
+import { KATEX_MACROS } from './math-renderer.js';
+
 const M_NS = 'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"';
 
 function esc(s) {
@@ -243,7 +245,7 @@ function one(n, cx) {
 export function texToOmmlPara(tex, { tag = '', sizePt = 11 } = {}) {
   try {
     if (typeof window === 'undefined' || !window.katex || typeof DOMParser === 'undefined') return null;
-    const html = window.katex.renderToString(String(tex), { output: 'mathml', displayMode: true, throwOnError: true, strict: 'ignore' });
+    const html = window.katex.renderToString(String(tex), { output: 'mathml', displayMode: true, throwOnError: true, strict: 'ignore', macros: { ...KATEX_MACROS } });
     const doc = new DOMParser().parseFromString(html, 'text/html');
     const mathEl = doc.querySelector('math');
     if (!mathEl) return null;

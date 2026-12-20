@@ -7,6 +7,8 @@
  * picture / text, so this step can only improve a document.
  */
 
+import { KATEX_MACROS } from './math-renderer.js';
+
 const FN_NAMES = 'log|ln|exp|max|min|sin|cos|tan|sec|csc|cot|arg|det|dim|lim|sup|inf|sgn|Pr|softmax|argmax|argmin|mod|var|cov|clip|mean';
 
 /** Letters and digits of a LaTeX string, the way they would appear in the PDF text layer. */
@@ -49,7 +51,7 @@ export function alnumSimilarity(a, b) {
 function katexParses(tex) {
   if (typeof window === 'undefined' || !window.katex) return true; // cannot check here: rely on the text-layer comparison
   try {
-    window.katex.renderToString(tex, { displayMode: true, throwOnError: true, strict: 'ignore' });
+    window.katex.renderToString(tex, { displayMode: true, throwOnError: true, strict: 'ignore', macros: { ...KATEX_MACROS } });
     return true;
   } catch {
     return false;

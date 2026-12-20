@@ -2386,6 +2386,9 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     }
   }
 
+  // The article's own first page: page 1, or page 2 when page 1 is a "Highlights" cover (it carries the ARTICLE INFO / ABSTRACT block)
+  const isPageOne =
+    pageNum === 1 || (pageNum === 2 && proseLines.some((l) => /^ARTICLEINFO$/.test(l.text.replace(/\s+/g, '').toUpperCase()) && l.y < pageH * 0.6));
   const maxPageCols = Math.max(pageColInfo.colCount, ...verticalSlices.map((s) => s.colInfo.colCount));
   const isMultiCol = maxPageCols >= 2;
   const isTwoCol = isMultiCol;
@@ -2416,7 +2419,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
   // Compute early body font size & Page 1 title baseline so large titles are ALWAYS full-width barriers and masthead never steals post-title text!
   const earlyBodySizes = proseLines.filter((ln) => ln.text.length > 25 && !ln.isBold).map((ln) => ln.fontSize).sort((a, b) => a - b);
   const earlyMedianFs = earlyBodySizes.length ? earlyBodySizes[Math.floor(earlyBodySizes.length / 2)] : Math.max(12, viewport.scale * 10);
-  const page1TitleLines = pageNum === 1
+  const page1TitleLines = isPageOne
     ? proseLines.filter((ln) => ln.y < pageH * 0.36 && ln.fontSize >= earlyMedianFs * 1.32 && !/^\|\s*[A-Z]{3,}/.test(ln.text))
     : [];
   const page1FirstTitleY = page1TitleLines.length ? Math.min(...page1TitleLines.map((l) => l.y)) : pageH;
@@ -2443,7 +2446,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     for (const ln of proseLines) {
       if (ln.y < pageH * 0.045 || ln.y > pageH * 0.915) continue;
       const ci = getSliceColInfoAtY((ln.y + ln.bottom) * 0.5);
-      const isPage1TitleLine = pageNum === 1 && ln.y < pageH * 0.32 && ln.fontSize >= earlyMedianFs * 1.32;
+      const isPage1TitleLine = isPageOne && ln.y < pageH * 0.32 && ln.fontSize >= earlyMedianFs * 1.32;
       if (isPage1TitleLine || classifyBoxColumn(ln.x, ln.right, ln.width, ci).isFull) {
         structuralBarriers.push({ y: ln.y, bottom: ln.bottom });
       }
@@ -2464,7 +2467,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     const secondaryColBoxes = [];
     for (const ln of proseLines) {
       if (ln.y < pageH * 0.045 || ln.y > pageH * 0.915) continue;
-      const isPage1TitleLine = pageNum === 1 && ln.y < pageH * 0.32 && ln.fontSize >= earlyMedianFs * 1.32;
+      const isPage1TitleLine = isPageOne && ln.y < pageH * 0.32 && ln.fontSize >= earlyMedianFs * 1.32;
       if (isPage1TitleLine) continue;
       const ci = getSliceColInfoAtY((ln.y + ln.bottom) * 0.5);
       const cls = classifyBoxColumn(ln.x, ln.right, ln.width, ci);
@@ -2748,8 +2751,13 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       const isMetaBoundary =
         /^(Corresponding Author|ACCEPTED:|PUBLISHED:|DOI:|Funding:|Conflicts of Interest:|Publisher’s Note:|Publisher's Note:|\|\s*[A-Z]{3,}|收稿日期[:：]|摘\s*要|关\s*键\s*词|——)/i.test(ln.text) ||
         /^(Corresponding Author|ACCEPTED:|Funding:|Conflicts of Interest:|\|\s*[A-Z]{3,}|收稿日期[:：]|摘\s*要|关\s*键\s*词|——)/i.test(prev.text) ||
-        (pageNum === 1 && ln.y < pageH * 0.42 && /(大学|学院|研究所|实验室|University|Faculty|Department|Institute)/i.test(ln.text) && !/(大学|学院|研究所|实验室|University|Faculty|Department|Institute)/i.test(prev.text)) ||
+        (isPageOne && ln.y < pageH * 0.42 && /(大学|学院|研究所|实验室|University|Faculty|Department|Institute)/i.test(ln.text) && !/(大学|学院|研究所|实验室|University|Faculty|Department|Institute)/i.test(prev.text)) ||
         (ln.isItalic && /^\d+\s*[A-Z]/.test(ln.text)) ||
+        // affiliation lines that start with a letter marker (ᵃ / a, ᵇ / b ...) each open their own affiliation
+        (isPageOne && ln.y < pageH * 0.46 && /^[a-d\u1D43\u1D47\u1D9C\u1D48](?=[A-Z])/.test(ln.text) && /^[a-d\u1D43\u1D47\u1D9C\u1D48](?=[A-Z])/.test(ln.text)) ||
+        // the keyword / article-history list of the ARTICLE INFO sidebar: one entry per line
+        (ln.bandColInfo?.maxSingleColW && ln.colIndex === 0 && prev.bandColInfo?.maxSingleColW && prev.colIndex === 0 && ln.text.length < 48 && !/[.:]$/.test(prev.text) === true && /^[A-ZÀ-Ỹ]/.test(ln.text)) ||
+        (ln.bandColInfo?.maxSingleColW && ln.colIndex === 0 && /^(Keywords?|Article history|Received|Accepted|Available online|Revised)\b/i.test(ln.text)) ||
         (prev.isItalic && /^\d+\s*[A-Z]/.test(prev.text) && ln.isItalic && /^\d+\s*[A-Z]/.test(ln.text));
 
       const isNumberedHeadingLine = (lineObj) =>
@@ -3112,7 +3120,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     let sourceText = clean;
 
     if (
-      pageNum === 1 &&
+      isPageOne &&
       !foundPage1Title &&
       b.y < pageH * 0.36 &&
       (b.fontSize >= medianBodySize * 1.24 || (b.isBold && b.fontSize >= medianBodySize * 1.14)) &&
@@ -3127,24 +3135,27 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       type = 'section-tag';
     } else if (b.isInfoBar || /^(ACCEPTED:|收稿日期[:：])/i.test(clean)) {
       type = 'info-bar';
-    } else if (pageNum === 1 && foundPage1Title && b.y < pageH * 0.36 && /^——/.test(clean)) {
+    } else if (isPageOne && foundPage1Title && b.y < pageH * 0.36 && /^——/.test(clean)) {
       type = 'heading';
     } else if (
-      pageNum === 1 &&
+      isPageOne &&
       foundPage1Title &&
       (b.colIndex ?? -1) < 0 &&
       b.y < pageH * 0.38 &&
       b.fontSize < medianBodySize * 1.45 &&
-      (b.isBold || (clean.length < 48 && !/(大学|学院|研究所|University|Faculty|Department|Institute|收稿日期|摘\s*要)/i.test(clean) && /[,，、]/.test(clean))) &&
+      (b.isBold ||
+        (clean.length < 48 && !/(大学|学院|研究所|University|Faculty|Department|Institute|收稿日期|摘\s*要)/i.test(clean) && /[,，、]/.test(clean)) ||
+        // a long author list in light type: names with affiliation markers (ᵃ ᵇ ∗ †), commas / "and", no institution words
+        (clean.length < 600 && (clean.match(/[\u1D43-\u1D5B]/g) || []).length >= 2 && /,|\band\b/.test(clean) && !/(大学|学院|研究所|University|Faculty|Department|Institute|Laboratory|College|School)/i.test(clean))) &&
       !/Corresponding Author|^\d+\./i.test(clean)
     ) {
       type = 'authors';
-    } else if (pageNum === 1 && foundPage1Title && b.y < pageH * 0.44 && b.fontSize >= medianBodySize * 1.45) {
+    } else if (isPageOne && foundPage1Title && b.y < pageH * 0.44 && b.fontSize >= medianBodySize * 1.45) {
       type = 'title';
-    } else if (pageNum === 1 && /^(Abstract|Keywords?|Key\s*words|Tóm\s*tắt|Từ\s*khóa|Summary|Resumen|Zusammenfassung|Résumé)\s*[:：.—-]/i.test(clean)) {
+    } else if (isPageOne && /^(Abstract|Keywords?|Key\s*words|Tóm\s*tắt|Từ\s*khóa|Summary|Resumen|Zusammenfassung|Résumé)\s*[:：.—-]/i.test(clean)) {
       type = 'paragraph';
     } else if (
-      pageNum === 1 &&
+      isPageOne &&
       b.y < pageH * 0.46 &&
       (b.isItalic || /^Corresponding Author:/i.test(clean) || (clean.length < 95 && /(大学|学院|研究所|University|Faculty|Department|Institute)/i.test(clean)))
     ) {
@@ -3184,7 +3195,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       colWidthsPct: b.colWidthsPct || null,
       type,
       refNumber,
-      source: sourceText,
+      // affiliation marker letter glued to the name ("aFaculty ...") -> real superscript "ᵃ Faculty ..."
+      source: type === 'affiliation' && /^[a-d](?=[A-Z])/.test(sourceText) ? `${{ a: 'ᵃ', b: 'ᵇ', c: 'ᶜ', d: 'ᵈ' }[sourceText[0]]} ${sourceText.slice(1)}` : sourceText,
       translated: skipTrans ? sourceText : '',
       isBold: b.isBold,
       isItalic: b.isItalic,
@@ -3407,7 +3419,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
-export const EXTRACT_VERSION = 16;
+export const EXTRACT_VERSION = 17;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null) {
   const pdfjs = await ensurePdfJs();
@@ -3415,7 +3427,7 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
 
   const arrayBuffer = await file.arrayBuffer();
   // Clone bytes before passing to PDF.js worker so the original arrayBuffer remains intact for cloud/IndexedDB storage!
-  const pdf = await pdfjs.getDocument({ data: new Uint8Array(arrayBuffer.slice(0)) }).promise;
+  const pdf = await pdfjs.getDocument({ data: new Uint8Array(arrayBuffer.slice(0)), cMapUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/cmaps/', cMapPacked: true, standardFontDataUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/standard_fonts/' }).promise;
   const maxPages = Math.min(pdf.numPages, 80);
   const RENDER_SCALE = pdf.numPages > 15 ? 1.5 : 1.75;
 
@@ -3592,7 +3604,7 @@ export async function renderOriginalPdfVisualsFromBuffer(arrayBuffer, doc, onPro
   const pdfjs = await ensurePdfJs();
   if (!pdfjs) throw new Error('Không thể tải thư viện PDF.js.');
 
-  const pdf = await pdfjs.getDocument({ data: new Uint8Array(arrayBuffer.slice(0)) }).promise;
+  const pdf = await pdfjs.getDocument({ data: new Uint8Array(arrayBuffer.slice(0)), cMapUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/cmaps/', cMapPacked: true, standardFontDataUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/standard_fonts/' }).promise;
   const maxPages = Math.min(pdf.numPages, 80);
   const RENDER_SCALE = pdf.numPages > 15 ? 1.5 : 1.75;
 

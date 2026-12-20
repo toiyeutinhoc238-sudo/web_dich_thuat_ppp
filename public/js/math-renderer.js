@@ -62,6 +62,30 @@ function fallbackLatexToHtml(tex) {
   return out;
 }
 
+/** Macros papers use without defining them in the text (amsmath / physics / common ML notation). */
+export const KATEX_MACROS = {
+  '\\argmax': '\\operatorname*{arg\\,max}',
+  '\\argmin': '\\operatorname*{arg\\,min}',
+  '\\softmax': '\\operatorname{softmax}',
+  '\\sigmoid': '\\operatorname{sigmoid}',
+  '\\relu': '\\operatorname{ReLU}',
+  '\\Var': '\\operatorname{Var}',
+  '\\Cov': '\\operatorname{Cov}',
+  '\\E': '\\mathbb{E}',
+  '\\Prob': '\\mathbb{P}',
+  '\\R': '\\mathbb{R}',
+  '\\N': '\\mathbb{N}',
+  '\\Z': '\\mathbb{Z}',
+  '\\C': '\\mathbb{C}',
+  '\\norm': '\\left\\lVert #1 \\right\\rVert',
+  '\\abs': '\\left\\lvert #1 \\right\\rvert',
+  '\\inner': '\\left\\langle #1 \\right\\rangle',
+  '\\mat': '\\mathbf{#1}',
+  '\\vect': '\\mathbf{#1}',
+  '\\trans': '^{\\top}',
+  '\\bm': '\\boldsymbol{#1}'
+};
+
 export function renderLatex(tex, displayMode = false) {
   const cleanTex = String(tex || '')
     .trim()
@@ -76,7 +100,8 @@ export function renderLatex(tex, displayMode = false) {
       return window.katex.renderToString(cleanTex, {
         displayMode,
         throwOnError: false,
-        strict: false
+        strict: false,
+        macros: KATEX_MACROS
       });
     } catch {
       // Fallback below

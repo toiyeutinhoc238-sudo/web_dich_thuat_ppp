@@ -56,7 +56,7 @@ export async function extractPdfFile(file) {
   if (!pdfjs) throw new Error('Không thể tải thư viện đọc PDF.');
 
   const arrayBuffer = await file.arrayBuffer();
-  const pdf = await pdfjs.getDocument({ data: arrayBuffer }).promise;
+  const pdf = await pdfjs.getDocument({ data: arrayBuffer, cMapUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/cmaps/', cMapPacked: true, standardFontDataUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/standard_fonts/' }).promise;
   const maxPages = Math.min(pdf.numPages, 80);
   let twoColVotes = 0;
   const pageTexts = [];
