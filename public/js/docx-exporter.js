@@ -1310,7 +1310,9 @@ function renderSingleBlockXml(block, fontName, mediaByBlock, printableTwips, pri
   if (type === 'figure') {
     const figMedia = mediaByBlock.get(`${block.id}:figure`);
     if (!figMedia) return '';
-    const maxW = Math.round(printableEmu * 0.94); // ~15.6 cm
+    // equation images keep their size relative to the text column instead of stretching to the full width
+    const widthFrac = block.isMathImage ? Math.max(0.2, Math.min(0.94, (block.pdfLayout?.wPct || 80) / 88)) : 0.94;
+    const maxW = Math.round(printableEmu * widthFrac); // ~15.6 cm for normal figures
     const maxH = 4320000;                          // 12.0 cm max height so figures never overflow page
     const { cx, cy } = computeImageEmu(figMedia.widthPx, figMedia.heightPx, maxW, maxH, 133);
     const run = makeDrawingRun(figMedia.rId, figMedia.docPrId, `Figure_${figMedia.docPrId}`, cx, cy);

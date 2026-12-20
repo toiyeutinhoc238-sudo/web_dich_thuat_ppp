@@ -494,7 +494,7 @@ function renderBlockInner(block, side) {
   if (block.type === 'figure') {
     const { imageUrl } = getBlockAsset(block);
     if (!imageUrl) return `<div style="font-size:12px;color:var(--text-muted);text-align:center;">[Hình minh họa gốc]</div>`;
-    return `<div class="paper-figure-wrap"><img class="paper-figure-img" data-fig-id="${block.id}" src="${side === 'target' ? getTargetFigureUrl(block, imageUrl) : imageUrl}" alt="Hình minh họa" /></div>`;
+    return `<div class="paper-figure-wrap"><img class="paper-figure-img" data-fig-id="${block.id}" src="${side === 'target' ? getTargetFigureUrl(block, imageUrl) : imageUrl}" alt="Hình minh họa"${mathImgAttrs(block)} /></div>`;
   }
 
   if (block.type === 'masthead') {
@@ -981,6 +981,13 @@ function renderPaperTableHtml(tbl, glossary = [], highlightGlossary = false) {
   return `<div class="paper-table-wrap"><table class="paper-table"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table></div>`;
 }
 
+/** Equation images keep the size they have on the original page (relative to the text column) instead of stretching to the full width. */
+function mathImgAttrs(block) {
+  if (!block.isMathImage) return '';
+  const w = Math.max(18, Math.min(100, Math.round((block.pdfLayout?.wPct || 80) / 0.88)));
+  return ` style="width:${w}%;max-width:100%;max-height:none"`;
+}
+
 function buildPaperBlockInnerHtml(block, glossary = [], highlightGlossary = true) {
   const val = block.translated || block.source;
   const { imageUrl, logoUrl } = getBlockAsset(block);
@@ -990,7 +997,7 @@ function buildPaperBlockInnerHtml(block, glossary = [], highlightGlossary = true
   }
   if (block.type === 'figure') {
     if (!imageUrl) return '';
-    return `<div class="paper-figure-wrap"><img class="paper-figure-img" data-fig-id="${block.id}" src="${getTargetFigureUrl(block, imageUrl)}" alt="Hình minh họa" /></div>`;
+    return `<div class="paper-figure-wrap"><img class="paper-figure-img" data-fig-id="${block.id}" src="${getTargetFigureUrl(block, imageUrl)}" alt="${block.isMathImage ? 'Công thức' : 'Hình minh họa'}"${mathImgAttrs(block)} /></div>`;
   }
   if (block.type === 'table') {
     return renderPaperTableHtml(val, glossary, highlightGlossary);

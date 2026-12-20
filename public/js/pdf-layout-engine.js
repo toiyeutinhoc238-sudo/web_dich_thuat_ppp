@@ -380,6 +380,25 @@ function sampleBgSaturation(pagePixels, canvasW, canvasH, x, y, w, h) {
  * Finds exact gridline positions (row Y lines & column X lines) inside a bordered table bounding box
  * so we reconstruct a 100% REAL native HTML <table> instead of floating boxes!
  */
+const SUB_MAP = Object.fromEntries(
+  Object.entries({ '0': '\u2080', '1': '\u2081', '2': '\u2082', '3': '\u2083', '4': '\u2084', '5': '\u2085', '6': '\u2086', '7': '\u2087', '8': '\u2088', '9': '\u2089', '+': '\u208A', '\u2212': '\u208B', '-': '\u208B', '=': '\u208C', '(': '\u208D', ')': '\u208E', a: '\u2090', e: '\u2091', h: '\u2095', i: '\u1D62', j: '\u2C7C', k: '\u2096', l: '\u2097', m: '\u2098', n: '\u2099', o: '\u2092', p: '\u209A', r: '\u1D63', s: '\u209B', t: '\u209C', u: '\u1D64', v: '\u1D65', x: '\u2093', '\u03B2': '\u1D66', '\u03B3': '\u1D67', '\u03C1': '\u1D68', '\u03C6': '\u1D69', '\u03C7': '\u1D6A', ' ': ' ' })
+);
+const SUP_MAP = Object.fromEntries(
+  Object.entries({ '0': '\u2070', '1': '\u00B9', '2': '\u00B2', '3': '\u00B3', '4': '\u2074', '5': '\u2075', '6': '\u2076', '7': '\u2077', '8': '\u2078', '9': '\u2079', '+': '\u207A', '\u2212': '\u207B', '-': '\u207B', '=': '\u207C', '(': '\u207D', ')': '\u207E', a: '\u1D43', b: '\u1D47', c: '\u1D9C', d: '\u1D48', e: '\u1D49', f: '\u1DA0', g: '\u1D4D', h: '\u02B0', i: '\u2071', j: '\u02B2', k: '\u1D4F', l: '\u02E1', m: '\u1D50', n: '\u207F', o: '\u1D52', p: '\u1D56', r: '\u02B3', s: '\u02E2', t: '\u1D57', u: '\u1D58', v: '\u1D5B', w: '\u02B7', x: '\u02E3', y: '\u02B8', z: '\u1DBB', ' ': ' ' })
+);
+/** Inline sub/superscript text (e.g. the k in s_k) as Unicode sub/superscript characters; unchanged when a character has no such form. */
+function toScriptText(str, role) {
+  const map = role === 'sub' ? SUB_MAP : SUP_MAP;
+  const base = String(str).normalize('NFKC');
+  let out = '';
+  for (const ch of base) {
+    const m = map[ch] || map[ch.toLowerCase()];
+    if (!m) return str;
+    out += m;
+  }
+  return out;
+}
+
 /**
  * Finds thin horizontal rules (table borders / booktabs lines) between y0 and y1.
  * Returns [{x0,x1,y0,y1}] sorted by y. Several rules can share a row (two tables side by side).
@@ -1611,6 +1630,22 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     let matchedLine = null;
     for (let i = lines.length - 1; i >= Math.max(0, lines.length - 36); i--) {
       const ln = lines[i];
+      // Math sub/superscripts (the k in s_k, "retro" in tau_retro): small, right behind a larger glyph, vertically inside the line box
+      if (!isTinySup && !item.isBulletGlyph && !ln.startsWithBulletGlyphOnly && ln.totalChars > 0) {
+        const lnFs = ln.fontSizeSum / Math.max(1, ln.totalChars);
+        if (lnFs > 0 && item.fontSize <= lnFs * 0.84 && item.fontSize >= lnFs * 0.4) {
+          const cy = (item.y + item.bottom) / 2;
+          if (cy >= ln.y - lnFs * 0.35 && cy <= ln.bottom + lnFs * 0.35) {
+            const base = ln.items.find(
+              (it) => (it.fontSize >= item.fontSize * 1.15 || (it.fontSize <= lnFs * 0.86 && it.fontSize >= item.fontSize * 0.85)) && item.x - it.right >= -2 && item.x - it.right <= Math.max(2.5, lnFs * 0.5) && Math.abs(it.y - item.y) <= lnFs * 0.9
+            );
+            if (base) {
+              matchedLine = ln;
+              break;
+            }
+          }
+        }
+      }
       const isBulletAttach = item.isBulletGlyph || ln.startsWithBulletGlyphOnly;
       const yTol =
         (isTinySup && item.fontSize < ln.fontSize * 0.88) || isBulletAttach
@@ -1744,6 +1779,25 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
   // Assemble each line's items strictly left-to-right (so inline superscripts land right beside each author name!)
   for (const ln of lines) {
     ln.items.sort((a, b) => a.x - b.x);
+    {
+      const fsMain = Math.max(...ln.items.map((it) => it.fontSize || 0));
+      const mains = ln.items.filter((it) => it.fontSize >= fsMain * 0.9 && it.str.trim());
+      if (mains.length && ln.items.length > 1) {
+        const cs = mains.map((it) => (it.y + it.bottom) / 2).sort((a, b) => a - b);
+        const cyMain = cs[Math.floor(cs.length / 2)];
+        ln.items = ln.items.map((it, idx) => {
+          if (it.fontSize > fsMain * 0.86 || it.isBulletGlyph || SUP_TOKEN_RE.test(it.str.trim()) || !it.str.trim()) return it;
+          if (idx === 0) return it;
+          const prev = ln.items[idx - 1];
+          if (it.x - prev.right > Math.max(2.5, fsMain * 0.5)) return it; // not glued to a base glyph
+          const cy = (it.y + it.bottom) / 2;
+          const role = cy > cyMain + fsMain * 0.15 ? 'sub' : cy < cyMain - fsMain * 0.2 ? 'sup' : null;
+          if (!role) return it;
+          const conv = toScriptText(it.str, role);
+          return conv === it.str ? it : { ...it, str: conv };
+        });
+      }
+    }
     let built = '';
     let prevIt = null;
     for (const it of ln.items) {
@@ -1860,6 +1914,98 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       native.grid.forEach((ln) => shadedNativeLines.add(ln));
     } else {
       bodyFigureRegions.push(st);
+    }
+  }
+
+  // Step 2c: numbered display equations "(1)", "(2)" at the right edge of a column: fractions, braces and stacked terms cannot be
+  // linearised into text, so the whole equation (with its number) is cropped as a crisp image and is never translated.
+  {
+    // the running footer starts at its separator rule: nothing below it belongs to an equation
+    const footRule = findHorizontalRules(pagePixels, pageW, pageH, pageH * 0.88, pageH * 0.985, pageW * 0.5)[0];
+    const footY = footRule ? footRule.y0 : pageH * 0.965;
+    const eqNums = [];
+    for (const ln of lines) {
+      if (ln.y <= pageH * 0.06 || ln.bottom >= pageH * 0.94) continue;
+      if (/^[.,;]?\s*\(\d{1,3}[a-z]?\)$/.test(ln.text.trim()) && ln.width < pageW * 0.1) {
+        eqNums.push({ num: ln, host: ln });
+        continue;
+      }
+      // number glued to the end of an equation line: last item "(n)" in body-size type, on a line that contains math
+      const its = [...ln.items].sort((a, b) => a.x - b.x);
+      const last = its[its.length - 1];
+      const prev = its[its.length - 2];
+      const mainFs = Math.max(...its.map((it) => it.fontSize || 0));
+      const tailM = last ? /[.,;]?\s*(\(\d{1,3}[a-z]?\))$/.exec(last.str.trim()) : null;
+      if (tailM && prev && (last.fontSize || 0) >= mainFs * 0.9 && last.x - prev.right >= Math.max(mainFs * 0.25, 3) && /[=<>\u2264\u2265\u2208\u2211\u222B\u00B1\u00D7\u2225\u2223]|[\u{1D400}-\u{1D7FF}]|[\u0370-\u03FF]/u.test(ln.text)) {
+        const frac = tailM[1].length / Math.max(1, last.str.trim().length);
+        const nx = last.right - (last.right - last.x) * frac;
+        eqNums.push({ num: { text: tailM[1], x: nx, right: last.right, y: ln.y, bottom: ln.bottom, width: last.right - nx, height: ln.height, fontSize: mainFs }, host: ln });
+      }
+    }
+    for (const { num, host } of eqNums) {
+      const fs = Math.max(num.fontSize || 10, 8);
+      // the column this number closes: neighbouring lines reaching the same right edge
+      const colMates = lines.filter((l) => l !== host && Math.abs(l.right - num.right) <= 8 && l.width > pageW * 0.25 && Math.abs(l.y - num.y) < fs * 14);
+      if (colMates.length < 2) continue;
+      const colLeft = Math.min(...colMates.map((l) => l.x));
+      const colW = num.right - colLeft;
+      if (colW < pageW * 0.25) continue;
+      const band = lines.filter((l) => {
+        if (l === host) return true;
+        const cy = l.y + l.height / 2;
+        if (Math.abs(cy - (num.y + num.height / 2)) > fs * 9) return false;
+        if (l.x < colLeft - 6 || l.right > num.right + 6) return false;
+        if (cy >= footY) return false;
+        if (Math.abs(l.x - colLeft) <= Math.max(4, colW * 0.02)) return false; // flush-left lines are body text; equations are centred / indented
+        return l.width <= colW * 0.82; // full-width lines are prose, not part of the equation
+      });
+      // keep only the contiguous cluster around the number (gaps larger than 1.8 lines end the equation)
+      band.sort((a, b) => a.y - b.y);
+      const numIdx = band.indexOf(host);
+      let lo = numIdx;
+      let hi = numIdx;
+      while (lo > 0 && band[lo].y - band[lo - 1].bottom <= fs * 1.8) lo--;
+      while (hi < band.length - 1 && band[hi + 1].y - band[hi].bottom <= fs * 1.8) hi++;
+      const grp = band.slice(lo, hi + 1);
+      if (grp.length < 2 && !(host !== num)) continue;
+      const region = {
+        x: Math.max(0, Math.min(...grp.map((l) => l.x)) - 4),
+        right: Math.min(pageW, num.right + 4),
+        y: Math.max(0, Math.min(...grp.map((l) => l.y)) - 4),
+        bottom: Math.min(footY - 2, Math.max(...grp.map((l) => l.bottom)) + 4)
+      };
+      // never overlap the neighbouring body lines (their descenders / ascenders stay out of the crop)
+      for (const l of lines) {
+        if (grp.includes(l) || l.right < region.x || l.x > region.right) continue;
+        if (l.bottom <= region.y + 6 && l.bottom > region.y - 2) region.y = Math.max(region.y, l.bottom + 1);
+        if (l.y >= region.bottom - 6 && l.y < region.bottom + 2) region.bottom = Math.min(region.bottom, l.y - 1);
+      }
+      region.w = region.right - region.x;
+      region.h = region.bottom - region.y;
+      if (region.h < fs * 1.4 || region.h > pageH * 0.3) continue;
+      if (bodyFigureRegions.some((r) => Math.min(r.bottom, region.bottom) - Math.max(r.y, region.y) > 6 && Math.min(r.right, region.right) - Math.max(r.x, region.x) > 20)) continue;
+      bodyFigureRegions.push({ ...region, isShadedTable: true, isMath: true });
+    }
+  }
+
+  // Step 2d: ruled "Algorithm N" boxes (pseudo-code full of sub/superscripts and operators): top rule, title, rule, steps, bottom rule
+  {
+    const footRule2 = findHorizontalRules(pagePixels, pageW, pageH, pageH * 0.88, pageH * 0.985, pageW * 0.5)[0];
+    const footY2 = footRule2 ? footRule2.y0 : pageH * 0.965;
+    for (const cap of lines.filter((l) => /^Algorithm\s+\d+\b/.test(l.text.trim()) && l.width < pageW * 0.95 && l.y > pageH * 0.04)) {
+      const fs = Math.max(cap.fontSize || 10, 8);
+      const rules = findHorizontalRules(pagePixels, pageW, pageH, Math.max(0, cap.y - fs * 3), Math.min(footY2, cap.bottom + pageH * 0.75), pageW * 0.25);
+      const top = [...rules].reverse().find((r) => r.y1 <= cap.y + 3 && cap.y - r.y1 <= fs * 2.5 && r.x0 <= cap.x + 6 && r.x1 >= cap.x);
+      if (!top) continue;
+      const below = rules.filter((r) => r.y0 > cap.bottom - 3 && r.x0 >= top.x0 - pageW * 0.04 && r.x1 <= top.x1 + pageW * 0.04);
+      const second = below[0];
+      const bottomRule = below[1];
+      if (!second || second.y0 - cap.bottom > fs * 2.5 || !bottomRule || bottomRule.y0 - second.y1 > pageH * 0.7) continue;
+      const region = { x: Math.max(0, top.x0 - 3), right: Math.min(pageW, top.x1 + 3), y: Math.max(0, top.y0 - 2), bottom: Math.min(footY2 - 2, bottomRule.y1 + 2) };
+      region.w = region.right - region.x;
+      region.h = region.bottom - region.y;
+      if (bodyFigureRegions.some((r) => Math.min(r.bottom, region.bottom) - Math.max(r.y, region.y) > 6 && Math.min(r.right, region.right) - Math.max(r.x, region.x) > 20)) continue;
+      bodyFigureRegions.push({ ...region, isShadedTable: true, isMath: true });
     }
   }
 
@@ -2827,8 +2973,9 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         source: '',
         translated: '',
         imageUrl: dataUrl,
-        figTexts: figTexts.length ? figTexts : undefined,
-        isTableImage: fig.isShadedTable ? true : undefined,
+        figTexts: figTexts.length && !fig.isMath ? figTexts : undefined,
+        isTableImage: fig.isShadedTable && !fig.isMath ? true : undefined,
+        isMathImage: fig.isMath ? true : undefined,
         bbox: { x: fig.x, y: cropY, w: fig.w, h: cropH }
       });
     }
@@ -3064,6 +3211,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     imageUrl: it.imageUrl || undefined,
     figTexts: it.figTexts || undefined,
     isTableImage: it.isTableImage || undefined,
+    isMathImage: it.isMathImage || undefined,
+    figOcr: it.isMathImage ? true : undefined,
     logoUrl: it.logoUrl || undefined,
     source: it.source,
     translated: it.translated,
@@ -3122,7 +3271,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
-export const EXTRACT_VERSION = 13;
+export const EXTRACT_VERSION = 14;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null) {
   const pdfjs = await ensurePdfJs();
