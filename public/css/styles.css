@@ -3521,3 +3521,9 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
 .popover-dict-tr { margin-top: 3px; font-weight: 600; }
 .popover-dict-syn { margin-top: 2px; opacity: .8; }
 .popover-dict-src { display: inline-block; margin-top: 4px; font-size: .85em; opacity: .7; color: inherit; }
+
+/* Layout AI selector in the upload dialog */
+.layout-ai-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 12px 0 4px; font-size: .85rem; }
+.layout-ai-row label { display: block; flex: 1; line-height: 1.35; }
+.layout-ai-hint { display: block; opacity: .7; font-size: .85em; font-weight: 400; }
+.layout-ai-row select { flex: none; max-width: 210px; }

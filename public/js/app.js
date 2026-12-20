@@ -3,6 +3,7 @@ import { syncAdminButton } from './admin.js';
 import { escapeHtml, renderLatex, renderRichAcademicText } from './math-renderer.js';
 import { lookupTerm } from './wikimedia.mjs';
 import { lookupWord } from './dictionary.mjs';
+import { createLayoutProvider, getLayoutAiMode, setLayoutAiMode } from './layout-ai.js';
 import { prefetchLookups } from './lookup-prefetch.mjs';
 import { detectLanguageFromBlocks } from './lang-detect.js';
 import { extractDocxFile } from './doc-extractor.js';
@@ -2129,6 +2130,20 @@ async function translateBlocksProgressively(blocks, options, onProgress = null) 
  * Saved PDF documents keep the text blocks extracted by the version that created them. When the extractor has improved
  * and the original PDF is still stored, re-extract it before translating so the fixes (columns, accents, headers...) apply.
  */
+/** Options for the PDF engine: the layout-AI page detector when it is enabled and available (status text goes to the loader). */
+async function pdfExtractOptions() {
+  try {
+    const provider = await createLayoutProvider({
+      onStatus: (t) => {
+        if (t && els.loaderSubtitle) els.loaderSubtitle.textContent = t;
+      }
+    });
+    return provider ? { layoutProvider: provider } : {};
+  } catch {
+    return {};
+  }
+}
+
 async function refreshOutdatedPdfExtraction(doc) {
   try {
     if (!doc?.id || !isPdfDoc(doc) || !doc.sourceMeta?.hasOriginalPdf) return;
@@ -2137,7 +2152,7 @@ async function refreshOutdatedPdfExtraction(doc) {
     if (!buf || buf.byteLength === 0) return;
     els.loaderSubtitle.textContent = 'Đang trích xuất lại tài liệu bằng bộ đọc PDF mới nhất...';
     const file = new File([buf], doc.sourceMeta.fileName || 'document.pdf', { type: 'application/pdf' });
-    const pdfData = await extractPdfWithVisualLayout(file);
+    const pdfData = await extractPdfWithVisualLayout(file, null, await pdfExtractOptions());
     const { leanBlocks, assetsMap } = extractAndStripPdfAssets(pdfData.blocks);
     doc.blocks = leanBlocks;
     doc.title = pdfData.title || doc.title;
@@ -2233,9 +2248,14 @@ async function handleFileUpload(file) {
       async () => {
         if (isPdf) {
           try {
-            const pdfData = await extractPdfWithVisualLayout(file, (p, total) => {
-              els.loaderSubtitle.textContent = `Đang trích xuất bố cục, hình ảnh & bảng biểu trang ${p}/${total}...`;
-            });
+            const extractOpts = await pdfExtractOptions();
+            const pdfData = await extractPdfWithVisualLayout(
+              file,
+              (p, total) => {
+                els.loaderSubtitle.textContent = `Đang trích xuất bố cục, hình ảnh & bảng biểu trang ${p}/${total}${extractOpts.layoutProvider ? ' (có AI bố cục)' : ''}...`;
+              },
+              extractOpts
+            );
             extractedVisualPages = pdfData.visualPages;
             extractedPdfBytes = pdfData.pdfBytes;
             // Keep cropped PNG figures/logos scoped cleanly to this uploaded document (zero cross-doc collisions!)
@@ -3081,6 +3101,12 @@ function bindEvents() {
   els.uploadModal.addEventListener('click', (e) => {
     if (e.target === els.uploadModal) els.uploadModal.classList.add('hidden');
   });
+
+  const layoutAiSelect = document.getElementById('layoutAiSelect');
+  if (layoutAiSelect) {
+    layoutAiSelect.value = getLayoutAiMode();
+    layoutAiSelect.addEventListener('change', () => setLayoutAiMode(layoutAiSelect.value));
+  }
 
   els.modalDropzone.addEventListener('click', () => {
     if (!requireAuth('chọn tài liệu từ máy tính để dịch', () => openUploadModalGuarded())) return;

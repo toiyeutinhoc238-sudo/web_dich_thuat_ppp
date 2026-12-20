@@ -1417,7 +1417,7 @@ function nfcDeep(v) {
   return v;
 }
 
-function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas, pagePixels, imageRegions, initialInRefs, docTag = '', totalPages = 1) {
+function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas, pagePixels, imageRegions, initialInRefs, docTag = '', totalPages = 1, aiLayout = null) {
   textContent = { ...textContent, items: fixZeroWidthGlyphs(textContent.items) };
   const pageW = Math.round(viewport.width);
   const pageH = Math.round(viewport.height);
@@ -2097,6 +2097,116 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     }
   }
 
+  // Step 2e: boxes from the layout AI (see layout-ai.js) complete / correct the rule-based detections above:
+  //  - a figure box that no region covers becomes a figure; several fragments inside one figure box merge into it
+  //  - a display-formula box (plus its equation-number box) that no math region covers becomes a formula picture
+  {
+    const boxes = Array.isArray(aiLayout) ? aiLayout : [];
+    const area = (o) => Math.max(0, o.right - o.x) * Math.max(0, o.bottom - o.y);
+    const inter = (a, b) => Math.max(0, Math.min(a.right, b.right) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.y, b.y));
+    const toReg = (d, pad = 2) => {
+      const x = Math.max(0, d.x0 - pad);
+      const y = Math.max(0, d.y0 - pad);
+      const right = Math.min(pageW, d.x1 + pad);
+      const bottom = Math.min(pageH, d.y1 + pad);
+      return { x, y, right, bottom, w: right - x, h: bottom - y };
+    };
+    const linesIn = (reg, margin = 0) => lines.filter((ln) => {
+      const cx = ln.x + ln.width / 2;
+      const cy = ln.y + ln.height / 2;
+      return cx >= reg.x - margin && cx <= reg.right + margin && cy >= reg.y - margin && cy <= reg.bottom + margin;
+    });
+    const isProse = (ln) => ln.text.length >= 50 && (ln.text.match(/\p{L}{4,}/gu) || []).length >= 8;
+    // share of the region's pixels that are ink but NOT part of a text line: strokes, bars, markers, picture content
+    const inkOutsideText = (reg, inLines) => {
+      let total = 0;
+      let ink = 0;
+      const boxes2 = inLines.map((ln) => ({ x: ln.x - 3, r: ln.right + 3, y: ln.y - 3, b: ln.bottom + 3 }));
+      for (let y = Math.floor(reg.y); y < reg.bottom; y += 2) {
+        for (let x = Math.floor(reg.x); x < reg.right; x += 2) {
+          if (boxes2.some((b) => x >= b.x && x <= b.r && y >= b.y && y <= b.b)) continue;
+          total++;
+          if (getPixelLuma(pagePixels, pageW, x, y) < 200) ink++;
+        }
+      }
+      return total ? ink / total : 0;
+    };
+    const aiHeaderY = pageH * 0.045;
+    const aiFooterY = pageH * 0.955;
+
+    for (const d of boxes.filter((b) => b.cls === 'figure' && b.score >= 0.55)) {
+      const reg = toReg(d);
+      if (reg.w < 58 || reg.h < 58 || reg.y < aiHeaderY || reg.bottom > aiFooterY) continue;
+      // a caption INSIDE the box means it spans more than one figure (the caption of the upper one sits between them): never merge those
+      if (linesIn(reg).some((ln) => FIG_CAPTION_RE.test(ln.text) || TABLE_CAPTION_RE.test(ln.text))) continue;
+      // two captions side by side right under the box = two figures next to each other, however the AI boxed them
+      if (lines.filter((ln) => FIG_CAPTION_RE.test(ln.text) && ln.y >= reg.bottom - 6 && ln.y <= reg.bottom + pageH * 0.08 && ln.x >= reg.x - 6 && ln.x <= reg.right).length >= 2) continue;
+      const cover = bodyFigureRegions.filter((o) => !o.isMath && !o.isAlgorithm && inter(o, reg) > 0.25 * Math.min(area(o), area(reg)));
+      if (!cover.length) {
+        const inLines = linesIn(reg);
+        if (inLines.filter(isProse).length >= 2) continue; // a text block mistaken for a picture
+        // a tinted callout / text box: real text on a coloured background is kept as translatable text, not turned into a picture
+        if (inLines.length >= 3 && inLines.filter((ln) => (ln.bgSat || 0) >= 14).length >= inLines.length * 0.5) continue;
+        // only text, no drawing at all (a pull-quote set in big type): it stays translatable text
+        if (inLines.length >= 2 && inkOutsideText(reg, inLines) < 0.004) continue;
+        // dense running words (a pull-quote with a decorative mark): lots of the box is text made of word groups, not axis labels / legends
+        {
+          const chars = inLines.reduce((a, ln) => a + ln.text.length, 0);
+          const wordsAvg = inLines.reduce((a, ln) => a + (ln.text.match(/\p{L}{2,}/gu) || []).length, 0) / inLines.length;
+          const textArea = inLines.reduce((a, ln) => a + ln.width * ln.height, 0);
+          if (inLines.length >= 4 && chars >= 70 && wordsAvg >= 2.2 && textArea >= 0.18 * area(reg)) continue;
+        }
+        bodyFigureRegions.push(reg);
+      } else if (cover.length >= 2 && cover.every((o) => inter(o, reg) >= 0.6 * area(o)) && area(reg) < pageW * pageH * 0.7 && !linesIn(reg).some((ln) => ln.text.length > 60 && isProse(ln)) && !(linesIn(reg).length >= 3 && linesIn(reg).filter((ln) => (ln.bgSat || 0) >= 14).length >= linesIn(reg).length * 0.5)) {
+        // fragments of one figure: replace them with the whole
+        for (const o of cover) bodyFigureRegions.splice(bodyFigureRegions.indexOf(o), 1);
+        bodyFigureRegions.push(reg);
+      } else if (cover.length === 1 && !cover[0].isShadedTable && inter(cover[0], reg) >= 0.9 * area(cover[0]) && area(reg) > 1.2 * area(cover[0])) {
+        // the heuristic found only the picture; the AI's figure also holds its legend / panel labels
+        const extra = linesIn(reg).filter((ln) => !(ln.x >= cover[0].x - 2 && ln.right <= cover[0].right + 2 && ln.y >= cover[0].y - 2 && ln.bottom <= cover[0].bottom + 2));
+        const tinted = extra.length >= 2 && extra.filter((ln) => (ln.bgSat || 0) >= 14).length >= extra.length * 0.5;
+        // legend / panel labels are short: a long sentence among them means the AI box also holds ordinary text
+        const wordy = extra.some((ln) => ln.text.length > 46);
+        if (!tinted && !wordy && !extra.some(isProse) && !extra.some((ln) => FIG_CAPTION_RE.test(ln.text) || TABLE_CAPTION_RE.test(ln.text))) {
+          Object.assign(cover[0], { x: reg.x, y: reg.y, right: reg.right, bottom: reg.bottom, w: reg.w, h: reg.h });
+        }
+      }
+    }
+
+    for (const d of boxes.filter((b) => b.cls === 'formula' && b.score >= 0.6)) {
+      let reg = toReg(d, 3);
+      if (reg.w < 40 || reg.h < 10 || reg.y < aiHeaderY || reg.bottom > aiFooterY) continue;
+      // the equation number box sitting at the right of the formula, on the same rows
+      const cap = boxes
+        .filter((b) => b.cls === 'formula_caption' && b.score >= 0.5 && b.x0 >= d.x1 - 6 && Math.min(b.y1, d.y1) - Math.max(b.y0, d.y0) > 0.4 * Math.min(b.y1 - b.y0, d.y1 - d.y0))
+        .sort((a, b) => a.x0 - b.x0)[0];
+      let eqNo;
+      if (cap) {
+        const capReg = toReg(cap, 3);
+        const txt = linesIn(capReg).map((ln) => ln.text).join(' ');
+        eqNo = (/\((\d{1,3}[a-z]?)\)/.exec(txt) || [])[1];
+        reg = { x: Math.min(reg.x, capReg.x), y: Math.min(reg.y, capReg.y), right: Math.max(reg.right, capReg.right), bottom: Math.max(reg.bottom, capReg.bottom), w: 0, h: 0 };
+        reg.w = reg.right - reg.x;
+        reg.h = reg.bottom - reg.y;
+      }
+      const cover = bodyFigureRegions.filter((o) => inter(o, reg) > 0.25 * Math.min(area(o), area(reg)));
+      if (cover.some((o) => !o.isMath)) continue; // inside a figure / table already
+      const inside = linesIn(reg);
+      if (inside.some(isProse) || (inside.map((ln) => ln.text).join(' ').match(/\p{L}{5,}/gu) || []).length > 6) continue; // prose, not a display formula
+      if (cover.length) {
+        // an existing formula picture: keep it unless the AI's box is clearly the more complete one
+        const o = cover[0];
+        if (cover.length === 1 && inter(o, reg) >= 0.9 * area(o) && area(reg) > 1.4 * area(o)) {
+          Object.assign(o, { x: reg.x, y: reg.y, right: reg.right, bottom: reg.bottom, w: reg.w, h: reg.h });
+          if (eqNo && !o.eqNo) o.eqNo = eqNo;
+        }
+        continue;
+      }
+      const hint = inside.filter((ln) => !(cap && ln.x >= toReg(cap, 3).x)).map((ln) => ln.text).join(' ').replace(/\s*\(\d{1,3}[a-z]?\)\s*$/, '');
+      bodyFigureRegions.push({ ...reg, isShadedTable: true, isMath: true, eqNo, mathHint: hint, fromAi: true });
+    }
+  }
+
   // Filter out ONLY lines sitting inside detected figures / cropped shaded tables (NEVER delete yellow-highlighted prose!)
   const cleanLines = lines.filter((ln) => {
     if (shadedNativeLines.has(ln)) return false;
@@ -2352,6 +2462,28 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     if (taken) continue;
     bodyFigureRegions.push({ ...region, isShadedTable: true, isRuleTable: true });
     for (const ln of insideLines) consumedTableLines.add(ln);
+  }
+
+  // Layout AI: a table box that neither the native-grid nor the rule-based detection claimed is kept as a pixel-exact table picture
+  if (Array.isArray(aiLayout)) {
+    for (const d of aiLayout.filter((b) => b.cls === 'table' && b.score >= 0.7)) {
+      const region = { x: Math.max(0, d.x0 - 3), right: Math.min(pageW, d.x1 + 3), y: Math.max(0, d.y0 - 3), bottom: Math.min(pageH, d.y1 + 3) };
+      region.w = region.right - region.x;
+      region.h = region.bottom - region.y;
+      if (region.w < pageW * 0.2 || region.h < 40 || region.y < pageH * 0.045 || region.bottom > pageH * 0.955) continue;
+      const taken = [...bodyFigureRegions, ...nativeTableBlocks].some(
+        (r) => Math.min(r.bottom, region.bottom) - Math.max(r.y, region.y) > region.h * 0.3 && Math.min(r.right, region.right) - Math.max(r.x, region.x) > region.w * 0.3
+      );
+      if (taken) continue;
+      const insideLines = cleanLines.filter((ln) => {
+        const cx = ln.x + ln.width / 2;
+        const cy = ln.y + ln.height / 2;
+        return cx >= region.x && cx <= region.right && cy >= region.y && cy <= region.bottom && ln.text.trim() && !consumedTableLines.has(ln);
+      });
+      if (insideLines.length < 4 || insideLines.some((ln) => TABLE_CAPTION_RE.test(ln.text) || FIG_CAPTION_RE.test(ln.text))) continue;
+      bodyFigureRegions.push({ ...region, isShadedTable: true, isRuleTable: true, fromAi: true });
+      for (const ln of insideLines) consumedTableLines.add(ln);
+    }
   }
 
   // Remaining non-table lines for prose, headings, bullets, captions & references
@@ -3158,9 +3290,13 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     .filter((g) => g.text.length > 35 && !g.isBold)
     .map((g) => g.fontSize)
     .sort((a, b) => a - b);
-  const medianBodySize = bodyFontSizes.length
+  const medianBodySize = bodyFontSizes.length >= 3
     ? bodyFontSizes[Math.floor(bodyFontSizes.length / 2)]
-    : Math.max(12, viewport.scale * 10);
+    : (() => {
+        // almost no running text left on this page (a heading above a big figure): the type size of the page's own lines is the reference
+        const all = lines.filter((ln) => ln.text.trim().length > 3).map((ln) => ln.fontSize).sort((a, b) => a - b);
+        return all.length >= 5 ? all[Math.floor(all.length / 2)] : bodyFontSizes.length ? bodyFontSizes[Math.floor(bodyFontSizes.length / 2)] : Math.max(12, viewport.scale * 10);
+      })();
 
   // Text blocks (Titles, Tags, Authors, Affiliations, Headings, Paragraphs, Bullets, Captions, References)
   let foundPage1Title = false;
@@ -3478,9 +3614,9 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
-export const EXTRACT_VERSION = 20;
+export const EXTRACT_VERSION = 21;
 
-export async function extractPdfWithVisualLayout(file, onProgress = null) {
+export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();
   if (!pdfjs) throw new Error('Không thể tải thư viện PDF.js.');
 
@@ -3499,6 +3635,7 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
   let serifChars = 0;
   let sansChars = 0;
   const bands = {};
+  let aiPages = 0;
 
   for (let p = 1; p <= maxPages; p++) {
     if (onProgress) onProgress(p, maxPages);
@@ -3527,6 +3664,16 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
       else sansChars += item.str.length;
     }
 
+    // layout AI boxes for this page (null when the AI is off / unavailable / failed)
+    let aiLayout = null;
+    if (options && typeof options.layoutProvider === 'function') {
+      try {
+        aiLayout = await options.layoutProvider(canvas, p);
+        if (aiLayout) aiPages++;
+      } catch {
+        aiLayout = null;
+      }
+    }
     const { blocks, isTwoCol, colCount, inReferences, pageMeta } = extractPageSemanticMirror(
       page,
       textContent,
@@ -3537,7 +3684,8 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
       imageRegions,
       inRefs,
       docTag,
-      maxPages
+      maxPages,
+      aiLayout
     );
     inRefs = inReferences;
     if ((colCount || (isTwoCol ? 2 : 1)) > maxDocCols) {
@@ -3627,6 +3775,7 @@ export async function extractPdfWithVisualLayout(file, onProgress = null) {
     sourceType,
     sourceMeta: {
       extractVersion: EXTRACT_VERSION,
+      layoutAi: aiPages > 0,
       fileName: file.name,
       pages: pdf.numPages,
       renderedPages: maxPages,
