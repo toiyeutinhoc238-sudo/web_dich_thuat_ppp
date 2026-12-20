@@ -235,7 +235,86 @@ function wrapLines(ctx, text, maxW) {
   return lines;
 }
 
-export async function composeTranslatedFigure(imageUrl, figTexts, fontFamily = 'Arial, "Segoe UI", sans-serif') {
+/**
+ * Table images: labels may use the free space up to the neighbouring cell, keep the column's alignment (left or centred),
+ * and share one font size per column so the table stays tidy after translation.
+ */
+function drawTableLabels(ctx, prepared, allTexts, W, fontFamily) {
+  const tol = Math.max(6, W * 0.012);
+  const boxes = allTexts.map((f) => ({ ref: f, x0: f.x, x1: f.x + f.w, y0: f.y, y1: f.y + f.h, cx: f.x + f.w / 2 }));
+  const info = prepared.map((p) => {
+    const { f, x0, y0, x1, y1 } = p;
+    const cx = (x0 + x1) / 2;
+    const boxW = Math.max(8, x1 - x0);
+    const boxH = Math.max(8, y1 - y0);
+    const baseFs = Math.max(6, f.fs || boxH * 0.8);
+    let leftCount = 0;
+    let centerCount = 0;
+    for (const b of boxes) {
+      if (Math.abs(b.x0 - x0) <= tol) leftCount++;
+      if (Math.abs(b.cx - cx) <= tol) centerCount++;
+    }
+    const multiLine = boxH > baseFs * 1.9;
+    const align = f.align === 'left' && multiLine ? 'left' : leftCount > centerCount ? 'left' : 'center';
+    let rn = W - 2;
+    let ln = 2;
+    for (const b of boxes) {
+      if (b.ref === f) continue;
+      const ov = Math.min(b.y1, y1) - Math.max(b.y0, y0);
+      if (ov < 0.4 * Math.min(y1 - y0, b.y1 - b.y0)) continue;
+      if (b.x0 >= x1 - 2) rn = Math.min(rn, b.x0);
+      else if (b.x1 <= x0 + 2) ln = Math.max(ln, b.x1);
+    }
+    const gap = baseFs * 0.3;
+    let maxW;
+    if (multiLine) maxW = boxW + 2;
+    else if (align === 'left') maxW = Math.max(boxW + 2, rn - x0 - gap);
+    else maxW = Math.max(boxW + 2, 2 * Math.min(cx - ln - gap / 2, rn - cx - gap / 2));
+    const anchor = align === 'left' ? x0 : cx;
+    return { p, f, x0, y0, x1, y1, cx, boxW, boxH, baseFs, align, maxW: Math.min(maxW, W - 4), anchor, multiLine, weight: f.bold ? 'bold ' : '', style: f.italic ? 'italic ' : '' };
+  });
+  const fitFs = (it, startFs) => {
+    let fs = startFs;
+    let lines = [];
+    const minFs = it.baseFs * 0.55;
+    for (;;) {
+      ctx.font = `${it.style}${it.weight}${fs}px ${fontFamily}`;
+      lines = wrapLines(ctx, it.f.translated, it.maxW);
+      const lineH = fs * 1.14;
+      const fits = lines.length * lineH <= Math.max(it.boxH * 1.05, lineH) && lines.every((l) => ctx.measureText(l).width <= it.maxW);
+      if (fits || fs <= minFs) break;
+      fs -= 0.5;
+    }
+    return fs;
+  };
+  for (const it of info) it.fs = fitFs(it, it.baseFs);
+  // one font size per column (same alignment, same anchor position, same base size)
+  const groups = new Map();
+  for (const it of info) {
+    const key = `${it.align}|${Math.round(it.anchor / tol)}|${Math.round(it.baseFs)}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(it);
+  }
+  for (const g of groups.values()) {
+    const common = Math.min(...g.map((it) => it.fs));
+    for (const it of g) it.fs = it.multiLine ? it.fs : common;
+  }
+  for (const it of info) {
+    ctx.font = `${it.style}${it.weight}${it.fs}px ${fontFamily}`;
+    const lines = wrapLines(ctx, it.f.translated, it.maxW);
+    const lineH = it.fs * 1.14;
+    const startY = it.y0 + it.boxH / 2 - (lines.length * lineH) / 2;
+    const { fg } = it.p;
+    ctx.fillStyle = `rgb(${fg[0]},${fg[1]},${fg[2]})`;
+    ctx.textBaseline = 'top';
+    ctx.textAlign = it.align;
+    const half = it.maxW / 2;
+    const drawX = it.align === 'left' ? Math.max(1, it.x0) : Math.min(W - 1 - half, Math.max(half + 1, it.cx));
+    lines.forEach((l, i) => ctx.fillText(l, drawX, startY + i * lineH));
+  }
+}
+
+export async function composeTranslatedFigure(imageUrl, figTexts, fontFamily = 'Arial, "Segoe UI", sans-serif', opts = {}) {
   const img = await loadImage(imageUrl);
   const W = img.naturalWidth;
   const H = img.naturalHeight;
@@ -260,6 +339,11 @@ export async function composeTranslatedFigure(imageUrl, figTexts, fontFamily = '
     ctx.fillRect(x0 - 1, y0 - 1, x1 - x0 + 2, y1 - y0 + 2);
     return { f, bg, fg, x0, y0, x1, y1 };
   });
+
+  if (opts && opts.tableMode) {
+    drawTableLabels(ctx, prepared, figTexts, W, fontFamily);
+    return canvas.toDataURL('image/png');
+  }
 
   // Pass 2: draw translations with same weight/style/colour, fitted to the original box
   for (const { f, fg, x0, y0, x1, y1 } of prepared) {

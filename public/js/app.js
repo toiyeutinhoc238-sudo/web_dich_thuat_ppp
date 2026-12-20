@@ -463,7 +463,7 @@ async function warmFigureCache(doc) {
     if (!imageUrl) continue;
     figImgPending.add(key);
     try {
-      const url = await composeTranslatedFigure(imageUrl, b.figTexts, stack);
+      const url = await composeTranslatedFigure(imageUrl, b.figTexts, stack, { tableMode: Boolean(b.isTableImage) });
       figImgCache.set(key, url);
       changed = true;
       document.querySelectorAll('img[data-fig-id]').forEach((img) => {

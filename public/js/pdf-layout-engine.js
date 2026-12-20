@@ -95,7 +95,9 @@ function splitLinesIntoCellSegments(allLines, pagePixels = null, pageW = 0, page
  * Collects the text labels that sit INSIDE a cropped figure/table image, merged into label groups
  * (multi-line labels become one phrase), with coordinates in the cropped image's pixel space.
  */
-function collectFigureTexts(allLines, origin, imgW, imgH, pagePixels = null, pageW = 0, pageH = 0) {
+const wordCount = (t) => (String(t).match(/\S+/g) || []).length;
+
+function collectFigureTexts(allLines, origin, imgW, imgH, pagePixels = null, pageW = 0, pageH = 0, maxLabels = 120, tableMode = false) {
   const segments = splitLinesIntoCellSegments(allLines, pagePixels, pageW, pageH);
   const inside = segments
     .filter((ln) => {
@@ -116,13 +118,20 @@ function collectFigureTexts(allLines, origin, imgW, imgH, pagePixels = null, pag
       const leftAligned = Math.abs(ln.x - last.x) <= fsz * 0.45;
       const centred = Math.abs((ln.x + ln.right) / 2 - (last.x + last.right) / 2) <= fsz * 0.45 && Math.abs(ln.x - last.x) > fsz * 0.45;
       const hOverlap = Math.min(ln.right, last.right) - Math.max(ln.x, last.x) > Math.min(ln.width, last.width) * 0.5;
+      // Table rows: short stacked labels that each have a neighbour cell on the same line are separate rows, never one multi-line label
+      if (tableMode && wordCount(last.text) <= 3) {
+        const rowMate = inside.some(
+          (o) => o !== ln && o !== last && Math.abs(o.y + o.height / 2 - (ln.y + ln.height / 2)) <= Math.max(ln.height, 6) * 0.5 && (o.x >= ln.right - 2 || o.right <= ln.x + 2)
+        );
+        if (rowMate) return false;
+      }
       return sameSize && (leftAligned || centred) && hOverlap && gap >= -3 && gap <= fsz * 0.38;
     });
     if (g) g.lines.push(ln);
     else groups.push({ lines: [ln] });
   }
 
-  return groups.slice(0, 120).map((g) => {
+  return groups.slice(0, maxLabels).map((g) => {
     const x = Math.min(...g.lines.map((l) => l.x));
     const right = Math.max(...g.lines.map((l) => l.right));
     const y = Math.min(...g.lines.map((l) => l.y));
@@ -371,6 +380,72 @@ function sampleBgSaturation(pagePixels, canvasW, canvasH, x, y, w, h) {
  * Finds exact gridline positions (row Y lines & column X lines) inside a bordered table bounding box
  * so we reconstruct a 100% REAL native HTML <table> instead of floating boxes!
  */
+/**
+ * Finds thin horizontal rules (table borders / booktabs lines) between y0 and y1.
+ * Returns [{x0,x1,y0,y1}] sorted by y. Several rules can share a row (two tables side by side).
+ */
+function findHorizontalRules(pagePixels, pageW, pageH, y0, y1, minLen) {
+  const out = [];
+  const ya = Math.max(0, Math.floor(y0));
+  const yb = Math.min(pageH - 1, Math.ceil(y1));
+  let active = [];
+  const closeRule = (r) => {
+    if (r.y1 - r.y0 <= 5) out.push({ x0: r.x0, x1: r.x1, y0: r.y0, y1: r.y1 });
+  };
+  for (let y = ya; y <= yb + 1; y++) {
+    const runs = [];
+    if (y <= yb) {
+      let curL = -1;
+      let lastDark = -1;
+      let gap = 0;
+      for (let x = 8; x < pageW - 8; x++) {
+        if (getPixelLuma(pagePixels, pageW, x, y) < 178) {
+          if (curL < 0) curL = x;
+          lastDark = x;
+          gap = 0;
+        } else if (curL >= 0 && ++gap > 2) {
+          if (lastDark - curL + 1 >= minLen) runs.push([curL, lastDark]);
+          curL = -1;
+          gap = 0;
+        }
+      }
+      if (curL >= 0 && lastDark - curL + 1 >= minLen) runs.push([curL, lastDark]);
+    }
+    const next = [];
+    for (const run of runs) {
+      const hit = active.find((r) => Math.min(r.x1, run[1]) - Math.max(r.x0, run[0]) >= 0.8 * Math.min(r.x1 - r.x0, run[1] - run[0]));
+      if (hit) {
+        hit.y1 = y;
+        hit.x0 = Math.min(hit.x0, run[0]);
+        hit.x1 = Math.max(hit.x1, run[1]);
+        hit.seen = true;
+        next.push(hit);
+      } else {
+        next.push({ x0: run[0], x1: run[1], y0: y, y1: y, seen: true });
+      }
+    }
+    for (const r of active) if (!next.includes(r)) closeRule(r);
+    active = next;
+  }
+  return out.sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0);
+}
+
+/** A reconstructed table is only trusted when no cell looks like several rows fused together. */
+function isTableTrustworthy(src) {
+  if (!src || !Array.isArray(src.headers)) return false;
+  // Merged rows show up as cells holding a whole run of numbers (several table rows fused into one cell)
+  const numTok = /^[+\u2212\-\u2013]?\d[\d.,]*[%\u2020\u2217*]?$|^\[[^\]]*\]$/;
+  const cells = [...src.headers, ...(src.rows || []).flat()].map((c) => String(c == null ? '' : c).replace(/\s+/g, ' ').trim());
+  if (!cells.length) return false;
+  for (const c of cells) {
+    if (c.length > 900) return false;
+    const toks = c.split(' ');
+    if (toks.filter((t) => numTok.test(t)).length > 9 || toks.filter((t) => /\d/.test(t)).length > 8) return false;
+  }
+  if (src.headers.some((h) => String(h).length > 900)) return false;
+  return true;
+}
+
 function detectTableGrid(pagePixels, canvasW, canvasH, region) {
   // Scan full page width horizontally so short rightmost cells never miss the table's right border
   const scanX0 = 14;
@@ -1815,6 +1890,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
 
   const nativeTableBlocks = [];
   const consumedTableLines = new Set();
+  const rejectedTableRegions = []; // reconstructed grids that looked unreliable: kept as pixel-exact images instead
 
   for (const grp of tableGroups) {
     const { rowLines, colLines } = detectTableGrid(pagePixels, pageW, pageH, grp);
@@ -1822,6 +1898,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       const numRows = rowLines.length - 1;
       const numCols = colLines.length - 1;
       const grid = Array.from({ length: numRows }, () => Array.from({ length: numCols }, () => []));
+      const assignedTableLines = [];
 
       // Pull ALL cleanLines whose center falls inside the real table bounding box!
       const tTop = rowLines[0] - 2;
@@ -1844,7 +1921,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         }
         if (rIdx >= 0 && cIdx >= 0) {
           grid[rIdx][cIdx].push(ln);
-          consumedTableLines.add(ln);
+          assignedTableLines.push(ln);
         }
       }
 
@@ -1861,14 +1938,20 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
 
       const matrix = grid.map((row) => row.map(joinCell)).filter((row) => row.some((cell) => cell.length > 0));
       if (matrix.length >= 2) {
-        nativeTableBlocks.push({
-          y: tTop,
-          bottom: tBot,
-          x: tLeft,
-          right: tRight,
-          type: 'table',
-          source: { headers: matrix[0], rows: matrix.slice(1) }
-        });
+        const tableSource = { headers: matrix[0], rows: matrix.slice(1) };
+        if (isTableTrustworthy(tableSource)) {
+          nativeTableBlocks.push({
+            y: tTop,
+            bottom: tBot,
+            x: tLeft,
+            right: tRight,
+            type: 'table',
+            source: tableSource
+          });
+          for (const l of assignedTableLines) consumedTableLines.add(l);
+        } else {
+          rejectedTableRegions.push({ x: tLeft, y: tTop, right: tRight, bottom: tBot });
+        }
       }
     }
   }
@@ -1905,8 +1988,136 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     if (region.w < pageW * 0.5) continue;
     const native = buildNativeTableFromRegion(region, rowLines, pagePixels, pageW, pageH);
     if (!native) continue;
+    if (!isTableTrustworthy(native.block.source)) {
+      rejectedTableRegions.push({ x: region.x, y: region.y, right: region.right, bottom: region.bottom });
+      continue;
+    }
     nativeTableBlocks.push(native.block);
     for (const g of native.grid) consumedTableLines.add(g);
+  }
+
+  // Step 3c: every remaining "Table N" caption whose table could not be rebuilt reliably (merged header cells, tables inside one column,
+  // caption above OR below, rules only): crop the table as a pixel-exact image and translate its words in place (figTexts).
+  {
+    // does region r sit in the same column as a caption starting at x? (same test used for the table's own rules)
+    const sameColumn = (r, x) => r.x <= x + pageW * 0.22 && r.right >= x + pageW * 0.1 && r.x >= x - pageW * 0.12 - (r.right - r.x) * 0;
+    const covers = (r, y0, y1, capX) => Math.min(r.bottom, y1) - Math.max(r.y, y0) > 8 && sameColumn(r, capX);
+    const regionsNow = () => [...bodyFigureRegions, ...nativeTableBlocks];
+    const isProseRow = (ln, unionW) =>
+      ln.width >= unionW * 0.85 && ln.text.length >= 60 && (ln.text.match(/\p{L}{2,}/gu) || []).length >= 9;
+    const captionLines = cleanLines.filter((ln) => TABLE_CAPTION_RE.test(ln.text) && !consumedTableLines.has(ln) && ln.width < pageW * 0.9);
+
+    for (const cap of captionLines) {
+      const fs = Math.max(cap.fontSize || 10, 8);
+      // already handled by a native table / figure image right below or right above this caption
+      if (regionsNow().some((r) => covers(r, cap.bottom - 4, cap.bottom + pageH * 0.2, cap.x) && r.y - cap.bottom < pageH * 0.2)) continue;
+      if (regionsNow().some((r) => cap.y - r.bottom >= -4 && cap.y - r.bottom <= fs * 1.4 && sameColumn(r, cap.x))) continue;
+
+      const attempt = (dir) => {
+        const win = dir === 'below'
+          ? [cap.bottom - 2, Math.min(pageH, cap.bottom + pageH * 0.9)]
+          : [Math.max(0, cap.y - pageH * 0.9), cap.y + 2];
+        const all = findHorizontalRules(pagePixels, pageW, pageH, win[0], win[1], pageW * 0.1)
+          .filter((r) => r.y0 > pageH * 0.075 && r.y1 < pageH * 0.89) // running header / footer separators are not table borders
+          .filter((r) => r.x0 >= cap.x - pageW * 0.12 && r.x0 <= cap.x + pageW * 0.22 && r.x1 >= cap.x + pageW * 0.1);
+        if (!all.length) return null;
+        const longEnough = (r) => r.x1 - r.x0 >= pageW * 0.2;
+        let anchor;
+        if (dir === 'below') {
+          anchor = all.find(longEnough);
+          if (!anchor || anchor.y0 - cap.bottom > pageH * 0.2) return null;
+          // only caption text may sit between the caption line and the first rule
+          const between = cleanLines.filter((ln) => ln !== cap && ln.y >= cap.bottom - 2 && ln.bottom <= anchor.y0 + 1 && ln.x >= cap.x - 10 && ln.x <= anchor.x1 + pageW * 0.02 && ln.text.trim());
+          if (between.some((ln) => Math.abs(ln.x - cap.x) > 10 || Math.abs((ln.fontSize || 0) - (cap.fontSize || 0)) > 2.6)) return null;
+        } else {
+          anchor = [...all].reverse().find(longEnough);
+          if (!anchor || cap.y - anchor.y1 > fs * 3.2) return null;
+        }
+        const order = dir === 'below' ? all.filter((r) => r.y0 >= anchor.y0) : all.filter((r) => r.y0 <= anchor.y0).reverse();
+        let kept = [anchor];
+        let ux0 = anchor.x0;
+        let ux1 = anchor.x1;
+        for (const r of order) {
+          if (r === anchor) continue;
+          if (r.x0 < ux0 - pageW * 0.04 || r.x1 > ux1 + pageW * 0.04) continue; // belongs to another column / figure
+          const prev = kept[kept.length - 1];
+          const lo = dir === 'below' ? prev.y1 : r.y1;
+          const hi = dir === 'below' ? r.y0 : prev.y0;
+          if (Math.abs(r.y0 - prev.y0) > pageH * 0.6) break;
+          const inside = cleanLines.filter((ln) => ln.y >= lo - 1 && ln.bottom <= hi + 1 && ln.x >= ux0 - 6 && ln.right <= ux1 + 6 && ln.text.trim());
+          const capBetween = cleanLines.some(
+            (ln) => ln !== cap && ln.y >= lo - 1 && ln.bottom <= hi + 1 && ln.x <= ux1 && ln.right >= ux0 - pageW * 0.15 && (TABLE_CAPTION_RE.test(ln.text) || FIG_CAPTION_RE.test(ln.text))
+          );
+          const proseCount = cleanLines.filter(
+            (ln) => ln.y >= lo - 1 && ln.bottom <= hi + 1 && ln.x <= ux1 && ln.right >= ux0 && ln.text.length >= 45 && (ln.text.match(/\p{L}{2,}/gu) || []).length >= 8
+          ).length;
+          if (capBetween || proseCount >= 3 || inside.some((ln) => isProseRow(ln, ux1 - ux0))) break;
+          kept.push(r);
+          ux0 = Math.min(ux0, r.x0);
+          ux1 = Math.max(ux1, r.x1);
+        }
+        if (kept.length < 2) return null;
+        const ys = kept.map((r) => [r.y0, r.y1]).flat();
+        const region = { x: Math.max(0, ux0 - 3), right: Math.min(pageW, ux1 + 3), y: Math.min(...ys) - 2, bottom: Math.max(...ys) + 2 };
+        region.w = region.right - region.x;
+        region.h = region.bottom - region.y;
+        const insideLines = cleanLines.filter((ln) => {
+          const cx = ln.x + ln.width / 2;
+          const cy = ln.y + ln.height / 2;
+          return cx >= region.x && cx <= region.right && cy >= region.y && cy <= region.bottom && ln !== cap && ln.text.trim();
+        });
+        if (insideLines.length < 4 || region.h < 30) return null;
+        return { region, insideLines };
+      };
+
+      let found = attempt('below') || attempt('above');
+      if (!found) {
+        // no rules at all (or unusual): reuse a rebuilt grid that was rejected as unreliable, starting under the caption text
+        const rej = rejectedTableRegions.find((r) => r.y - cap.bottom > -fs * 6 && r.y - cap.bottom < pageH * 0.25 && Math.min(r.right, cap.x + pageW * 0.6) - Math.max(r.x, cap.x - pageW * 0.1) > 30);
+        if (rej) {
+          let top = rej.y;
+          let last = cap;
+          for (let g = 0; g < 10; g++) {
+            const nx = cleanLines.find((l) => l !== last && l.y >= last.bottom - 2 && l.y - last.bottom <= fs * 0.9 && Math.abs(l.x - cap.x) <= 3 && Math.abs((l.fontSize || 0) - (cap.fontSize || 0)) <= 1.5 && l.y < rej.bottom);
+            if (!nx) break;
+            last = nx;
+          }
+          top = Math.max(top, last.bottom + 2);
+          const region = { x: rej.x, right: rej.right, y: top, bottom: rej.bottom };
+          region.w = region.right - region.x;
+          region.h = region.bottom - region.y;
+          const insideLines = cleanLines.filter((ln) => {
+            const cx = ln.x + ln.width / 2;
+            const cy = ln.y + ln.height / 2;
+            return cx >= region.x && cx <= region.right && cy >= region.y && cy <= region.bottom && ln !== cap && ln.text.trim();
+          });
+          if (insideLines.length >= 4 && region.h >= 30) found = { region, insideLines };
+        }
+      }
+      if (!found) continue;
+      const { region, insideLines } = found;
+      if (regionsNow().some((r) => Math.min(r.bottom, region.bottom) - Math.max(r.y, region.y) > region.h * 0.4 && Math.min(r.right, region.right) - Math.max(r.x, region.x) > region.w * 0.4)) continue;
+      bodyFigureRegions.push({ ...region, isShadedTable: true, isRuleTable: true });
+      for (const ln of insideLines) consumedTableLines.add(ln);
+    }
+  }
+
+  // Rejected grids that no caption claimed (e.g. survey tables in an appendix): still keep them as pixel-exact images
+  for (const rej of rejectedTableRegions) {
+    const region = { x: rej.x, right: rej.right, y: rej.y, bottom: rej.bottom, w: rej.right - rej.x, h: rej.bottom - rej.y };
+    if (region.w < pageW * 0.25 || region.h < 40) continue;
+    const insideLines = cleanLines.filter((ln) => {
+      const cx = ln.x + ln.width / 2;
+      const cy = ln.y + ln.height / 2;
+      return cx >= region.x && cx <= region.right && cy >= region.y && cy <= region.bottom && ln.text.trim() && !consumedTableLines.has(ln);
+    });
+    if (insideLines.length < 6 || insideLines.some((ln) => TABLE_CAPTION_RE.test(ln.text) || FIG_CAPTION_RE.test(ln.text))) continue;
+    const taken = [...bodyFigureRegions, ...nativeTableBlocks].some(
+      (r) => Math.min(r.bottom, region.bottom) - Math.max(r.y, region.y) > region.h * 0.3 && Math.min(r.right, region.right) - Math.max(r.x, region.x) > region.w * 0.3
+    );
+    if (taken) continue;
+    bodyFigureRegions.push({ ...region, isShadedTable: true, isRuleTable: true });
+    for (const ln of insideLines) consumedTableLines.add(ln);
   }
 
   // Remaining non-table lines for prose, headings, bullets, captions & references
@@ -2599,7 +2810,9 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         Math.min(canvas.height - figOrigin.y, Math.ceil(cropH + figPad * 2)),
         pagePixels,
         pageW,
-        pageH
+        pageH,
+        fig.isShadedTable ? 600 : 120,
+        Boolean(fig.isShadedTable)
       );
       const bc = assignBandAndCol(fig.x, fig.x + fig.w, cropY, cropY + cropH, fig.w);
       pageItems.push({
@@ -2615,6 +2828,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         translated: '',
         imageUrl: dataUrl,
         figTexts: figTexts.length ? figTexts : undefined,
+        isTableImage: fig.isShadedTable ? true : undefined,
         bbox: { x: fig.x, y: cropY, w: fig.w, h: cropH }
       });
     }
@@ -2849,6 +3063,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     refNumber: it.refNumber || undefined,
     imageUrl: it.imageUrl || undefined,
     figTexts: it.figTexts || undefined,
+    isTableImage: it.isTableImage || undefined,
     logoUrl: it.logoUrl || undefined,
     source: it.source,
     translated: it.translated,
@@ -2907,7 +3122,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
-export const EXTRACT_VERSION = 12;
+export const EXTRACT_VERSION = 13;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null) {
   const pdfjs = await ensurePdfJs();
