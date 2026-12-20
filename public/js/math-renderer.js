@@ -86,6 +86,49 @@ export const KATEX_MACROS = {
   '\\bm': '\\boldsymbol{#1}'
 };
 
+// ── MathJax 4 (SVG) as a lazy second engine: only downloaded when KaTeX fails on a formula ──
+const mjCache = new Map(); // key -> svg html | '' (MathJax failed too)
+let mjLoad = null;
+let mjNotify = 0;
+
+function loadMathJax() {
+  if (mjLoad) return mjLoad;
+  mjLoad = new Promise((resolve, reject) => {
+    window.MathJax = {
+      loader: { load: ['[tex]/physics', '[tex]/cancel', '[tex]/braket', '[tex]/mhchem', '[tex]/color', '[tex]/boldsymbol', '[tex]/mathtools', '[tex]/noundefined'] },
+      tex: {
+        packages: { '[+]': ['physics', 'cancel', 'braket', 'mhchem', 'color', 'boldsymbol', 'mathtools', 'noundefined'] },
+        macros: Object.fromEntries(Object.entries(KATEX_MACROS).map(([k, v]) => { const n = Math.max(0, ...[...String(v).matchAll(/#(\d)/g)].map((m) => +m[1])); return [k.replace(/^\\/, ''), n ? [v, n] : v]; }))
+      },
+      startup: { typeset: false },
+      options: { enableEnrichment: false, enableSpeech: false, enableBraille: false, enableExplorer: false, enableAssistiveMml: false }
+    };
+    const s = document.createElement('script');
+    s.src = new URL('vendor/mathjax/tex-svg.js', document.baseURI).href;
+    s.onload = () => window.MathJax.startup.promise.then(() => resolve(window.MathJax), reject);
+    s.onerror = () => reject(new Error('MathJax failed to load'));
+    document.head.appendChild(s);
+  });
+  mjLoad.catch(() => {});
+  return mjLoad;
+}
+
+function queueMathJax(key, tex, displayMode) {
+  mjCache.set(key, ''); // placeholder so the same formula is queued once; the KaTeX fallback shows meanwhile
+  loadMathJax()
+    .then((MJ) => MJ.tex2svgPromise(tex, { display: displayMode }))
+    .then((node) => {
+      if (node.querySelector('[data-mjx-error]')) { mjCache.set(key, ''); return; }
+      const svg = node.querySelector('svg');
+      if (svg) mjCache.set(key, svg.outerHTML);
+    })
+    .catch(() => {})
+    .then(() => {
+      clearTimeout(mjNotify);
+      mjNotify = setTimeout(() => window.dispatchEvent(new Event('mathjax-rendered')), 60);
+    });
+}
+
 export function renderLatex(tex, displayMode = false) {
   const cleanTex = String(tex || '')
     .trim()
@@ -96,13 +139,21 @@ export function renderLatex(tex, displayMode = false) {
     .trim();
 
   if (typeof window !== 'undefined' && window.katex) {
+    const opts = { displayMode, strict: false, macros: KATEX_MACROS };
     try {
-      return window.katex.renderToString(cleanTex, {
-        displayMode,
-        throwOnError: false,
-        strict: false,
-        macros: KATEX_MACROS
-      });
+      return window.katex.renderToString(cleanTex, { ...opts, throwOnError: true });
+    } catch {
+      // KaTeX cannot parse it: MathJax understands far more LaTeX (physics, braket, cancel, mathtools, …)
+      const key = (displayMode ? 'D' : 'I') + cleanTex;
+      if (mjCache.has(key)) {
+        const svg = mjCache.get(key);
+        if (svg) return displayMode ? `<div class="mj-display">${svg}</div>` : `<span class="mj-inline">${svg}</span>`;
+      } else {
+        queueMathJax(key, cleanTex, displayMode);
+      }
+    }
+    try {
+      return window.katex.renderToString(cleanTex, { ...opts, throwOnError: false });
     } catch {
       // Fallback below
     }

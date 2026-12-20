@@ -3667,6 +3667,8 @@ async function init() {
       if (window.katex) renderWorkspacePanes();
       scheduleFitMath();
     });
+    // MathJax finished a formula KaTeX could not parse: redraw once with its SVG
+    window.addEventListener('mathjax-rendered', () => renderWorkspacePanes());
     new MutationObserver((records) => {
       // the off-screen measuring copies made by fitMathEquations itself must not re-trigger it
       const own = (n) => n.nodeType === 1 && n.classList.contains('math-fit-probe');

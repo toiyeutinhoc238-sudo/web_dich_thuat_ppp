@@ -3496,3 +3496,8 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
 .math-eq .katex-display { margin: 0.15em 0 !important; }
 .math-eq .katex-display > .katex { white-space: nowrap; }
 .math-eq-no { font-family: 'Times New Roman', serif; font-size: 0.95em; }
+
+/* MathJax SVG fallback (formulas KaTeX cannot parse) */
+.mj-display { text-align:center; margin:.3em 0; overflow-x:auto; }
+.mj-inline svg { vertical-align:-0.25em; }
+.mj-display svg, .mj-inline svg { max-width:100%; }
