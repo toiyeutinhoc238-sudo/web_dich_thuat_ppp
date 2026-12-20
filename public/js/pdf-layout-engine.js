@@ -1393,7 +1393,10 @@ const PUA_SYMBOLS = {
   '\uF0B1': '±', '\uF0B3': '≥', '\uF0A3': '≤', '\uF0B4': '×', '\uF0B8': '÷', '\uF0B9': '≠', '\uF0BB': '≈', '\uF0A5': '∞',
   '\uF0B0': '°', '\uF0D6': '√', '\uF0E5': '∑', '\uF0D5': '∏', '\uF0F2': '∫', '\uF0B6': '∂', '\uF0D1': '∇', '\uF0CE': '∈', '\uF0C7': '∩', '\uF0C8': '∪'
 };
-const PUA_RE = /[\uF000-\uF0FF]/g;
+// Elsevier / Computer-Modern calligraphic capitals (\mathcal{A}..\mathcal{Z}) arrive as private-use U+E22D.. in A..Z order
+const SCRIPT_CAPS = Array.from('𝒜ℬ𝒞𝒟ℰℱ𝒢ℋℐ𝒥𝒦ℒℳ𝒩𝒪𝒫𝒬ℛ𝒮𝒯𝒰𝒱𝒲𝒳𝒴𝒵');
+SCRIPT_CAPS.forEach((c, i) => { PUA_SYMBOLS[String.fromCharCode(0xe22d + i)] = c; });
+const PUA_RE = /[\uE22D-\uE246\uF000-\uF0FF]/g;
 /** A URL/DOI wrapped across lines picks up a stray space ("doi.org/ 10.1119/..", "10.1016/ j.caeai.."): glue it back */
 function fixUrlBreaks(t) {
   if (typeof t !== 'string' || !/https?:\/\//.test(t)) return t;
@@ -3414,7 +3417,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     figOcr: it.isMathImage ? true : undefined,
     // paragraphs whose text layer lost symbols (private-use glyphs): keep a picture of them so Gemini Vision can re-read them
     glyphCrop:
-      it.type !== 'figure' && typeof it.source === 'string' && (it.needsGlyphCrop || /[\uE000-\uEFFF\uF100-\uF8FF]/.test(it.source)) && it.bbox && it.bbox.w > 40 && it.bbox.h < pageH * 0.4 && glyphCropCount++ < 8
+      it.type !== 'figure' && typeof it.source === 'string' && (it.needsGlyphCrop || /[\uE000-\uEFFF\uF100-\uF8FF]/.test(it.source.replace(PUA_RE, (c) => PUA_SYMBOLS[c] ?? c))) && it.bbox && it.bbox.w > 40 && it.bbox.h < pageH * 0.4 && glyphCropCount++ < 8
         ? cropCanvasRegion(canvas, it.bbox.x, it.bbox.y, it.bbox.w, it.bbox.h, 5, true)
         : undefined,
     logoUrl: it.logoUrl || undefined,
@@ -3475,7 +3478,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
-export const EXTRACT_VERSION = 19;
+export const EXTRACT_VERSION = 20;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null) {
   const pdfjs = await ensurePdfJs();
