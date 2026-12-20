@@ -166,6 +166,41 @@ export function renderLatex(tex, displayMode = false) {
 }
 
 /**
+ * Finds runs of whitespace-separated tokens that are bare LaTeX (contain a \\command with balanced braces and only
+ * math-looking neighbours) and hands each run to `emit`, which returns the replacement text.
+ */
+export function wrapBareLatex(text, emit) {
+  const parts = String(text).split(/(\s+)/); // keep separators
+  const isMathTok = (t) => {
+    if (!t || t.startsWith('@@RICH_TOK_')) return false;
+    if (/^[A-Za-z]$|^[0-9.,]+$|^[()|=+\-*/<>,;]$/.test(t)) return true;
+    if (!/[\\^_{}=+]/.test(t)) return false;
+    const bare = t.replace(/\{[^{}]*\}/g, '').replace(/\\[A-Za-z]+/g, '');
+    return !/[A-Za-z]{3,}/.test(bare);
+  };
+  const hasCmd = (t) => /\\[A-Za-z]{2,}/.test(t);
+  const balanced = (t) => { let d = 0; for (const c of t) { if (c === '{') d++; else if (c === '}') d--; if (d < 0) return false; } return d === 0; };
+  const out = [];
+  for (let i = 0; i < parts.length; i += 2) {
+    if (!hasCmd(parts[i] || '') || !isMathTok((parts[i] || '').replace(/[.,;:]+$/, ''))) { out.push(parts[i], parts[i + 1] ?? ''); continue; }
+    let a = i, b = i;
+    while (a - 2 >= 0 && isMathTok(parts[a - 2]) && out.length >= (i - a + 2) * 2) a -= 2;
+    while (b + 2 < parts.length && isMathTok(parts[b + 2])) b += 2;
+    // left extension was only possible over tokens already pushed; pop them back
+    const popped = (i - a) / 2;
+    for (let k = 0; k < popped; k++) { out.pop(); out.pop(); }
+    let run = parts.slice(a, b + 1).join('');
+    let tail = '';
+    const m = run.match(/[.,;:]+$/);
+    if (m) { tail = m[0]; run = run.slice(0, -tail.length); }
+    if (balanced(run)) out.push(emit(run) + tail, parts[b + 1] ?? '');
+    else out.push(parts.slice(a, b + 1).join(''), parts[b + 1] ?? '');
+    i = b;
+  }
+  return out.join('');
+}
+
+/**
  * Renders an academic paragraph preserving:
  * - Inline LaTeX math ($...$)
  * - Citation pills ([1], [2, 3])
@@ -177,6 +212,13 @@ export function renderRichAcademicText(rawText, glossary = [], highlightGlossary
 
   // 1. Protect inline math $...$
   let working = text.replace(/\$([^$\n]+?)\$/g, (_, mathExpr) => {
+    const idx = tokens.length;
+    tokens.push(renderLatex(mathExpr, false));
+    return `@@RICH_TOK_${idx}@@`;
+  });
+
+  // 1b. LaTeX the translator left without $...$ delimiters (e.g. "\\hat{s}^{\\prime} = a\\hat{s}+b") is still math
+  working = wrapBareLatex(working, (mathExpr) => {
     const idx = tokens.length;
     tokens.push(renderLatex(mathExpr, false));
     return `@@RICH_TOK_${idx}@@`;
