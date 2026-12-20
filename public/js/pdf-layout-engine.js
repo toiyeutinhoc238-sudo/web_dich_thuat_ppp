@@ -1918,6 +1918,44 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     }
   }
 
+  // Step 2a-bis: composite figures (several radiographs / photos side by side) with a vector legend above and "(a) …" panel labels
+  // below: one picture, so the labels stay on it instead of floating around as loose paragraphs
+  for (const cap of figCaptions) {
+    const rasters = bodyFigureRegions.filter(
+      (r) =>
+        !r.isShadedTable && !r.isMath &&
+        r.bottom <= cap.y + 12 && cap.y - r.bottom < pageH * 0.16 &&
+        !figCaptions.some((c2) => c2 !== cap && c2.y > r.bottom - 4 && c2.y < cap.y - 4 && c2.x < r.x + r.w && c2.right > r.x)
+    );
+    if (rasters.length < 2) continue;
+    // two captions on the same row = two separate figures side by side, never one composite
+    if (figCaptions.some((c2) => c2 !== cap && Math.abs(c2.y - cap.y) <= 20)) continue;
+    // at least two of them sit side by side (share most of their height)
+    const side = rasters.some((p, i) => rasters.some((q, j) => j > i && Math.min(p.bottom, q.bottom) - Math.max(p.y, q.y) > Math.min(p.h, q.h) * 0.6));
+    if (!side) continue;
+    let x0 = Math.min(...rasters.map((r) => r.x));
+    let x1 = Math.max(...rasters.map((r) => r.right));
+    let y0 = Math.min(...rasters.map((r) => r.y));
+    let y1 = Math.max(...rasters.map((r) => r.bottom));
+    const isLabel = (ln) => !ln.isBold && !/^\d+(\.\d+)*\.?\s+\S/.test(ln.text.trim()) && (ln.width < pageW * 0.45 && ln.text.length < 70 && !/[.!?]$/.test(ln.text.trim()) || !/[A-Za-zÀ-ỹ]{3,}/.test(ln.text));
+    // legend / titles right above the pictures
+    for (let guard = 0; guard < 6; guard++) {
+      const above = lines.filter((ln) => ln.bottom <= y0 + 2 && y0 - ln.bottom <= Math.max(14, ln.fontSize * 2.6) && ln.x < x1 && ln.right > x0 && ln.y > pageH * 0.05 && isLabel(ln));
+      if (!above.length) break;
+      y0 = Math.min(...above.map((ln) => ln.y)) - 2;
+      x0 = Math.min(x0, ...above.map((ln) => ln.x));
+      x1 = Math.max(x1, ...above.map((ln) => ln.right));
+    }
+    // panel labels right under the pictures, above the caption
+    for (let guard = 0; guard < 4; guard++) {
+      const below = lines.filter((ln) => ln.y >= y1 - 2 && ln.y - y1 <= Math.max(14, ln.fontSize * 2.2) && ln.bottom < cap.y - 2 && ln.x < x1 + 4 && ln.right > x0 - 4 && ln !== cap && isLabel(ln));
+      if (!below.length) break;
+      y1 = Math.max(...below.map((ln) => ln.bottom)) + 2;
+    }
+    for (const r of rasters) bodyFigureRegions.splice(bodyFigureRegions.indexOf(r), 1);
+    bodyFigureRegions.push({ x: Math.max(0, x0 - 2), y: Math.max(0, y0), right: Math.min(pageW, x1 + 2), bottom: y1, w: Math.min(pageW, x1 + 2) - Math.max(0, x0 - 2), h: y1 - Math.max(0, y0) });
+  }
+
   // Step 2b: Detect full-width colored/shaded vector tables (e.g. UNESCO green Tables 1-7)
   // Crop them as crisp visual figures so complex multi-column tables NEVER shatter into jumbled words!
   const shadedTableRegions = detectShadedTableRegions(pagePixels, pageW, pageH, lines);
@@ -2648,6 +2686,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       ln.y < pageH * 0.068 &&
       // a running header is small type; a title in large type at the top of the page where the article starts is not furniture
       ln.fontSize < earlyMedianFs * 1.25 &&
+      // a table / figure caption sitting right under the running header is content, not furniture
+      !/^(?:Table|Tab\.|Figure|Fig\.|Bảng|Hình|表|図)\s*\d/i.test(ln.text.trim()) &&
       !(ln.isBold && ln.fontSize >= earlyMedianFs * 1.05 && /^\d+(?:\.\d+)*\.?\s+[A-ZÀ-Ỹ]/.test(ln.text))
     ) {
       runningHeader = runningHeader ? `${runningHeader}  ${ln.text}` : ln.text;
@@ -3435,7 +3475,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
-export const EXTRACT_VERSION = 18;
+export const EXTRACT_VERSION = 19;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null) {
   const pdfjs = await ensurePdfJs();
@@ -3753,6 +3793,8 @@ function detectRunningFurniture(blocks, totalPages) {
     const l = b.pdfLayout;
     if (!l || !l.page || !FURNITURE_TYPES.has(b.type) || typeof b.source !== 'string') continue;
     if (b.source.length > 140 || (l.hPct || 0) > 4) continue;
+    // "Table 4" / "Figure 2" labels repeat at the top of several pages (digits are ignored below) but are captions, not furniture
+    if (/^(?:Table|Tab\.|Figure|Fig\.|Bảng|Hình|表|図)\s*\d/i.test(b.source.trim())) continue;
     const zone = l.yPct < BAND_TOP_PCT && l.page >= 2 ? 'H' : l.yPct > BAND_BOT_START_PCT ? 'F' : null;
     if (!zone) continue;
     const n = norm(b.source);

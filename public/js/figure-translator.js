@@ -359,7 +359,7 @@ export async function composeTranslatedFigure(imageUrl, figTexts, fontFamily = '
 
     let fs = baseFs;
     let lines = [];
-    const minFs = baseFs * 0.55;
+    const minFs = Math.max(4.5, baseFs * 0.42);
     for (;;) {
       ctx.font = `${style}${weight}${fs}px ${fontFamily}`;
       lines = wrapLines(ctx, f.translated, maxW);
@@ -376,7 +376,19 @@ export async function composeTranslatedFigure(imageUrl, figTexts, fontFamily = '
     ctx.textAlign = align;
     const half = Math.min(maxW, W - 2) / 2;
     const drawX = align === 'left' ? Math.max(1, x0) : Math.min(W - 1 - half, Math.max(half + 1, cx));
-    lines.forEach((l, i) => ctx.fillText(l, drawX, startY + i * lineH));
+    // still wider than its label box at the smallest size: squeeze it horizontally (never spill over the picture)
+    ctx.font = `${style}${weight}${fs}px ${fontFamily}`;
+    const widest = Math.max(...lines.map((l) => ctx.measureText(l).width), 1);
+    const squeeze = widest > maxW ? Math.max(0.55, maxW / widest) : 1;
+    if (squeeze < 1) {
+      ctx.save();
+      ctx.translate(drawX, 0);
+      ctx.scale(squeeze, 1);
+      lines.forEach((l, i) => ctx.fillText(l, 0, startY + i * lineH));
+      ctx.restore();
+    } else {
+      lines.forEach((l, i) => ctx.fillText(l, drawX, startY + i * lineH));
+    }
   }
   return canvas.toDataURL('image/png');
 }
