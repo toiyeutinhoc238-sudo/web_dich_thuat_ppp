@@ -990,7 +990,11 @@ function renderPaperTableHtml(tbl, glossary = [], highlightGlossary = false) {
 /** Equation images keep the size they have on the original page (relative to the text column) instead of stretching to the full width. */
 function mathImgAttrs(block) {
   if (!block.isMathImage) return '';
-  const w = Math.max(18, Math.min(100, Math.round((block.pdfLayout?.wPct || 80) / 0.88)));
+  // wPct is a share of the PAGE; the picture sits in a column, so compare it with the text width of that column (0.8 of its share)
+  const L = block.pdfLayout || {};
+  const inColumn = (L.colCount || 1) >= 2 && L.colZone && L.colZone !== 'full';
+  const base = inColumn ? (L.colWidthsPct?.[L.colIndex] ?? 100 / L.colCount) * 0.8 : 88;
+  const w = Math.max(18, Math.min(100, Math.round(((L.wPct || 80) / base) * 100)));
   return ` style="width:${w}%;max-width:100%;max-height:none"`;
 }
 
@@ -2398,7 +2402,7 @@ function exportLayoutPreservedPdf(doc, twoColumn = false) {
     <meta charset="utf-8" />
     <title>${escapeHtml(doc.title)} — PPP Translate ${twoColumn ? '2-Column Paper' : 'PDF'}</title>
     <link href="https://fonts.googleapis.com/css2?family=Inter:ital,wght@0,400;0,600;0,700;1,400&family=Source+Serif+4:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
+    <link rel="stylesheet" href="${new URL('vendor/katex/katex.min.css', document.baseURI).href}" />
     <style>
       @page { margin: ${twoColumn ? '15mm' : '18mm'}; size: A4; }
       * { box-sizing: border-box; font-family: ${fontFamilyCss} !important; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
@@ -2549,7 +2553,7 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
     <meta charset="utf-8" />
     <title>${escapeHtml(doc.title)} — Bản dịch chuẩn xuất bản (PPP Translate)</title>
     <link href="https://fonts.googleapis.com/css2?family=Inter:ital,wght@0,400;0,600;0,700;1,400&family=Source+Serif+4:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
+    <link rel="stylesheet" href="${new URL('vendor/katex/katex.min.css', document.baseURI).href}" />
     <style>
       @page { size: A4; margin: 14mm 16mm; }
       * { box-sizing: border-box; font-family: ${fontFamilyCss} !important; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
