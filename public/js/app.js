@@ -997,7 +997,48 @@ function mathImgAttrs(block) {
 /** A transcribed equation (LaTeX read by Gemini Vision from its picture), typeset with KaTeX. */
 function mathEquationHtml(block) {
   const tex = block.mathTexTranslated || block.mathTex;
-  return `<div class="math-box math-eq" style="background:none;border-left:none;padding:4px 0">${renderLatex(`${tex}${block.mathNo ? `\\tag{${block.mathNo}}` : ''}`, true)}</div>`;
+  // the equation number sits in its own cell at the right, so it can never overlap the formula; the formula is shrunk to fit its column
+  return `<div class="math-box math-eq" style="background:none;border-left:none;padding:4px 0;display:flex;align-items:center;gap:10px"><div class="math-eq-body" style="flex:1;min-width:0;overflow:hidden;text-align:center;font-size:.88em">${renderLatex(tex, true)}</div>${block.mathNo ? `<span class="math-eq-no" style="flex:none">(${escapeHtml(block.mathNo)})</span>` : ''}</div>`;
+}
+
+/** Shrink any typeset equation that is wider than its column (KaTeX sizes are em-based, so a smaller font-size scales the whole formula). */
+function fitMathEquations(root = document) {
+  root.querySelectorAll('.math-eq-body').forEach((body) => {
+    const k = body.querySelector('.katex');
+    if (!k || !body.clientWidth) return;
+    body.style.fontSize = '.88em';
+    // natural width of the formula, measured on an off-screen copy that is allowed to be as wide as it wants
+    const probe = document.createElement('div');
+    probe.className = 'math-fit-probe';
+    probe.style.cssText = `position:absolute;visibility:hidden;left:-99999px;top:0;width:max-content;white-space:nowrap;font-size:${getComputedStyle(body).fontSize}`;
+    probe.innerHTML = body.innerHTML;
+    document.body.appendChild(probe);
+    const html = probe.querySelector('.katex-html');
+    let need = 0;
+    if (html) {
+      // union of every descendant box: nothing the formula draws (stacked cells, scripts, braces) may be missed
+      const base = html.getBoundingClientRect();
+      let left = base.left;
+      let right = base.left;
+      html.querySelectorAll('*').forEach((n) => {
+        const r = n.getBoundingClientRect();
+        if (r.width > 0) {
+          left = Math.min(left, r.left);
+          right = Math.max(right, r.right);
+        }
+      });
+      need = right - left;
+    }
+    probe.remove();
+    const have = body.clientWidth;
+    if (need > have + 1) body.style.fontSize = `${Math.max(0.45, 0.88 * (have / need) * 0.98).toFixed(3)}em`;
+  });
+}
+let fitMathTimer = 0;
+function scheduleFitMath() {
+  clearTimeout(fitMathTimer);
+  // measure only once the KaTeX web fonts are in: with the fallback font the formulas look narrower than they really are
+  fitMathTimer = setTimeout(() => (document.fonts?.ready || Promise.resolve()).then(() => fitMathEquations()), 60);
 }
 
 function buildPaperBlockInnerHtml(block, glossary = [], highlightGlossary = true) {
@@ -3620,7 +3661,16 @@ async function init() {
     // Re-render math once KaTeX script finishes defer loading
     window.addEventListener('load', () => {
       if (window.katex) renderWorkspacePanes();
+      scheduleFitMath();
     });
+    new MutationObserver((records) => {
+      // the off-screen measuring copies made by fitMathEquations itself must not re-trigger it
+      const own = (n) => n.nodeType === 1 && n.classList.contains('math-fit-probe');
+      if (records.every((r) => [...r.addedNodes, ...r.removedNodes].every(own))) return;
+      scheduleFitMath();
+    }).observe(document.body, { childList: true, subtree: true });
+    window.addEventListener('resize', scheduleFitMath);
+    document.fonts?.addEventListener?.('loadingdone', scheduleFitMath);
   } catch (err) {
     showToast(`Lỗi khởi tạo dữ liệu: ${err.message}`);
   }

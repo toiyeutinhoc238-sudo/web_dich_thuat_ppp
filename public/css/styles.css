@@ -3491,3 +3491,8 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
 }
 .fp-local:hover:not(:disabled) { background: var(--bg-hover); }
 .fp-hint { font-size: 11px; line-height: 1.4; color: var(--text-muted, #64748b); }
+
+/* typeset equations (Gemini Vision transcription): tight vertical rhythm, number in its own cell */
+.math-eq .katex-display { margin: 0.15em 0 !important; }
+.math-eq .katex-display > .katex { white-space: nowrap; }
+.math-eq-no { font-family: 'Times New Roman', serif; font-size: 0.95em; }
