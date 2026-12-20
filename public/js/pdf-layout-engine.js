@@ -1875,6 +1875,40 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
 
   nativeTableBlocks.push(...shadedNativeBlocks);
 
+  // Step 3b: tables with NO vertical rules (only horizontal lines, or none): rebuild them from the text geometry under a "Table N." caption
+  for (const cap of cleanLines.filter((ln) => TABLE_CAPTION_RE.test(ln.text) && !consumedTableLines.has(ln))) {
+    if (nativeTableBlocks.some((t) => t.y >= cap.bottom - 6 && t.y - cap.bottom < pageH * 0.06)) continue;
+    const below = cleanLines
+      .filter((ln) => !consumedTableLines.has(ln) && ln !== cap && ln.y >= cap.bottom - 2 && ln.text.trim())
+      .sort((a, b) => a.y - b.y || a.x - b.x);
+    const rowLines = [];
+    let prevBottom = cap.bottom;
+    for (const ln of below) {
+      if (ln.y - prevBottom > Math.max(ln.fontSize || 10, 9) * 2.6 && rowLines.length) break;
+      if (FIG_CAPTION_RE.test(ln.text) || TABLE_CAPTION_RE.test(ln.text)) break;
+      const segs = splitLinesIntoCellSegments([ln], pagePixels, pageW, pageH).length;
+      // a single wide line after the rows is the paragraph that follows the table
+      if (segs === 1 && ln.width > pageW * 0.45 && rowLines.length >= 2) break;
+      rowLines.push(ln);
+      prevBottom = Math.max(prevBottom, ln.bottom);
+      if (rowLines.length > 80) break;
+    }
+    if (rowLines.length < 3) continue;
+    const region = {
+      x: Math.min(...rowLines.map((l) => l.x)),
+      right: Math.max(...rowLines.map((l) => l.right)),
+      y: Math.min(...rowLines.map((l) => l.y)),
+      bottom: Math.max(...rowLines.map((l) => l.bottom))
+    };
+    region.w = region.right - region.x;
+    region.h = region.bottom - region.y;
+    if (region.w < pageW * 0.5) continue;
+    const native = buildNativeTableFromRegion(region, rowLines, pagePixels, pageW, pageH);
+    if (!native) continue;
+    nativeTableBlocks.push(native.block);
+    for (const g of native.grid) consumedTableLines.add(g);
+  }
+
   // Remaining non-table lines for prose, headings, bullets, captions & references
   const proseLines = cleanLines.filter((ln) => !consumedTableLines.has(ln));
 
@@ -2873,7 +2907,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
-export const EXTRACT_VERSION = 11;
+export const EXTRACT_VERSION = 12;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null) {
   const pdfjs = await ensurePdfJs();
