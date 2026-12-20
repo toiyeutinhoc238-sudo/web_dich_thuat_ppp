@@ -11,6 +11,7 @@ import { createFontPicker, fontStackFor } from './font-picker.js';
 import {
   ocrRasterFigures,
   translateFigureTexts,
+  translateTableCells,
   figureNeedsComposition,
   figureCacheKey,
   composeTranslatedFigure
@@ -1883,6 +1884,20 @@ async function translateBlocksProgressively(blocks, options, onProgress = null) 
       } catch {
         // keep best available
       }
+    }
+  }
+
+  // Translate the words inside native tables (grid and numbers stay; only the cell text changes)
+  if (options.sourceLang !== options.targetLang && out.some((b) => b.type === 'table')) {
+    if (onProgress) onProgress(totalChunks, totalChunks, total, total, 'Đang dịch nội dung trong các bảng...');
+    try {
+      const withTables = await translateTableCells(out, async (fake) => {
+        const r = await api.translateBlocks({ blocks: fake, ...options, forceRetranslateFromSource: true });
+        return r.blocks;
+      });
+      out.splice(0, out.length, ...withTables);
+    } catch (err) {
+      if (err?.status === 401) throw err;
     }
   }
 

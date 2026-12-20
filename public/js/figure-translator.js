@@ -56,6 +56,53 @@ export async function translateFigureTexts(blocks, translateFn, chunkSize = 30) 
   return blocks.map((b) => (byBlock.has(b) ? { ...b, figTexts: byBlock.get(b) } : b));
 }
 
+/**
+ * Translate the cells of native tables (type 'table', source {headers, rows}). The grid, numbers and units stay as they are;
+ * only cells that contain words are sent to the translator. Identical cell texts are translated once.
+ * translateFn(blocks) => Promise<blocks with .translated>. Returns the blocks with table.translated rebuilt.
+ */
+export async function translateTableCells(blocks, translateFn, chunkSize = 40) {
+  const isTable = (b) => b.type === 'table' && b.source && Array.isArray(b.source.headers);
+  const cellOf = (c) => String(c == null ? '' : c);
+  const texts = new Map(); // normalized text -> original text
+  for (const b of blocks) {
+    if (!isTable(b)) continue;
+    const all = [...b.source.headers, ...(b.source.rows || []).flat()];
+    for (const c of all) {
+      const t = cellOf(c).replace(/\s+/g, ' ').trim();
+      if (t && isTranslatableFigureText(t) && !texts.has(t)) texts.set(t, t);
+    }
+  }
+  if (!texts.size) return blocks;
+
+  const list = [...texts.keys()];
+  const done = new Map();
+  for (let s = 0; s < list.length; s += chunkSize) {
+    const slice = list.slice(s, s + chunkSize);
+    const fake = slice.map((t, k) => ({ id: `tblcell_${s + k}`, type: 'paragraph', source: t, translated: '' }));
+    try {
+      const res = await translateFn(fake);
+      (res || []).forEach((r, k) => {
+        const t = String(r?.translated || '').replace(/\s+/g, ' ').trim();
+        if (t) done.set(slice[k], t);
+      });
+    } catch (err) {
+      if (err?.status === 401) throw err;
+    }
+  }
+  if (!done.size) return blocks;
+
+  const tr = (c) => {
+    const k = cellOf(c).replace(/\s+/g, ' ').trim();
+    return done.has(k) ? done.get(k) : c;
+  };
+  return blocks.map((b) =>
+    isTable(b)
+      ? { ...b, translated: { headers: b.source.headers.map(tr), rows: (b.source.rows || []).map((r) => r.map(tr)) } }
+      : b
+  );
+}
+
 /** OCR raster figures (no PDF text layer) via ocrFn(imageUrl) => [{text, box, lines, bold}] and attach figTexts. */
 export async function ocrRasterFigures(blocks, getImageUrl, ocrFn, concurrency = 1, maxFigures = 12) {
   const todo = blocks.filter((b) => b.type === 'figure' && !b.figOcr && !(b.figTexts && b.figTexts.length)).slice(0, maxFigures);
