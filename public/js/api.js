@@ -1,5 +1,5 @@
 import { localEngine } from './local-engine.js';
-import { hasConfiguredApiKey, ocrFigureWithGemini } from './gemini-client.js';
+import { hasConfiguredApiKey, ocrFigureWithGemini, transcribeMathWithGemini } from './gemini-client.js';
 
 const SESSION_TOKEN_KEY = 'ppp_session_token_v1';
 const PDF_IDB_NAME = 'ppp_pdf_files_v1';
@@ -319,6 +319,22 @@ export const api = {
     if (hasConfiguredApiKey()) return ocrFigureWithGemini(imageDataUrl);
     try {
       const r = await requestJson('/api/ocr-figure', { method: 'POST', body: JSON.stringify({ imageDataUrl, runId: currentRunId }) });
+      return r.items || [];
+    } catch (err) {
+      if (err?.status === 401) throw err;
+      if (err?.status === 503 || err?.status === 404 || err?.status === 429 || err?.status === 0 || !err?.status) err.noOcr = true;
+      throw err;
+    }
+  },
+
+  /** Gemini Vision: equation crops -> LaTeX, damaged paragraphs -> text. items: [{ id, kind, imageUrl, hint }] -> [{ n, latex?, text? }] */
+  transcribeMath: async (items) => {
+    if (hasConfiguredApiKey()) return transcribeMathWithGemini(items);
+    try {
+      const r = await requestJson('/api/ocr-math', {
+        method: 'POST',
+        body: JSON.stringify({ items: items.map((it) => ({ kind: it.kind, imageDataUrl: it.imageUrl, hint: it.hint })), runId: currentRunId })
+      });
       return r.items || [];
     } catch (err) {
       if (err?.status === 401) throw err;

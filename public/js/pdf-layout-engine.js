@@ -155,7 +155,7 @@ function collectFigureTexts(allLines, origin, imgW, imgH, pagePixels = null, pag
   });
 }
 
-function cropCanvasRegion(sourceCanvas, x, y, w, h, pad = 4) {
+function cropCanvasRegion(sourceCanvas, x, y, w, h, pad = 4, asJpeg = false) {
   const sx = Math.max(0, Math.floor(x - pad));
   const sy = Math.max(0, Math.floor(y - pad));
   const sw = Math.min(sourceCanvas.width - sx, Math.ceil(w + pad * 2));
@@ -170,6 +170,7 @@ function cropCanvasRegion(sourceCanvas, x, y, w, h, pad = 4) {
   ctx.fillRect(0, 0, sw, sh);
   ctx.drawImage(sourceCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
   // Large (hi-res) figures: high-quality JPEG keeps stored documents small; small crops stay lossless PNG
+  if (asJpeg) return off.toDataURL('image/jpeg', 0.85);
   return sw * sh > 1300000 ? off.toDataURL('image/jpeg', 0.92) : off.toDataURL('image/png');
 }
 
@@ -1855,15 +1856,24 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
   const figCaptions = lines.filter((ln) => FIG_CAPTION_RE.test(ln.text));
   for (const cap of figCaptions) {
     const hasRasterAbove = bodyFigureRegions.some(
-      (r) => r.bottom <= cap.y + 12 && cap.y - r.bottom < pageH * 0.28
+      (r) =>
+        r.bottom <= cap.y + 12 &&
+        cap.y - r.bottom < pageH * 0.28 &&
+        // a region that already belongs to an earlier figure caption (one sits between it and this caption) does not count
+        !figCaptions.some((c2) => c2 !== cap && c2.y > r.bottom - 4 && c2.y < cap.y - 4 && c2.x < r.x + r.w && c2.right > r.x)
     );
     if (hasRasterAbove) continue;
 
     // Find bottom of last normal (non-diagram) body prose/heading line above this Figure caption (across ANY column!)
-    let proseBottomAbove = pageH * 0.08;
+    // the artwork may start right under the running header (its legend sits there), so only the header text itself bounds it
+    let proseBottomAbove = Math.max(pageH * 0.04, ...lines.filter((ln) => ln.y <= pageH * 0.05 && ln.bottom < pageH * 0.09).map((ln) => ln.bottom + 2));
     const wideProse = [];
     for (const ln of lines) {
       if (ln.y >= cap.y - 8 || ln.y <= pageH * 0.05) continue;
+      // "(a) …" sub-panel titles sitting right above the caption belong to the figure, not to the prose above it
+      if (/^\(?[a-h]\)\s/.test(ln.text) && ln.y >= cap.y - ln.fontSize * 6 && ln.width < pageW * 0.4 && ln.text.length < 70) continue;
+      // a row of tick values / numbers (axis ticks) is part of the chart, never prose
+      if (!/[A-Za-zÀ-ỹ]{3,}/.test(ln.text) && ln.width < pageW * 0.6) continue;
       const isDiagramNode =
         (ln.bgSat >= 14 && ln.width < pageW * 0.68) ||
         (ln.x > pageW * 0.22 && ln.width < pageW * 0.55 && ln.text.length < 22 && !/[.?!]$/.test(ln.text));
@@ -1945,9 +1955,23 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     for (const { num, host } of eqNums) {
       const fs = Math.max(num.fontSize || 10, 8);
       // the column this number closes: neighbouring lines reaching the same right edge
-      const colMates = lines.filter((l) => l !== host && Math.abs(l.right - num.right) <= 8 && l.width > pageW * 0.25 && Math.abs(l.y - num.y) < fs * 14);
+      const allMates = lines.filter((l) => l !== host && Math.abs(l.right - num.right) <= 8 && l.width > pageW * 0.25 && Math.abs(l.y - num.y) < fs * 14);
+      // on a two-column page a line that spans both columns is not part of this column
+      const narrowMates = allMates.filter((l) => l.width <= pageW * 0.56);
+      const colMates = narrowMates.length >= 2 ? narrowMates : allMates;
       if (colMates.length < 2) continue;
-      const colLeft = Math.min(...colMates.map((l) => l.x));
+      // the column's flush-left edge is where most of its lines start (an indented first line or a stray label must not move it)
+      let colLeft = Math.min(...colMates.map((l) => l.x));
+      {
+        let bestN = 0;
+        for (const m of colMates) {
+          const grpN = colMates.filter((o) => Math.abs(o.x - m.x) <= 4);
+          if (grpN.length > bestN) {
+            bestN = grpN.length;
+            colLeft = Math.min(...grpN.map((o) => o.x));
+          }
+        }
+      }
       const colW = num.right - colLeft;
       if (colW < pageW * 0.25) continue;
       const band = lines.filter((l) => {
@@ -1956,7 +1980,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         if (Math.abs(cy - (num.y + num.height / 2)) > fs * 9) return false;
         if (l.x < colLeft - 6 || l.right > num.right + 6) return false;
         if (cy >= footY) return false;
-        if (Math.abs(l.x - colLeft) <= Math.max(4, colW * 0.02)) return false; // flush-left lines are body text; equations are centred / indented
+        // flush-left lines are body text; equations are centred / indented (a flush-left line of symbols, no words, is an equation line)
+        if (Math.abs(l.x - colLeft) <= Math.max(4, colW * 0.02) && !(l.width < colW * 0.9 && /[=<>\u2264\u2265\u2211\u222B\u00B1\u2248\u223C]/.test(l.text) && !/[A-Za-z]{5,}/.test(l.text))) return false;
         return l.width <= colW * 0.82; // full-width lines are prose, not part of the equation
       });
       // keep only the contiguous cluster around the number (gaps larger than 1.8 lines end the equation)
@@ -1984,7 +2009,13 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       region.h = region.bottom - region.y;
       if (region.h < fs * 1.4 || region.h > pageH * 0.3) continue;
       if (bodyFigureRegions.some((r) => Math.min(r.bottom, region.bottom) - Math.max(r.y, region.y) > 6 && Math.min(r.right, region.right) - Math.max(r.x, region.x) > 20)) continue;
-      bodyFigureRegions.push({ ...region, isShadedTable: true, isMath: true });
+      const eqNo = (/\((\d{1,3}[a-z]?)\)/.exec(num.text) || [])[1];
+      const mathHint = grp
+        .filter((l) => l !== num)
+        .map((l) => l.text)
+        .join(' ')
+        .replace(/\s*\(\d{1,3}[a-z]?\)\s*$/, '');
+      bodyFigureRegions.push({ ...region, isShadedTable: true, isMath: true, eqNo, mathHint });
     }
   }
 
@@ -2005,7 +2036,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       region.w = region.right - region.x;
       region.h = region.bottom - region.y;
       if (bodyFigureRegions.some((r) => Math.min(r.bottom, region.bottom) - Math.max(r.y, region.y) > 6 && Math.min(r.right, region.right) - Math.max(r.x, region.x) > 20)) continue;
-      bodyFigureRegions.push({ ...region, isShadedTable: true, isMath: true });
+      bodyFigureRegions.push({ ...region, isShadedTable: true, isMath: true, isAlgorithm: true });
     }
   }
 
@@ -2976,6 +3007,9 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         figTexts: figTexts.length && !fig.isMath ? figTexts : undefined,
         isTableImage: fig.isShadedTable && !fig.isMath ? true : undefined,
         isMathImage: fig.isMath ? true : undefined,
+        mathHint: fig.isMath && !fig.isAlgorithm ? fig.mathHint || '' : undefined,
+        mathNo: fig.isMath ? fig.eqNo : undefined,
+        mathChecked: fig.isAlgorithm ? true : undefined,
         bbox: { x: fig.x, y: cropY, w: fig.w, h: cropH }
       });
     }
@@ -3203,6 +3237,41 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     }
   }
 
+  // A few letters on their own line right under a formula-bearing paragraph ("ord", "IA", "and syn") are detached
+  // sub/superscripts of that paragraph: join them back, and keep a picture of the paragraph so Gemini Vision can re-read it
+  {
+    const MATHY = /[\u{1D400}-\u{1D7FF}\u0370-\u03FF\u2070-\u209F\u2200-\u22FF\uE000-\uEFFF]/u;
+    for (let t = pageItems.length - 1; t > 0; t--) {
+      const tail = pageItems[t];
+      if (tail.type !== 'paragraph' || typeof tail.source !== 'string' || !tail.bbox) continue;
+      const tx = tail.source.trim();
+      if (tx.length > 8 || !/^[A-Za-z]{1,5}(?: [a-z]{1,4})?$/.test(tx)) continue;
+      let head = null;
+      for (const h of pageItems) {
+        if (h === tail || h.type !== 'paragraph' || typeof h.source !== 'string' || !h.bbox) continue;
+        if (!MATHY.test(h.source)) continue;
+        const hb = h.bbox.y + h.bbox.h;
+        // the fragment sits on the paragraph's last line (a detached subscript) or on the line right below it
+        if (
+          tail.bbox.y >= h.bbox.y + h.bbox.h * 0.5 - 4 &&
+          tail.bbox.y <= hb + tail.bbox.h * 1.4 + 6 &&
+          tail.bbox.x >= h.bbox.x - 12 &&
+          tail.bbox.x <= h.bbox.x + h.bbox.w + 12 &&
+          (!head || hb > head.bbox.y + head.bbox.h)
+        ) {
+          head = h;
+        }
+      }
+      if (head) {
+        head.source = `${head.source} ${tx}`.replace(/\s+/g, ' ');
+        head.bbox = { ...head.bbox, h: Math.max(head.bbox.h, tail.bbox.y + tail.bbox.h - head.bbox.y) };
+        head.needsGlyphCrop = true;
+        pageItems.splice(t, 1);
+      }
+    }
+  }
+
+  let glyphCropCount = 0;
   const blocks = pageItems.map((it, idx) => ({
     id: makeBlockId(pageNum, idx, docTag),
     type: it.type,
@@ -3212,7 +3281,15 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     figTexts: it.figTexts || undefined,
     isTableImage: it.isTableImage || undefined,
     isMathImage: it.isMathImage || undefined,
+    mathHint: it.mathHint || undefined,
+    mathNo: it.mathNo || undefined,
+    mathChecked: it.mathChecked || undefined,
     figOcr: it.isMathImage ? true : undefined,
+    // paragraphs whose text layer lost symbols (private-use glyphs): keep a picture of them so Gemini Vision can re-read them
+    glyphCrop:
+      it.type !== 'figure' && typeof it.source === 'string' && (it.needsGlyphCrop || /[\uE000-\uEFFF\uF100-\uF8FF]/.test(it.source)) && it.bbox && it.bbox.w > 40 && it.bbox.h < pageH * 0.4 && glyphCropCount++ < 8
+        ? cropCanvasRegion(canvas, it.bbox.x, it.bbox.y, it.bbox.w, it.bbox.h, 5, true)
+        : undefined,
     logoUrl: it.logoUrl || undefined,
     source: it.source,
     translated: it.translated,
@@ -3271,7 +3348,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
-export const EXTRACT_VERSION = 14;
+export const EXTRACT_VERSION = 15;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null) {
   const pdfjs = await ensurePdfJs();

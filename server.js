@@ -41,7 +41,7 @@ const {
   verifyGoogleIdToken
 } = require('./lib/auth');
 const { parseAcademicText, parseUploadedFile, parsePaperUrl } = require('./lib/parser');
-const { translateBlocks, generateAcademicSummary, explainAcademicTerm, ocrFigureImage, isServerQuotaBlocked } = require('./lib/translator');
+const { translateBlocks, generateAcademicSummary, explainAcademicTerm, ocrFigureImage, transcribeMathImages, isServerQuotaBlocked } = require('./lib/translator');
 
 // The one and only administrator account (override with ADMIN_EMAIL; matched against the Google-verified e-mail)
 const ADMIN_EMAIL = String(process.env.ADMIN_EMAIL || 'phanphiphu04@gmail.com').trim().toLowerCase();
@@ -423,6 +423,27 @@ async function handleApi(req, res, pathname) {
     if (!result.available) {
       return sendJson(res, 503, { error: 'Máy chủ chưa cấu hình GEMINI_API_KEY.', code: 'NO_SERVER_KEY' });
     }
+    return sendJson(res, 200, { items: result.items });
+  }
+
+  // POST /api/ocr-math -> Gemini Vision: equation crops -> LaTeX, damaged paragraphs -> text with $inline math$ (server-side key, login required)
+  if (method === 'POST' && pathname === '/api/ocr-math') {
+    const body = await readRequestBody(req);
+    if (!(await hasTranslationRun(userId, body.runId, user?.email))) {
+      return sendJson(res, 429, { error: 'Cần bắt đầu một lượt dịch hợp lệ (hoặc đã hết lượt dịch hôm nay).', code: 'RUN_REQUIRED' });
+    }
+    const items = Array.isArray(body.items) ? body.items.slice(0, 6) : [];
+    if (!items.length || items.some((it) => typeof it?.imageDataUrl !== 'string' || it.imageDataUrl.length > 4 * 1024 * 1024)) {
+      return sendJson(res, 400, { error: 'Dữ liệu công thức không hợp lệ.' });
+    }
+    if (isServerQuotaBlocked()) {
+      return sendJson(res, 429, { error: 'Máy chủ đang chạm giới hạn Gemini. Thử lại sau ít phút.', code: 'GEMINI_RATE_LIMIT' });
+    }
+    if (!takeOcrQuota(String(userId))) {
+      return sendJson(res, 429, { error: `Đã dùng hết ${OCR_DAILY_LIMIT_PER_USER} lượt OCR hôm nay.`, code: 'OCR_DAILY_LIMIT' });
+    }
+    const result = await transcribeMathImages(items.map((it) => ({ kind: it.kind === 'display' ? 'display' : 'text', imageDataUrl: it.imageDataUrl, hint: String(it.hint || '').slice(0, 900) })));
+    if (!result.available) return sendJson(res, 503, { error: 'Máy chủ chưa cấu hình GEMINI_API_KEY.', code: 'NO_SERVER_KEY' });
     return sendJson(res, 200, { items: result.items });
   }
 

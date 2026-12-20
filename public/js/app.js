@@ -7,6 +7,7 @@ import { extractPdfWithVisualLayout, renderOriginalPdfVisualsFromBuffer, EXTRACT
 import { LANGUAGES_19, runQualityAudit } from './rosettex-pipeline.js';
 import { buildDomainOptgroupsHtml, getDomainLabel } from './domains.js';
 import { generateAcademicDocx } from './docx-exporter.js';
+import { repairMath, translateMathWords } from './math-vision.js';
 import { createFontPicker, fontStackFor } from './font-picker.js';
 import {
   ocrRasterFigures,
@@ -418,14 +419,17 @@ function renderTableHtml(tbl, highlightGlossary = false) {
 function extractAndStripPdfAssets(blocks) {
   const assetsMap = new Map();
   const leanBlocks = (blocks || []).map((b) => {
-    if (b.imageUrl || b.logoUrl) {
+    if (b.imageUrl || b.logoUrl || b.glyphCrop) {
       assetsMap.set(b.id, {
         imageUrl: b.imageUrl || null,
-        logoUrl: b.logoUrl || null
+        logoUrl: b.logoUrl || null,
+        glyphCrop: b.glyphCrop || null
       });
       const copy = { ...b };
       delete copy.imageUrl;
       delete copy.logoUrl;
+      if (copy.glyphCrop) copy.glyphDamaged = true; // the picture of the paragraph stays in memory only
+      delete copy.glyphCrop;
       return copy;
     }
     return b;
@@ -483,7 +487,8 @@ function getBlockAsset(block, docId = state.activeDoc?.id) {
   const cached = scoped ? scoped.get(block.id) : null;
   return {
     imageUrl: block.imageUrl || cached?.imageUrl || null,
-    logoUrl: block.logoUrl || cached?.logoUrl || null
+    logoUrl: block.logoUrl || cached?.logoUrl || null,
+    glyphCrop: block.glyphCrop || cached?.glyphCrop || null
   };
 }
 
@@ -492,6 +497,7 @@ function renderBlockInner(block, side) {
   const isTarget = side === 'target';
 
   if (block.type === 'figure') {
+    if (isTarget && block.mathTex) return mathEquationHtml(block);
     const { imageUrl } = getBlockAsset(block);
     if (!imageUrl) return `<div style="font-size:12px;color:var(--text-muted);text-align:center;">[Hình minh họa gốc]</div>`;
     return `<div class="paper-figure-wrap"><img class="paper-figure-img" data-fig-id="${block.id}" src="${side === 'target' ? getTargetFigureUrl(block, imageUrl) : imageUrl}" alt="Hình minh họa"${mathImgAttrs(block)} /></div>`;
@@ -988,6 +994,12 @@ function mathImgAttrs(block) {
   return ` style="width:${w}%;max-width:100%;max-height:none"`;
 }
 
+/** A transcribed equation (LaTeX read by Gemini Vision from its picture), typeset with KaTeX. */
+function mathEquationHtml(block) {
+  const tex = block.mathTexTranslated || block.mathTex;
+  return `<div class="math-box math-eq" style="background:none;border-left:none;padding:4px 0">${renderLatex(`${tex}${block.mathNo ? `\\tag{${block.mathNo}}` : ''}`, true)}</div>`;
+}
+
 function buildPaperBlockInnerHtml(block, glossary = [], highlightGlossary = true) {
   const val = block.translated || block.source;
   const { imageUrl, logoUrl } = getBlockAsset(block);
@@ -996,6 +1008,7 @@ function buildPaperBlockInnerHtml(block, glossary = [], highlightGlossary = true
     return formatMastheadHtml(val, logoUrl);
   }
   if (block.type === 'figure') {
+    if (block.mathTex) return mathEquationHtml(block);
     if (!imageUrl) return '';
     return `<div class="paper-figure-wrap"><img class="paper-figure-img" data-fig-id="${block.id}" src="${getTargetFigureUrl(block, imageUrl)}" alt="${block.isMathImage ? 'Công thức' : 'Hình minh họa'}"${mathImgAttrs(block)} /></div>`;
   }
@@ -1809,12 +1822,29 @@ function isClientBlockUnderTranslated(b, options) {
   return false;
 }
 
+/** Gemini Vision pass: equation pictures -> LaTeX, paragraphs with lost symbols -> text with inline math. Keeps the originals when unavailable. */
+async function repairMathBlocks(blocks, onProgress) {
+  const needs = (b) => (b.type === 'figure' && b.isMathImage && !b.mathChecked) || (b.type !== 'figure' && b.glyphDamaged && !b.glyphChecked);
+  if (!blocks.some(needs)) return blocks;
+  if (onProgress) onProgress(0, 1, 0, blocks.length, 'Đang đọc công thức bằng Gemini Vision...');
+  try {
+    const patches = await repairMath(blocks, (b, kind) => (kind === 'glyph' ? getBlockAsset(b).glyphCrop : getBlockAsset(b).imageUrl), (items) => api.transcribeMath(items));
+    if (!patches.size) return blocks;
+    return blocks.map((b) => (patches.has(b.id) ? { ...b, ...patches.get(b.id) } : b));
+  } catch (err) {
+    if (err?.status === 401) throw err;
+    return blocks;
+  }
+}
+
 async function translateBlocksProgressively(blocks, options, onProgress = null) {
   // Daily limit per account (5 translation runs/day): consumed once per translation job; throws a clear 429 message when exhausted
   const quota = await api.beginTranslationRun();
   showToast(`Lượt dịch hôm nay: ${quota.used}/${quota.limit} (còn ${quota.remaining})`, 3800);
   const MAX_BLOCKS_PER_REQ = 18;
   const MAX_CHARS_PER_REQ = 6500;
+  // Equations and damaged paragraphs are re-read from their pictures first, so the text below is translated from the repaired source
+  blocks = await repairMathBlocks(blocks, onProgress);
   const total = blocks.length;
 
   // Build character-aware chunks so dense long papers never hit HTTP timeouts
@@ -1903,6 +1933,21 @@ async function translateBlocksProgressively(blocks, options, onProgress = null) 
         return r.blocks;
       });
       out.splice(0, out.length, ...withTables);
+    } catch (err) {
+      if (err?.status === 401) throw err;
+    }
+  }
+
+  // Words inside transcribed equations (\text{if}, \text{retro} ...) are translated; symbols and structure stay
+  if (out.some((b) => b.type === 'figure' && b.mathTex)) {
+    try {
+      const withMath = options.sourceLang !== options.targetLang
+        ? await translateMathWords(out, async (fake) => {
+            const r = await api.translateBlocks({ blocks: fake, ...options, forceRetranslateFromSource: true });
+            return r.blocks;
+          })
+        : out;
+      out.splice(0, out.length, ...withMath);
     } catch (err) {
       if (err?.status === 401) throw err;
     }

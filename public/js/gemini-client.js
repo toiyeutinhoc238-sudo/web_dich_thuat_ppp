@@ -240,6 +240,39 @@ export async function ocrFigureWithGemini(imageDataUrl) {
     }));
 }
 
+function buildMathPrompt(items) {
+  const lines = items.map((it, i) => {
+    const hint = String(it.hint || '').replace(/\s+/g, ' ').slice(0, 700);
+    return `Image ${i + 1}: kind=${it.kind === 'display' ? 'display' : 'text'}${hint ? '; PDF text layer (may be wrong or have missing symbols): ' + JSON.stringify(hint) : ''}`;
+  });
+  return [
+    'You transcribe mathematics from page crops of academic papers. The images are given in order, Image 1 first.',
+    ...lines,
+    'Return ONLY JSON: {"items": [{"n": 1, "latex": "..."}, {"n": 2, "text": "..."}]} with one entry per image.',
+    'kind=display: the image is ONE displayed equation (it may end with its number in parentheses). Put the equation in "latex" as LaTeX that KaTeX can render.',
+    '  - Do NOT include the equation number, \\tag, \\label or \\begin{equation}. Several lines: \\begin{aligned} ... \\end{aligned}. Cases: \\begin{cases}.',
+    '  - Use \\mathcal, \\mathbb, \\hat, \\left( \\right), \\text{...} for words. Copy exactly what is printed: never simplify, complete, correct or rename symbols.',
+    'kind=text: the image is a paragraph of prose containing inline formulas. Put the full paragraph in "text", exactly as printed and in reading order, wrapping EVERY inline formula or symbol in $...$ with LaTeX. Join hyphenated line breaks. Keep citations such as [12] as they are. Do not translate.',
+    'If an image is unreadable, return an empty string for it. Never invent content.'
+  ].join('\n');
+}
+
+/**
+ * Transcribe equation crops (kind=display -> latex) and damaged paragraphs (kind=text -> text) with Gemini Vision.
+ * items: [{ id, kind, imageUrl, hint }]; returns [{ n, latex?, text? }] (n is 1-based, in item order).
+ */
+export async function transcribeMathWithGemini(items) {
+  const images = [];
+  for (const it of items) {
+    const m = String(it.imageUrl || '').match(/^data:(image\/[a-z+.-]+);base64,(.+)$/i);
+    if (!m) return [];
+    images.push({ mime: m[1], data: m[2] });
+  }
+  const raw = await callGemini(buildMathPrompt(items), { images });
+  const arr = Array.isArray(raw) ? raw : Array.isArray(raw?.items) ? raw.items : [];
+  return arr.filter((r) => r && Number.isFinite(Number(r.n)));
+}
+
 export async function testGeminiConnection(apiKey, model) {
   const reply = await callGemini('Reply with the single word: OK', {
     expectJson: false,

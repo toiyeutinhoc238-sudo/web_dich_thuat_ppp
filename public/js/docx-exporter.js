@@ -15,6 +15,8 @@
  *   - Both Single-Language A4 Portrait (.docx) and Bilingual 2-Column A4 Landscape (.docx)
  */
 
+import { texToOmmlPara } from './math-omml.js';
+
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
 // A4 Portrait (210mm x 297mm) in twips (1 mm = 56.6929 twips; 1 cm = 360000 EMU)
@@ -1308,6 +1310,11 @@ function renderSingleBlockXml(block, fontName, mediaByBlock, printableTwips, pri
   }
 
   if (type === 'figure') {
+    // equations read by Gemini Vision become real, editable Word equations (the picture stays as the fallback)
+    if (block.mathTex) {
+      const omml = texToOmmlPara(block.mathTexTranslated || block.mathTex, { tag: block.mathNo ? `(${block.mathNo})` : '', sizePt: 11 });
+      if (omml) return `<w:p><w:pPr><w:keepLines/><w:spacing w:before="120" w:after="120"/><w:jc w:val="center"/></w:pPr>${omml}</w:p>`;
+    }
     const figMedia = mediaByBlock.get(`${block.id}:figure`);
     if (!figMedia) return '';
     // equation images keep their size relative to the text column instead of stretching to the full width
@@ -1764,6 +1771,7 @@ export async function generateAcademicDocx(doc, options = {}) {
   const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document
   xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+  xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"
   xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
   xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
   xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
