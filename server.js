@@ -161,7 +161,9 @@ function serveStatic(req, res, pathname) {
     }
     const ext = path.extname(fullPath).toLowerCase();
     // Always revalidate app code so a normal reload picks up new deployments (no stale cached modules)
-    const noCache = ['.html', '.js', '.mjs', '.css'].includes(ext) ? { 'Cache-Control': 'no-cache' } : {};
+    const isVendor = fullPath.split(path.sep).join('/').includes('/public/vendor/');
+    const noCache = isVendor ? { 'Cache-Control': 'public, max-age=31536000, immutable' }
+      : ['.html', '.js', '.mjs', '.css'].includes(ext) ? { 'Cache-Control': 'no-cache' } : {};
     res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream', ...noCache });
     res.end(content);
   });
