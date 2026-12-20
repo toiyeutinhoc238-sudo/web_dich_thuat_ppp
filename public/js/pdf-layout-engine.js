@@ -1682,6 +1682,9 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
           ? Math.max(Math.max(item.fontSize, ln.fontSize) * 3.4, 44)
           : Math.max(Math.max(item.fontSize, ln.fontSize) * 2.45, 32);
 
+      // a "[4]" tag that opens a reference in the next column must not hang on the end of this column's text line (an inline citation sits a word-space away)
+      if (item.isRefTagOnly && !ln.startsWithRefTagOnly && !item.isBulletGlyph && item.x >= ln.right && horizGap > Math.max(item.fontSize, ln.fontSize) * 1.6) continue;
+
       // Guard against bridging across ANY multi-column gutter (2, 3, 4, 5, 6+ columns!) — never block bullet/ref-tag attachments!
       const crossesColumnGutter =
         !isBulletAttach &&
