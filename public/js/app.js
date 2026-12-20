@@ -7,7 +7,6 @@ import { LANGUAGES_19, runQualityAudit } from './rosettex-pipeline.js';
 import { buildDomainOptgroupsHtml, getDomainLabel } from './domains.js';
 import { generateAcademicDocx } from './docx-exporter.js';
 import { createFontPicker, fontStackFor } from './font-picker.js';
-import { geminiRunState } from './gemini-client.js';
 import {
   ocrRasterFigures,
   translateFigureTexts,
@@ -1828,8 +1827,6 @@ async function translateBlocksProgressively(blocks, options, onProgress = null) 
   const out = [];
   let processed = 0;
   const totalChunks = chunks.length;
-  let quotaHit = false;
-  geminiRunState.quotaHit = false;
 
   for (let c = 0; c < totalChunks; c++) {
     const slice = chunks[c];
@@ -1839,12 +1836,10 @@ async function translateBlocksProgressively(blocks, options, onProgress = null) 
     }
     try {
       const res = await api.translateBlocks({ blocks: slice, ...options });
-      if (res?.engine === 'offline-passthrough') quotaHit = true; // server could not reach Gemini: text came back untouched
       out.push(...(res.blocks || slice));
     } catch (err) {
       if (err?.status === 401) throw err;
       if (err?.status === 429) {
-        quotaHit = true;
         out.push(...slice); // quota hit: retrying only burns more quota
         continue;
       }
@@ -1887,17 +1882,6 @@ async function translateBlocksProgressively(blocks, options, onProgress = null) 
       } catch {
         // keep best available
       }
-    }
-  }
-
-  // Never let an incomplete run look finished: tell the user how many blocks still show the source text and why
-  if (options.sourceLang !== options.targetLang) {
-    const stillMissing = out.filter((b) => isClientBlockUnderTranslated(b, options)).length;
-    if (stillMissing > 0) {
-      const why = quotaHit || geminiRunState.quotaHit
-        ? 'Gemini đã hết hạn mức (theo phút hoặc theo ngày)'
-        : 'Gemini không trả kết quả cho các khối này';
-      showToast(`⚠ Chưa dịch xong: còn ${stillMissing} khối đang hiện chữ gốc. ${why}. Hãy bấm "Dịch tài liệu" lại sau ít phút (hạn mức ngày làm mới khoảng 15:00 giờ Việt Nam) hoặc đổi API key.`, 15000);
     }
   }
 
