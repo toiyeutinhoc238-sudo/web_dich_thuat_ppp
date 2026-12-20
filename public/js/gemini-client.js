@@ -91,6 +91,8 @@ const deadEndpoints = new Map(); // url-host -> until (403 API disabled / 404 no
 let nextSlotAt = 0;
 let minGapMs = 1200;
 const FREE_TIER_GAP_MS = 6500; // free tier ≈ 10 requests/min: once we see a 429, pace to that for the rest of the session
+/** Set when a translation call ran into the Gemini quota: the caller reads it to warn the user instead of silently showing source text */
+export const geminiRunState = { quotaHit: false };
 let quotaBlockedUntil = 0;
 let quotaBlockedIsDaily = false;
 
@@ -334,6 +336,7 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
         } catch (err) {
           if (isQuotaError(err)) {
             console.warn('Gemini quota reached, skipping remaining retries:', err.message);
+            geminiRunState.quotaHit = true;
             break;
           }
           if (attempt === 2) console.warn('Gemini chunk failed after retries:', err.message);
