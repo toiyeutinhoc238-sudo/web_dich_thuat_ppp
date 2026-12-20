@@ -372,6 +372,8 @@ export function runQualityAudit(doc, glossary = []) {
       const trgSig = plainSignature(trg);
       const missingMath = srcProt.math.filter((m) => {
         if (trg.includes(m)) return false;
+        // a "formula" that is really words in math mode ("$mean\ phase$") is translated with the text around it
+        if (/[A-Za-z]{4,}/.test(m.replace(/\\(?:text|mathrm|mathbf|mathit|operatorname|mbox)\s*\{[^{}]*\}/g, '').replace(/\\[A-Za-z]+/g, ''))) return false;
         const sig = mathSignature(m);
         return !(sig && trgSig.includes(sig));
       });

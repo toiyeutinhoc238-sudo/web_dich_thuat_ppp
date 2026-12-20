@@ -151,7 +151,8 @@ export async function repairMath(blocks, getImageUrl, transcribeFn, { batch = 4,
         if (acceptDisplay(tex, it.hint)) patches.set(it.id, { mathTex: tex, mathChecked: true });
         else patches.set(it.id, { mathChecked: true });
       } else {
-        const t = String(r.text || '').replace(/\s+/g, ' ').trim();
+        // plain words the model put in math mode ("$mean\ phase$") are text, not a formula: the translator would rewrite them and the check would report a lost formula
+        const t = String(r.text || '').replace(/\s+/g, ' ').trim().replace(/\$([A-Za-z]{3,}(?:\\ [A-Za-z]{2,})*)\$/g, (m, w) => w.replace(/\\ /g, ' '));
         if (acceptParagraph(t, it.hint)) patches.set(it.id, { source: t, glyphRepaired: true, glyphChecked: true, glyphDamaged: undefined, glyphCrop: undefined });
         else patches.set(it.id, { glyphChecked: true, glyphDamaged: undefined, glyphCrop: undefined });
       }
