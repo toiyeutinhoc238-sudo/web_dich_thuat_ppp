@@ -2,6 +2,7 @@ import { api, clearSavedSessionToken } from './api.js';
 import { syncAdminButton } from './admin.js';
 import { escapeHtml, renderLatex, renderRichAcademicText } from './math-renderer.js';
 import { lookupTerm } from './wikimedia.mjs';
+import { lookupWord } from './dictionary.mjs';
 import { detectLanguageFromBlocks } from './lang-detect.js';
 import { extractDocxFile } from './doc-extractor.js';
 import { extractPdfWithVisualLayout, renderOriginalPdfVisualsFromBuffer, EXTRACT_VERSION } from './pdf-layout-engine.js';
@@ -183,6 +184,7 @@ const els = {
   popoverDefinition: $('popoverDefinition'),
   popoverUsage: $('popoverUsage'),
   popoverWiki: $('popoverWiki'),
+  popoverDict: $('popoverDict'),
   closePopoverBtn: $('closePopoverBtn'),
   popoverPinKeepBtn: $('popoverPinKeepBtn'),
   popoverPinCustomBtn: $('popoverPinCustomBtn'),
@@ -1673,6 +1675,8 @@ function setupSelectionTermLookup() {
     els.popoverUsage.textContent = '';
     els.popoverWiki.classList.add('hidden');
     els.popoverWiki.innerHTML = '';
+    els.popoverDict.classList.add('hidden');
+    els.popoverDict.innerHTML = '';
 
     els.selectionPopover.classList.remove('hidden');
     els.selectionPopover.style.left = `${left}px`;
@@ -1689,6 +1693,29 @@ function setupSelectionTermLookup() {
       const docTl = state.activeDoc?.targetLang || els.targetLangSelect?.value || 'vi';
       const [lookLang, otherLang] = inTarget ? [docTl, docSl] : [docSl, docTl];
       const phrase = text;
+      // a single word also gets a dictionary entry: IPA + audio, definitions, synonyms, translations (Wiktionary data)
+      lookupWord(phrase, lookLang, otherLang)
+        .then((d) => {
+          if (!d || state.selectedPhrase !== phrase || els.selectionPopover.classList.contains('hidden')) return;
+          const clip2 = (t, n) => (t.length > n ? t.slice(0, n).replace(/\s+\S*$/, '') + '…' : t);
+          els.popoverDict.innerHTML =
+            `<div class="popover-dict-head"><span>Từ điển · ${escapeHtml(d.lang.toUpperCase())}</span>` +
+            (d.ipa ? `<span class="popover-ipa">${escapeHtml(d.ipa)}</span>` : '') +
+            (d.audio ? `<button type="button" class="popover-audio" id="popoverAudioBtn" title="Nghe phát âm" aria-label="Nghe phát âm">🔊</button>` : '') +
+            `</div>` +
+            d.entries
+              .map((e) => `<div class="popover-dict-pos"><em>${escapeHtml(e.pos)}</em> ${escapeHtml(e.defs.map((x) => clip2(x, 140)).join('; '))}</div>`)
+              .join('') +
+            (d.entries[0]?.example ? `<div class="popover-dict-ex">“${escapeHtml(clip2(d.entries[0].example, 140))}”</div>` : '') +
+            (d.translations.length ? `<div class="popover-dict-tr">→ ${escapeHtml(d.translations.join(', '))}</div>` : '') +
+            (d.synonyms.length ? `<div class="popover-dict-syn">≈ ${escapeHtml(d.synonyms.join(', '))}</div>` : '') +
+            `<a class="popover-dict-src" href="${escapeHtml(d.url)}" target="_blank" rel="noopener noreferrer">Wiktionary ↗</a>`;
+          els.popoverDict.classList.remove('hidden');
+          const ab = $('popoverAudioBtn');
+          if (ab) ab.addEventListener('click', () => { try { new Audio(d.audio).play(); } catch { /* audio blocked */ } });
+          reposition();
+        })
+        .catch(() => {});
       lookupTerm(phrase, lookLang, otherLang)
         .then((w) => {
           if (!w || state.selectedPhrase !== phrase || els.selectionPopover.classList.contains('hidden')) return;

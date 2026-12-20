@@ -3509,3 +3509,15 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
 .popover-wiki-head { display: flex; justify-content: space-between; gap: 8px; font-size: .78em; text-transform: uppercase; letter-spacing: .04em; opacity: .75; }
 .popover-wiki-head a, .popover-wiki-tr a { color: inherit; font-weight: 600; text-decoration: underline; }
 .popover-wiki-tr { margin-top: 4px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+
+/* Dictionary block in the term popover */
+.popover-dict { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border, #d8d8e0); font-size: .82em; line-height: 1.45; }
+.popover-dict.hidden { display: none; }
+.popover-dict-head { display: flex; align-items: center; gap: 8px; font-size: .78em; text-transform: uppercase; letter-spacing: .04em; opacity: .8; }
+.popover-ipa { text-transform: none; letter-spacing: 0; font-family: "Segoe UI", "Noto Sans", sans-serif; opacity: .95; }
+.popover-audio { border: 0; background: transparent; cursor: pointer; font-size: 1.15em; padding: 0 2px; }
+.popover-dict-pos { margin-top: 3px; }
+.popover-dict-ex { margin-top: 2px; font-style: italic; opacity: .75; }
+.popover-dict-tr { margin-top: 3px; font-weight: 600; }
+.popover-dict-syn { margin-top: 2px; opacity: .8; }
+.popover-dict-src { display: inline-block; margin-top: 4px; font-size: .85em; opacity: .7; color: inherit; }
