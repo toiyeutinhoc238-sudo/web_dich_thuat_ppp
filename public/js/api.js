@@ -378,6 +378,41 @@ export const api = {
     }
   },
 
+  /** Paper search through the server (shared cache, optional OpenAlex key). undefined = the page should ask OpenAlex itself. */
+  async remotePapers(opts) {
+    if (useLocalFallback) return undefined;
+    try {
+      const token = getSavedSessionToken();
+      const qs = new URLSearchParams({
+        q: opts.q || '', sort: opts.sort || 'relevance', oa: opts.oaOnly ? '1' : '0', page: String(opts.page || 1), from: String(opts.yearFrom || 0)
+      }).toString();
+      const res = await fetch(`/api/papers/search?${qs}`, { credentials: 'same-origin', headers: token ? { Authorization: `Bearer ${token}` } : {} });
+      if (!res.ok) return undefined;
+      const j = await res.json();
+      return j && Array.isArray(j.results) ? j : undefined;
+    } catch {
+      return undefined;
+    }
+  },
+
+  /** An open-access PDF as a Blob, downloaded by the server (publishers send no CORS headers). Not available on static hosting. */
+  async fetchPaperPdf(url) {
+    if (useLocalFallback) {
+      const err = new Error('Bản web tĩnh không tải hộ PDF được. Hãy mở liên kết, tải file về rồi kéo thả vào đây.');
+      err.noProxy = true;
+      throw err;
+    }
+    const token = getSavedSessionToken();
+    const res = await fetch(`/api/papers/pdf?url=${encodeURIComponent(url)}`, { credentials: 'same-origin', headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    if (!res.ok) {
+      const j = await res.json().catch(() => ({}));
+      const err = new Error(j.error || `Không tải được PDF (${res.status}).`);
+      err.status = res.status;
+      throw err;
+    }
+    return res.blob();
+  },
+
   explainTerm: (phrase, domain) =>
     hasConfiguredApiKey()
       ? localEngine.explainTerm(phrase, domain)

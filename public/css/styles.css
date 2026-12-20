@@ -3527,3 +3527,24 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
 .layout-ai-row label { display: block; flex: 1; line-height: 1.35; }
 .layout-ai-hint { display: block; opacity: .7; font-size: .85em; font-weight: 400; }
 .layout-ai-row select { flex: none; max-width: 210px; }
+
+/* ---- Paper search (upload modal) ---- */
+.paper-search-form { display: flex; gap: 8px; align-items: stretch; }
+.paper-search-form .url-input-wrap { flex: 1; }
+.paper-search-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 8px 0 4px; font-size: .82rem; color: var(--text-muted, #6b7280); }
+.paper-search-opts select { max-width: 190px; }
+.paper-search-opts label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+.paper-search-src { margin-left: auto; opacity: .75; }
+.paper-results { max-height: 340px; overflow-y: auto; margin: 6px 0 4px; display: flex; flex-direction: column; gap: 10px; padding-right: 4px; }
+.paper-results.hidden { display: none; }
+.paper-count, .paper-empty { font-size: .82rem; color: var(--text-muted, #6b7280); margin: 2px 0; }
+.paper-card { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--surface, transparent); }
+.paper-card h5 { margin: 0 0 4px; font-size: .92rem; line-height: 1.35; }
+.paper-meta { font-size: .78rem; color: var(--text-muted, #6b7280); }
+.paper-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.paper-chip { font-size: .72rem; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); }
+.paper-chip.oa { color: #047857; border-color: #6ee7b7; background: rgba(16, 185, 129, .08); }
+.paper-abs { font-size: .8rem; line-height: 1.45; margin: 4px 0 8px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.paper-card.open .paper-abs { display: block; -webkit-line-clamp: unset; }
+.paper-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.paper-actions .btn-primary, .paper-actions .btn-ghost, .paper-more { font-size: .78rem; padding: 5px 10px; text-decoration: none; }

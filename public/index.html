@@ -624,6 +624,26 @@
           </select>
         </div>
 
+        <div class="modal-divider"><span>HOẶC TÌM BÀI BÁO LIÊN QUAN</span></div>
+
+        <form class="paper-search-form" id="paperSearchForm">
+          <div class="url-input-wrap">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+            <input type="text" id="paperSearchInput" placeholder="Từ khóa, tên bài, tác giả, DOI hoặc mã arXiv (VD: lumbar spondylolisthesis landmark detection)" autocomplete="off" />
+          </div>
+          <button type="submit" class="btn-primary" id="paperSearchBtn">Tìm</button>
+        </form>
+        <div class="paper-search-opts">
+          <select id="paperSearchSort" aria-label="Sắp xếp">
+            <option value="relevance">Liên quan nhất</option>
+            <option value="cited">Nhiều trích dẫn nhất</option>
+            <option value="newest">Mới nhất</option>
+          </select>
+          <label><input type="checkbox" id="paperSearchOa" checked /> Chỉ bài có PDF miễn phí</label>
+          <span class="paper-search-src">Nguồn: OpenAlex</span>
+        </div>
+        <div class="paper-results hidden" id="paperResults" aria-live="polite"></div>
+
         <div class="modal-divider"><span>HOẶC DÁN LIÊN KẾT BÀI BÁO</span></div>
 
         <!-- arXiv / DOI Input -->

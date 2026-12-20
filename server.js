@@ -41,6 +41,8 @@ const {
   verifyGoogleIdToken
 } = require('./lib/auth');
 const { parseAcademicText, parseUploadedFile, parsePaperUrl } = require('./lib/parser');
+const { downloadPdf } = require('./lib/pdf-proxy');
+let pdfDownloads = 0;
 const { translateBlocks, generateAcademicSummary, explainAcademicTerm, ocrFigureImage, transcribeMathImages, isServerQuotaBlocked } = require('./lib/translator');
 
 // The one and only administrator account (override with ADMIN_EMAIL; matched against the Google-verified e-mail)
@@ -523,6 +525,45 @@ async function handleApi(req, res, pathname) {
       return sendJson(res, 200, { data: data || null });
     } catch (err) {
       return sendJson(res, 502, { error: 'Lookup unavailable', detail: String(err?.message || err) });
+    }
+  }
+
+  // GET /api/papers/search?q=&sort=&oa=&page= -> OpenAlex paper search (shared MongoDB cache; OPENALEX_API_KEY optional)
+  if (method === 'GET' && pathname === '/api/papers/search') {
+    const sp = new URL(req.url, 'http://localhost').searchParams;
+    try {
+      const { papers } = await require('./lib/lookup').loadLookup();
+      const data = await papers.searchPapers(
+        {
+          q: sp.get('q') || '',
+          sort: sp.get('sort') || 'relevance',
+          oaOnly: sp.get('oa') === '1',
+          page: Number(sp.get('page')) || 1,
+          perPage: 10,
+          yearFrom: Number(sp.get('from')) || 0
+        },
+        { apiKey: process.env.OPENALEX_API_KEY || '' }
+      );
+      if (!data) return sendJson(res, 502, { error: 'Không tra được kho bài báo lúc này. Thử lại sau ít phút.' });
+      return sendJson(res, 200, data);
+    } catch (err) {
+      return sendJson(res, 502, { error: 'Không tra được kho bài báo lúc này.', detail: String(err?.message || err) });
+    }
+  }
+
+  // GET /api/papers/pdf?url= -> download an open-access PDF for the browser (https + public addresses only, <= 60 MB, must be a PDF)
+  if (method === 'GET' && pathname === '/api/papers/pdf') {
+    const target = new URL(req.url, 'http://localhost').searchParams.get('url') || '';
+    if (pdfDownloads >= 3) return sendJson(res, 429, { error: 'Máy chủ đang tải nhiều PDF, thử lại sau ít giây.' });
+    pdfDownloads++;
+    try {
+      const buf = await downloadPdf(target);
+      res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Length': buf.length, 'Cache-Control': 'no-store' });
+      return res.end(buf);
+    } catch (err) {
+      return sendJson(res, 502, { error: String(err?.message || 'Không tải được PDF.') });
+    } finally {
+      pdfDownloads--;
     }
   }
 

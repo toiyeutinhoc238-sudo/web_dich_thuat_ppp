@@ -3,6 +3,7 @@ import { syncAdminButton } from './admin.js';
 import { escapeHtml, renderLatex, renderRichAcademicText } from './math-renderer.js';
 import { lookupTerm } from './wikimedia.mjs';
 import { lookupWord } from './dictionary.mjs';
+import { searchPapers } from './paper-search.mjs';
 import { createLayoutProvider, getLayoutAiMode, setLayoutAiMode } from './layout-ai.js';
 import { prefetchLookups } from './lookup-prefetch.mjs';
 import { detectLanguageFromBlocks } from './lang-detect.js';
@@ -162,6 +163,12 @@ const els = {
   fileInput: $('fileInput'),
   urlImportForm: $('urlImportForm'),
   paperUrlInput: $('paperUrlInput'),
+  paperSearchForm: $('paperSearchForm'),
+  paperSearchInput: $('paperSearchInput'),
+  paperSearchBtn: $('paperSearchBtn'),
+  paperSearchSort: $('paperSearchSort'),
+  paperSearchOa: $('paperSearchOa'),
+  paperResults: $('paperResults'),
 
   summaryDrawer: $('summaryDrawer'),
   closeSummaryDrawerBtn: $('closeSummaryDrawerBtn'),
@@ -2380,6 +2387,93 @@ async function handleFileUpload(file) {
   }
 }
 
+/* ---------- Paper search (OpenAlex) ---------- */
+let paperSearchState = { q: '', page: 1, total: 0, results: [] };
+
+function paperCardHtml(p, i) {
+  const meta = [p.authors, p.year, p.venue].filter(Boolean).map(escapeHtml).join(' · ');
+  const abs = p.abstract ? escapeHtml(p.abstract) : '<em>Không có tóm tắt trong cơ sở dữ liệu.</em>';
+  const cite = p.cited ? `<span class="paper-chip">${p.cited.toLocaleString('vi-VN')} trích dẫn</span>` : '';
+  const oa = p.pdf ? '<span class="paper-chip oa">PDF miễn phí</span>' : p.isOa ? '<span class="paper-chip">Mở (chỉ trang web)</span>' : '<span class="paper-chip">Cần quyền truy cập</span>';
+  const absKey = p.arxivId || p.doi;
+  return `<article class="paper-card" data-i="${i}">
+    <h5>${escapeHtml(p.title)}</h5>
+    <div class="paper-meta">${meta}</div>
+    <div class="paper-chips">${oa}${cite}${p.lang && p.lang !== 'en' ? `<span class="paper-chip">${escapeHtml(p.lang)}</span>` : ''}</div>
+    <p class="paper-abs">${abs}</p>
+    <div class="paper-actions">
+      ${p.pdf ? '<button type="button" class="btn-primary" data-act="pdf">Dịch toàn văn (PDF)</button>' : ''}
+      ${absKey ? '<button type="button" class="btn-outline" data-act="abs">Dịch tóm tắt</button>' : ''}
+      ${p.abstract ? '<button type="button" class="btn-outline" data-act="more">Xem đủ tóm tắt</button>' : ''}
+      ${p.url ? `<a class="btn-outline" href="${escapeHtml(p.url)}" target="_blank" rel="noopener noreferrer">Trang gốc ↗</a>` : ''}
+    </div>
+  </article>`;
+}
+
+function renderPaperResults(append = false) {
+  const box = els.paperResults;
+  const { results, total, q } = paperSearchState;
+  if (!results.length) {
+    box.innerHTML = `<p class="paper-empty">Không tìm thấy bài nào cho “${escapeHtml(q)}”. Thử từ khóa tiếng Anh hoặc bỏ lọc “chỉ bài có PDF miễn phí”.</p>`;
+    return;
+  }
+  const more = results.length < total ? '<button type="button" class="btn-outline paper-more" data-act="next">Xem thêm kết quả</button>' : '';
+  box.innerHTML = `<div class="paper-count">${total.toLocaleString('vi-VN')} kết quả — hiển thị ${results.length}</div>${results.map(paperCardHtml).join('')}${more}`;
+  if (append) box.scrollTop = box.scrollTop;
+}
+
+async function runPaperSearch(page = 1) {
+  const q = els.paperSearchInput.value.trim();
+  if (q.length < 2) return;
+  els.paperResults.classList.remove('hidden');
+  els.paperSearchBtn.disabled = true;
+  if (page === 1) els.paperResults.innerHTML = '<p class="paper-empty">Đang tìm...</p>';
+  try {
+    const data = await searchPapers(
+      { q, sort: els.paperSearchSort.value, oaOnly: els.paperSearchOa.checked, page, perPage: 10 },
+      { remote: api.remotePapers }
+    );
+    if (!data) {
+      els.paperResults.innerHTML = '<p class="paper-empty">Không kết nối được kho bài báo (mạng hoặc đã quá giới hạn lượt tra). Thử lại sau ít phút.</p>';
+      return;
+    }
+    paperSearchState = {
+      q,
+      page,
+      total: data.total,
+      results: page === 1 ? data.results : paperSearchState.results.concat(data.results)
+    };
+    renderPaperResults(page > 1);
+  } finally {
+    els.paperSearchBtn.disabled = false;
+  }
+}
+
+async function translatePaperPdf(p) {
+  if (!requireAuth('dịch toàn văn bài báo', () => openUploadModalGuarded(true))) return;
+  try {
+    showToast('Đang tải PDF của bài báo...', 4000);
+    const blob = await api.fetchPaperPdf(p.pdf);
+    const base = (p.title || 'paper').replace(/[^\p{L}\p{N}]+/gu, '_').slice(0, 60) || 'paper';
+    await handleFileUpload(new File([blob], `${base}.pdf`, { type: 'application/pdf' }));
+  } catch (err) {
+    if (err?.status === 401) return;
+    showToast(`${err?.message || 'Không tải được PDF.'}${p.url && !err?.noProxy ? ' Bạn có thể mở trang gốc, tải về rồi kéo thả vào đây.' : ''}`, 7000);
+  }
+}
+
+function onPaperResultsClick(e) {
+  const btn = e.target.closest('[data-act]');
+  if (!btn) return;
+  if (btn.dataset.act === 'next') return void runPaperSearch(paperSearchState.page + 1);
+  const card = btn.closest('.paper-card');
+  const p = card && paperSearchState.results[Number(card.dataset.i)];
+  if (!p) return;
+  if (btn.dataset.act === 'pdf') translatePaperPdf(p);
+  else if (btn.dataset.act === 'abs') handleUrlImport(p.arxivId || p.doi);
+  else if (btn.dataset.act === 'more') card.classList.toggle('open');
+}
+
 async function handleUrlImport(url) {
   if (!url.trim()) return;
   if (!requireAuth('nhập bài báo từ arXiv / DOI để dịch thuật', () => openUploadModalGuarded(true))) return;
@@ -3149,6 +3243,15 @@ function bindEvents() {
       handleFileUpload(e.dataTransfer.files[0]);
     }
   });
+
+  // Paper search
+  els.paperSearchForm?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    runPaperSearch(1);
+  });
+  els.paperSearchSort?.addEventListener('change', () => paperSearchState.q && runPaperSearch(1));
+  els.paperSearchOa?.addEventListener('change', () => paperSearchState.q && runPaperSearch(1));
+  els.paperResults?.addEventListener('click', onPaperResultsClick);
 
   // URL import (arXiv / DOI)
   els.urlImportForm.addEventListener('submit', (e) => {
