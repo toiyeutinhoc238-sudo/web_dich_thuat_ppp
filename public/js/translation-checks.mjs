@@ -42,6 +42,13 @@ export function checkTranslation({ source, translated, type }, targetLang) {
     issues.push({ kind: 'digits', level: 'error', msg: 'use ASCII digits 0-9 as in the source' });
   }
 
+  // 2b. Unicode math letters (𝑁 𝑝 𝑡 𝑑 …) must not be flattened into plain Latin letters.
+  const MATH_ALNUM = /[\u{1D400}-\u{1D7FF}]/gu;
+  const mathSrc = (src.match(MATH_ALNUM) || []).length;
+  if (mathSrc > 0 && (dst.match(MATH_ALNUM) || []).length < mathSrc) {
+    issues.push({ kind: 'mathletters', level: 'error', msg: 'keep the Unicode mathematical letters (such as 𝑁, 𝑝, 𝑡, 𝑑, 𝑇) exactly as in the source; do not replace them with plain letters' });
+  }
+
   // 3. Placeholders (when the text still contains them).
   const ps = (src.match(PLACEHOLDER) || []).sort().join('|');
   const pd = (dst.match(PLACEHOLDER) || []).sort().join('|');
