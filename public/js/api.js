@@ -359,6 +359,25 @@ export const api = {
           () => localEngine.summarizeDocument(doc)
         ),
 
+  /**
+   * Dictionary / Wikipedia entry through the server (its MongoDB cache is shared by all users and spares each browser the rate limits).
+   * Returns the entry, or undefined when the server cannot answer (static hosting, signed out, offline, nothing found there):
+   * the caller then asks the public APIs directly, and finally falls back to its own offline (IndexedDB) cache.
+   */
+  async remoteLookup(kind, params) {
+    if (useLocalFallback) return undefined;
+    try {
+      const token = getSavedSessionToken();
+      const qs = new URLSearchParams(params).toString();
+      const res = await fetch(`/api/lookup/${kind}?${qs}`, { credentials: 'same-origin', headers: token ? { Authorization: `Bearer ${token}` } : {} });
+      if (!res.ok) return undefined;
+      const j = await res.json();
+      return j && j.data ? j.data : undefined;
+    } catch {
+      return undefined;
+    }
+  },
+
   explainTerm: (phrase, domain) =>
     hasConfiguredApiKey()
       ? localEngine.explainTerm(phrase, domain)

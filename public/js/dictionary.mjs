@@ -4,7 +4,7 @@
  *  - api.dictionaryapi.dev  : English only, adds recorded pronunciation audio
  * Best effort: any failure or timeout just returns null and the popover shows its other sections.
  */
-const cache = new Map();
+import { cget, cset } from './lookup-cache.mjs';
 const ISO3 = { zh: 'cmn' }; // freedictionaryapi uses ISO 639-3 for Chinese
 
 async function getJson(url, ms = 6000) {
@@ -26,13 +26,22 @@ const baseCode = (c) => String(c || '').toLowerCase().split('-')[0];
 /**
  * @returns {Promise<null | { word, lang, ipa, audio, entries: Array<{pos, defs: string[], example: string}>, synonyms: string[], translations: string[], url }>}
  */
-export async function lookupWord(word, sourceLang = 'en', targetLang = 'vi') {
+export async function lookupWord(word, sourceLang = 'en', targetLang = 'vi', { remote = null } = {}) {
   const w = String(word || '').trim();
   if (!/^[\p{L}][\p{L}'’-]{1,40}$/u.test(w)) return null; // one word only
   const sl = baseCode(sourceLang) === 'auto' || !sourceLang ? 'en' : baseCode(sourceLang);
   const tl = baseCode(targetLang) || 'vi';
   const key = `${sl}|${tl}|${w.toLowerCase()}`;
-  if (cache.has(key)) return cache.get(key);
+  const hit = await cget(key);
+  if (hit) return hit.v;
+  if (remote) {
+    try {
+      const rv = await remote('word', { w, sl, tl });
+      if (rv !== undefined) return cset(key, rv);
+    } catch {
+      /* fall through to the direct call */
+    }
+  }
 
   const code = (l) => ISO3[l] || l;
   const [free, en] = await Promise.all([
@@ -87,10 +96,9 @@ export async function lookupWord(word, sourceLang = 'en', targetLang = 'vi') {
 
   if (!out.entries.length && !out.translations.length) {
     // a definite "not a word" is remembered; a network failure is not
-    if ((free && free !== null) || (en && en.notFound)) cache.set(key, null);
-    return null;
+    if (free !== null || (en && en.notFound)) return cset(key, null);
+    return (await cget(key, { stale: true }))?.v ?? null; // offline: an older answer beats none
   }
   if (!out.url) out.url = `https://en.wiktionary.org/wiki/${encodeURIComponent(w.toLowerCase())}`;
-  cache.set(key, out);
-  return out;
+  return cset(key, out);
 }

@@ -512,6 +512,20 @@ async function handleApi(req, res, pathname) {
     return sendJson(res, 200, { summary });
   }
 
+  // GET /api/lookup/word?w=&sl=&tl= and /api/lookup/term?q=&sl=&tl= -> dictionary / Wikipedia entry, cached in MongoDB for everyone
+  if (method === 'GET' && (pathname === '/api/lookup/word' || pathname === '/api/lookup/term')) {
+    const sp = new URL(req.url, 'http://localhost').searchParams;
+    const sl = (sp.get('sl') || 'en').slice(0, 8);
+    const tl = (sp.get('tl') || 'vi').slice(0, 8);
+    try {
+      const { wiki, dict } = await require('./lib/lookup').loadLookup();
+      const data = pathname === '/api/lookup/word' ? await dict.lookupWord(sp.get('w') || '', sl, tl) : await wiki.lookupTerm(sp.get('q') || '', sl, tl);
+      return sendJson(res, 200, { data: data || null });
+    } catch (err) {
+      return sendJson(res, 502, { error: 'Lookup unavailable', detail: String(err?.message || err) });
+    }
+  }
+
   // POST /api/explain-term -> Explain highlighted term
   if (method === 'POST' && pathname === '/api/explain-term') {
     const body = await readRequestBody(req);

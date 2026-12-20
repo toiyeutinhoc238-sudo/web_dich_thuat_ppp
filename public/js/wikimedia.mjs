@@ -12,21 +12,7 @@
 
 const IS_NODE = typeof process !== 'undefined' && !!process.versions?.node && typeof window === 'undefined';
 const UA = 'PPP-Translate/1.0 (academic paper translation tool)';
-const CACHE_TTL = 24 * 3600 * 1000;
-const CACHE_MAX = 4000;
-const cache = new Map(); // key -> { t, v }
-
-function cacheGet(key) {
-  const e = cache.get(key);
-  if (!e) return undefined;
-  if (Date.now() - e.t > CACHE_TTL) { cache.delete(key); return undefined; }
-  return e.v;
-}
-function cacheSet(key, v) {
-  if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value);
-  cache.set(key, { t: Date.now(), v });
-  return v;
-}
+import { cget, cgetMany, cset } from './lookup-cache.mjs';
 
 const LANG_OK = /^[a-z]{2,3}$/;
 function wikiLang(code, fallback = 'en') {
@@ -104,14 +90,23 @@ const PAGE_PROPS = {
 /**
  * @returns {Promise<null | { title, extract, description, url, lang, targetTitle, targetExtract, targetUrl, targetLang, source }>}
  */
-export async function lookupTerm(phrase, sourceLang = 'en', targetLang = 'vi') {
+export async function lookupTerm(phrase, sourceLang = 'en', targetLang = 'vi', { remote = null } = {}) {
   const term = String(phrase || '').trim().replace(/\s+/g, ' ');
   if (term.length < 2 || term.length > 80) return null;
   const sl = wikiLang(sourceLang);
   const tl = wikiLang(targetLang, 'vi');
   const key = `look|${sl}|${tl}|${term.toLowerCase()}`;
-  const hit = cacheGet(key);
-  if (hit !== undefined) return hit;
+  const hit = await cget(key);
+  if (hit) return hit.v;
+  // a server that keeps its own (MongoDB) cache answers first; otherwise ask Wikipedia directly
+  if (remote) {
+    try {
+      const rv = await remote('term', { q: term, sl, tl });
+      if (rv !== undefined) return cset(key, rv);
+    } catch {
+      /* fall through to the direct call */
+    }
+  }
 
   const common = { ...PAGE_PROPS, lllang: tl === sl ? 'en' : tl, lllimit: '3' };
   // 1) the exact article (handles redirects and capitalisation), 2) otherwise the best search hit
@@ -125,7 +120,8 @@ export async function lookupTerm(phrase, sourceLang = 'en', targetLang = 'vi') {
   }
   if (!page) {
     const wk = sl === 'en' && !/\s/.test(term) ? await wiktionary(term) : null;
-    return failed && !wk ? null : cacheSet(key, wk);
+    if (failed && !wk) return (await cget(key, { stale: true }))?.v ?? null; // offline: an older answer beats none
+    return cset(key, wk);
   }
   const out = {
     source: 'wikipedia',
@@ -146,7 +142,7 @@ export async function lookupTerm(phrase, sourceLang = 'en', targetLang = 'vi') {
     const tp = t?.query?.pages?.[0];
     if (tp?.extract) out.targetExtract = String(tp.extract).trim();
   }
-  return cacheSet(key, out);
+  return cset(key, out);
 }
 
 async function wiktionary(word) {
@@ -232,10 +228,11 @@ export async function suggestGlossary(text, sourceLang = 'en', targetLang = 'vi'
 
     const hints = new Map();
     const todo = [];
+    const known = await cgetMany(terms.map((t) => `g|${sl}|${tl}|${t}`));
     for (const t of terms) {
-      const c = cacheGet(`g|${sl}|${tl}|${t}`);
+      const c = known.get(`g|${sl}|${tl}|${t}`);
       if (c === undefined) todo.push(t);
-      else if (c) hints.set(t, c);
+      else if (c.v) hints.set(t, c.v);
     }
 
     const batches = [];
@@ -246,7 +243,15 @@ export async function suggestGlossary(text, sourceLang = 'en', targetLang = 'vi'
           api(sl, { action: 'query', titles: batch.join('|'), redirects: '1', converttitles: '1', prop: 'langlinks|pageprops', lllang: tl, lllimit: '500', ppprop: 'disambiguation' })
         );
         const q = j?.query;
-        if (!q) return; // network trouble: do not cache the misses
+        if (!q) {
+          // network trouble: do not cache the misses; older answers still help
+          const old = await cgetMany(batch.map((t) => `g|${sl}|${tl}|${t}`), { stale: true });
+          for (const t of batch) {
+            const c = old.get(`g|${sl}|${tl}|${t}`);
+            if (c?.v) hints.set(t, c.v);
+          }
+          return;
+        }
         const hop = (name, list) => {
           const m = (list || []).find((x) => x.from === name);
           return m ? m.to : name;
@@ -264,7 +269,7 @@ export async function suggestGlossary(text, sourceLang = 'en', targetLang = 'vi'
             const target = ll ? tidyTarget(ll.title, t) : '';
             if (target && norm(target) !== norm(t)) found = { source: t, target, mode: 'prefer', origin: 'wikipedia' };
           }
-          cacheSet(`g|${sl}|${tl}|${t}`, found);
+          cset(`g|${sl}|${tl}|${t}`, found);
           if (found) hints.set(t, found);
         }
       })

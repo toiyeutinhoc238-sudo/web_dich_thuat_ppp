@@ -1694,7 +1694,7 @@ function setupSelectionTermLookup() {
       const [lookLang, otherLang] = inTarget ? [docTl, docSl] : [docSl, docTl];
       const phrase = text;
       // a single word also gets a dictionary entry: IPA + audio, definitions, synonyms, translations (Wiktionary data)
-      lookupWord(phrase, lookLang, otherLang)
+      lookupWord(phrase, lookLang, otherLang, { remote: api.remoteLookup })
         .then((d) => {
           if (!d || state.selectedPhrase !== phrase || els.selectionPopover.classList.contains('hidden')) return;
           const clip2 = (t, n) => (t.length > n ? t.slice(0, n).replace(/\s+\S*$/, '') + '…' : t);
@@ -1716,7 +1716,7 @@ function setupSelectionTermLookup() {
           reposition();
         })
         .catch(() => {});
-      lookupTerm(phrase, lookLang, otherLang)
+      lookupTerm(phrase, lookLang, otherLang, { remote: api.remoteLookup })
         .then((w) => {
           if (!w || state.selectedPhrase !== phrase || els.selectionPopover.classList.contains('hidden')) return;
           const clip = (t, n) => (t.length > n ? t.slice(0, n).replace(/\s+\S*$/, '') + '…' : t);
