@@ -220,6 +220,16 @@ async function handleApi(req, res, pathname) {
     );
   }
 
+  // Lightweight public health-check / keep-alive endpoints (supports HEAD for UptimeRobot Free plan)
+  if ((method === 'HEAD' || method === 'GET') && pathname === '/api/health') {
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    return res.end(method === 'HEAD' ? undefined : JSON.stringify({ ok: true, uptime: Math.round(process.uptime()) }));
+  }
+  if (method === 'HEAD' && pathname === '/api/state') {
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    return res.end();
+  }
+
   // GET /api/state -> returns per-user folders, documents, glossary (empty when unauthenticated) + 24h session status
   if (method === 'GET' && pathname === '/api/state') {
     const [store, storage] = await Promise.all([
