@@ -7,3 +7,6 @@ data/
 *.log
 *.pdf
 rosettex-main/
+
+# Vocabulary data derived from third-party PDFs (rebuild with scripts/build-vocab.js)
+public/js/vocab-data.mjs

@@ -5,6 +5,7 @@
  * - Powers Academic Translation (LaTeX + Citations + Tables + Glossary), AI Summary, and Term Lookup.
  */
 
+import { suggestTerms, mergeGlossary } from './vocab.mjs';
 import {
   LANGUAGES_19,
   getStyleGuideForLanguage,
@@ -262,8 +263,16 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
   const translatable = blocks.filter((b) => !isSkipped(b));
   if (translatable.length === 0) return blocks;
 
-  const glossaryRules = (glossary || [])
-    .map((g) => `- "${g.source}" => ${g.mode === 'keep' ? `KEEP EXACTLY "${g.source}"` : `TRANSLATE FIXED AS "${g.target}"`}`)
+  // Domain term hints from the vocabulary lists (only the terms that actually occur in this call)
+  const termHints = await suggestTerms(translatable.map((b) => b.source).join('\n'), domain, sourceLang, targetLang);
+  const glossaryRules = mergeGlossary(glossary, termHints)
+    .map((g) =>
+      g.mode === 'keep'
+        ? `- "${g.source}" => KEEP EXACTLY "${g.source}"`
+        : g.mode === 'prefer'
+          ? `- "${g.source}" => PREFERRED "${g.target}" (domain term list: use it when it fits the context, otherwise translate naturally)`
+          : `- "${g.source}" => TRANSLATE FIXED AS "${g.target}"`
+    )
     .join('\n');
 
   const translatedMap = new Map();

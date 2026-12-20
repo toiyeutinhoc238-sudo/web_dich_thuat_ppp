@@ -109,6 +109,11 @@ export const ACADEMIC_DOMAIN_GROUPS = [
         id: 'energy-aero',
         label: 'Năng lượng tái tạo, Hàng không & Vũ trụ',
         en: 'Renewable Energy, Power Systems & Aerospace Engineering'
+      },
+      {
+        id: 'textile-garment',
+        label: 'Dệt may, Thời trang & Công nghiệp da giày',
+        en: 'Textile, Garment, Fashion & Footwear Industry'
       }
     ]
   },
@@ -192,6 +197,16 @@ export const ACADEMIC_DOMAIN_GROUPS = [
         id: 'tourism-hospitality',
         label: 'Du lịch, Dịch vụ & Quản trị khách sạn',
         en: 'Tourism, Hospitality & Service Management'
+      },
+      {
+        id: 'real-estate',
+        label: 'Bất động sản & Quản lý tài sản',
+        en: 'Real Estate, Property Development & Asset Management'
+      },
+      {
+        id: 'trade-logistics',
+        label: 'Xuất nhập khẩu, Thương mại quốc tế & Logistics',
+        en: 'Import-Export, International Trade & Logistics'
       }
     ]
   },
