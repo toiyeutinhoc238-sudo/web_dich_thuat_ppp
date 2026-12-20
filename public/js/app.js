@@ -1,4 +1,5 @@
 import { api, clearSavedSessionToken } from './api.js';
+import { syncAdminButton } from './admin.js';
 import { escapeHtml, renderLatex, renderRichAcademicText } from './math-renderer.js';
 import { detectLanguageFromBlocks } from './lang-detect.js';
 import { extractDocxFile } from './doc-extractor.js';
@@ -3317,6 +3318,7 @@ function openUploadModalGuarded(focusUrl = false) {
 }
 
 function renderAuthUi() {
+  syncAdminButton(state.user);
   if (state.user) {
     els.authSignedOutBox.classList.add('hidden');
     els.authSignedInBox.classList.remove('hidden');

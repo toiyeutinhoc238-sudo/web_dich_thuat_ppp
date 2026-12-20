@@ -27,7 +27,10 @@ const {
   saveDocumentPdf,
   getDocumentPdf,
   upsertUserProfile,
-  getStorageStatus
+  getStorageStatus,
+  adminListUsers,
+  adminListUserDocuments,
+  adminGetUserDocument
 } = require('./lib/store');
 const {
   SESSION_TTL_MS,
@@ -39,6 +42,15 @@ const {
 } = require('./lib/auth');
 const { parseAcademicText, parseUploadedFile, parsePaperUrl } = require('./lib/parser');
 const { translateBlocks, generateAcademicSummary, explainAcademicTerm, ocrFigureImage, isServerQuotaBlocked } = require('./lib/translator');
+
+// The one and only administrator account (override with ADMIN_EMAIL; matched against the Google-verified e-mail)
+const ADMIN_EMAIL = String(process.env.ADMIN_EMAIL || 'phanphiphu04@gmail.com').trim().toLowerCase();
+function isAdminUser(u) {
+  return Boolean(u && u.email && String(u.email).trim().toLowerCase() === ADMIN_EMAIL);
+}
+function withAdminFlag(u) {
+  return u ? { ...u, isAdmin: isAdminUser(u) } : u;
+}
 
 const DAILY_TRANSLATION_LIMIT = Number(process.env.DAILY_TRANSLATION_LIMIT) || 5;
 const OCR_DAILY_LIMIT_PER_USER = Number(process.env.OCR_DAILY_LIMIT_PER_USER) || 60;
@@ -157,6 +169,7 @@ async function handleApi(req, res, pathname) {
   const method = req.method;
   const sessionInfo = getSessionInfo(req);
   const user = sessionInfo.user;
+  const userOut = withAdminFlag(user);
   const userId = user ? user.sub : null;
   const clearExpiredHeader = sessionInfo.expired
     ? { 'Set-Cookie': buildClearSessionCookie(isHttpsRequest(req)) }
@@ -168,7 +181,7 @@ async function handleApi(req, res, pathname) {
       res,
       200,
       {
-        user,
+        user: userOut,
         sessionExpiresAt: sessionInfo.expiresAt,
         sessionExpired: sessionInfo.expired,
         sessionTtlMs: SESSION_TTL_MS,
@@ -188,7 +201,7 @@ async function handleApi(req, res, pathname) {
       res,
       200,
       {
-        user: verifiedUser,
+        user: withAdminFlag(verifiedUser),
         sessionExpiresAt: expiresAt,
         sessionTtlMs: SESSION_TTL_MS,
         sessionToken: token
@@ -224,7 +237,7 @@ async function handleApi(req, res, pathname) {
       200,
       {
         ...store,
-        user,
+        user: userOut,
         sessionExpiresAt: sessionInfo.expiresAt,
         sessionExpired: sessionInfo.expired,
         sessionTtlMs: SESSION_TTL_MS,
@@ -250,6 +263,32 @@ async function handleApi(req, res, pathname) {
       },
       clearExpiredHeader
     );
+  }
+
+  // ---- Admin (read-only) — only the single ADMIN_EMAIL account; everyone else gets 403 ----
+  if (pathname.startsWith('/api/admin/')) {
+    if (!isAdminUser(user)) return sendJson(res, 403, { error: 'Chỉ quản trị viên mới được truy cập.', code: 'ADMIN_ONLY' });
+    const seg = pathname.slice('/api/admin/'.length).split('/').map((x) => decodeURIComponent(x));
+    if (method === 'GET' && seg[0] === 'users' && seg.length === 1) {
+      const [users, storage] = await Promise.all([adminListUsers(), getStorageStatus()]);
+      return sendJson(res, 200, { users, storage, adminEmail: ADMIN_EMAIL, dailyLimit: DAILY_TRANSLATION_LIMIT });
+    }
+    if (method === 'GET' && seg[0] === 'users' && seg[2] === 'documents' && seg.length === 3) {
+      return sendJson(res, 200, { documents: await adminListUserDocuments(seg[1]) });
+    }
+    if (method === 'GET' && seg[0] === 'users' && seg[2] === 'documents' && seg.length === 4) {
+      const doc = await adminGetUserDocument(seg[1], seg[3]);
+      if (!doc) return sendJson(res, 404, { error: 'Không tìm thấy tài liệu.' });
+      return sendJson(res, 200, { document: doc });
+    }
+    if (method === 'GET' && seg[0] === 'users' && seg[2] === 'documents' && seg[4] === 'pdf' && seg.length === 5) {
+      const pdfBuf = await getDocumentPdf(seg[3], seg[1]);
+      if (!pdfBuf) return sendJson(res, 404, { error: 'Chưa có file PDF gốc lưu cho tài liệu này.' });
+      res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Length': pdfBuf.length, 'Cache-Control': 'private, no-store' });
+      res.end(pdfBuf);
+      return;
+    }
+    return sendJson(res, 404, { error: 'Không tìm thấy.' });
   }
 
   // POST /api/folders -> create folder
