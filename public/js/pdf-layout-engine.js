@@ -2347,6 +2347,45 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     verticalSlices.push({ y: 0, bottom: pageH, colInfo: pageColInfo });
   }
 
+  // Elsevier-style first page: a narrow "ARTICLE INFO" sidebar (keywords, history) beside a wide "ABSTRACT". Its own two-column band,
+  // so the keyword lines and the abstract lines are never interleaved row by row.
+  if (!isTocPage) {
+    const normHead = (l) => l.text.replace(/\s+/g, '').toUpperCase();
+    const sideHead = proseLines.find((l) => /^(ARTICLEINFO|ARTICLEHISTORY|ARTICLEINFORMATION)$/.test(normHead(l)) && l.y < pageH * 0.6);
+    const absHead = sideHead
+      ? proseLines.find((l) => /^(ABSTRACT|SUMMARY|RESUMEN|R\u00C9SUM\u00C9|ABSTRAK)$/.test(normHead(l)) && Math.abs(l.y - sideHead.y) < Math.max(6, (sideHead.fontSize || 10) * 0.8) && l.x > sideHead.right + 10)
+      : null;
+    if (sideHead && absHead) {
+      const fsz = Math.max(8, absHead.fontSize || 10);
+      const absLines = proseLines.filter((l) => l.y > absHead.bottom - 2 && l.x >= absHead.x - 6).sort((a, b) => a.y - b.y);
+      let absBottom = absHead.bottom;
+      for (const l of absLines) {
+        // the abstract is one tight block that starts at the heading's left edge: the next paragraph / the body columns end it
+        if (l.y - absBottom > Math.max(6, (l.height || fsz) * 0.9) || Math.abs(l.x - absHead.x) > 14) break;
+        absBottom = Math.max(absBottom, l.bottom);
+      }
+      const sideLines = proseLines.filter((l) => l.y >= sideHead.y - 2 && l.bottom <= absBottom + 2 && l.right < absHead.x - 8);
+      if (sideLines.length >= 2 && absBottom - absHead.bottom > fsz * 3) {
+        const leftMaxRight = Math.max(...sideLines.map((l) => l.right));
+        const gx = (leftMaxRight + absHead.x) / 2;
+        const absRight = Math.max(...absLines.filter((l) => l.bottom <= absBottom + 1).map((l) => l.right));
+        const edges = [sideHead.x, gx, absRight];
+        const span = Math.max(100, edges[2] - edges[0]);
+        verticalSlices.unshift({
+          y: sideHead.y - 4,
+          bottom: absBottom + 4,
+          colInfo: {
+            colCount: 2,
+            isTwoCol: true,
+            gutters: [gx],
+            colWidthsPct: [Math.max(12, Math.round(((gx - edges[0]) / span) * 1000) / 10), Math.max(12, Math.round(((edges[2] - gx) / span) * 1000) / 10)],
+            maxSingleColW: pageW * 0.8
+          }
+        });
+      }
+    }
+  }
+
   const maxPageCols = Math.max(pageColInfo.colCount, ...verticalSlices.map((s) => s.colInfo.colCount));
   const isMultiCol = maxPageCols >= 2;
   const isTwoCol = isMultiCol;
@@ -2362,7 +2401,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
   const classifyBoxColumn = (x, right, width, colInfo) => {
     if (!colInfo || colInfo.colCount < 2) return { isFull: true, colIdx: -1 };
     const gutters = colInfo.gutters;
-    const maxSingleColW = pageW * Math.min(0.54, (1 / colInfo.colCount) * 1.32);
+    const maxSingleColW = colInfo.maxSingleColW || pageW * Math.min(0.54, (1 / colInfo.colCount) * 1.32);
     const crossesGutter = gutters.some((gx) => x < gx - 16 && right > gx + 16);
     if (width > maxSingleColW || crossesGutter) return { isFull: true, colIdx: -1 };
 
@@ -2446,7 +2485,10 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       const crossesBarrier =
         prev &&
         mergedBarriers.some((br) => br.y > prev.bottom - 4 && br.bottom < sb.y + 4);
-      const sameColGrid = prev && prev.colInfo.colCount === sb.colInfo.colCount;
+      const sameColGrid =
+        prev &&
+        prev.colInfo.colCount === sb.colInfo.colCount &&
+        prev.colInfo.gutters.every((g, gi) => Math.abs(g - (sb.colInfo.gutters[gi] ?? -1e9)) <= 24);
       if (prev && sameColGrid && !crossesBarrier && sb.y - prev.bottom <= pageH * 0.18) {
         prev.bottom = Math.max(prev.bottom, sb.bottom);
       } else {
@@ -2455,6 +2497,15 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     }
     // Pad each true multi-column band gently, strictly clamped so it never overlaps any full-width barrier
     for (const band of multiColBands) {
+      // the ARTICLE INFO / ABSTRACT band is exactly its own slice: the body columns below it start a new band
+      if (band.colInfo.maxSingleColW) {
+        const sl = verticalSlices.find((v) => v.colInfo === band.colInfo);
+        if (sl) {
+          band.y = sl.y;
+          band.bottom = sl.bottom;
+        }
+        continue;
+      }
       let topLimit = 0;
       let botLimit = pageH;
       for (const br of mergedBarriers) {
@@ -2576,6 +2627,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     if (
       pageNum > 1 &&
       ln.y < pageH * 0.068 &&
+      // a running header is small type; a title in large type at the top of the page where the article starts is not furniture
+      ln.fontSize < earlyMedianFs * 1.25 &&
       !(ln.isBold && ln.fontSize >= earlyMedianFs * 1.05 && /^\d+(?:\.\d+)*\.?\s+[A-ZÀ-Ỹ]/.test(ln.text))
     ) {
       runningHeader = runningHeader ? `${runningHeader}  ${ln.text}` : ln.text;
@@ -3044,7 +3097,13 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
 
   // Text blocks (Titles, Tags, Authors, Affiliations, Headings, Paragraphs, Bullets, Captions, References)
   let foundPage1Title = false;
+  const SPACED_CAPS = { ARTICLEINFO: 'ARTICLE INFO', ARTICLEHISTORY: 'ARTICLE HISTORY', ARTICLEINFORMATION: 'ARTICLE INFORMATION', KEYWORDS: 'KEYWORDS', ABSTRACT: 'ABSTRACT' };
   for (const b of mergedMetaGrouped) {
+    // letter-spaced small caps ("A R T I C L E  I N F O") come out with every letter apart: put the words back together
+    if (/^(?:[A-Z] ){4,}[A-Z]$/.test(b.text.trim())) {
+      const joined = b.text.replace(/ /g, '');
+      b.text = SPACED_CAPS[joined] || joined;
+    }
     const clean = b.text.trim();
     if (clean.length < 2) continue;
 
@@ -3063,7 +3122,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       foundPage1Title = true;
     } else if (
       /^\|\s*[A-Z]{3,}/.test(clean) ||
-      /^(RESEARCH ARTICLE|ABSTRACT|KEYWORDS|ARTICLE INFORMATION|摘\s*要|关\s*键\s*词)$/i.test(clean)
+      /^(RESEARCH ARTICLE|ABSTRACT|KEYWORDS|ARTICLE INFO(?:RMATION)?|ARTICLE HISTORY|摘\s*要|关\s*键\s*词)$/i.test(clean)
     ) {
       type = 'section-tag';
     } else if (b.isInfoBar || /^(ACCEPTED:|收稿日期[:：])/i.test(clean)) {
@@ -3348,7 +3407,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
-export const EXTRACT_VERSION = 15;
+export const EXTRACT_VERSION = 16;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null) {
   const pdfjs = await ensurePdfJs();
