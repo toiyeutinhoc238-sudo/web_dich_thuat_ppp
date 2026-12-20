@@ -3,6 +3,7 @@ import { syncAdminButton } from './admin.js';
 import { escapeHtml, renderLatex, renderRichAcademicText } from './math-renderer.js';
 import { lookupTerm } from './wikimedia.mjs';
 import { lookupWord } from './dictionary.mjs';
+import { prefetchLookups } from './lookup-prefetch.mjs';
 import { detectLanguageFromBlocks } from './lang-detect.js';
 import { extractDocxFile } from './doc-extractor.js';
 import { extractPdfWithVisualLayout, renderOriginalPdfVisualsFromBuffer, EXTRACT_VERSION } from './pdf-layout-engine.js';
@@ -1854,6 +1855,26 @@ async function openAiSummary() {
 /* ==========================================================================
    TRANSLATION, UPLOAD, URL IMPORT & PERSISTENCE
    ========================================================================== */
+/** Background: keep the term popover (dictionary + Wikipedia) usable offline for the open document. */
+const prefetchedDocs = new Set();
+let prefetchTimer = null;
+function schedulePrefetch(doc) {
+  try {
+    if (!doc || !Array.isArray(doc.blocks) || !doc.blocks.length) return;
+    if (typeof navigator !== 'undefined' && (navigator.onLine === false || navigator.connection?.saveData)) return;
+    const key = `${doc.id}:${doc.blocks.length}:${doc.sourceLang}:${doc.targetLang}`;
+    if (prefetchedDocs.has(key)) return;
+    clearTimeout(prefetchTimer);
+    prefetchTimer = setTimeout(() => {
+      prefetchedDocs.add(key);
+      const id = doc.id;
+      prefetchLookups(doc, { remote: api.remoteLookup, isCancelled: () => state.activeDoc?.id !== id }).catch(() => {});
+    }, 6000);
+  } catch {
+    /* prefetch is optional */
+  }
+}
+
 async function persistActiveDocument() {
   if (!state.activeDoc) return;
   setSaveStatus('saving');
@@ -1866,6 +1887,7 @@ async function persistActiveDocument() {
     renderFolders();
     renderHistory();
     setSaveStatus('saved');
+    schedulePrefetch(saved);
   } catch {
     setSaveStatus('saved');
   }
@@ -2811,6 +2833,7 @@ function selectDocument(doc) {
   renderHistory();
   renderWorkspacePanes();
   if (isPdfDoc(doc)) ensureOriginalPdfLoaded(doc);
+  schedulePrefetch(doc);
 }
 
 function renderAll() {

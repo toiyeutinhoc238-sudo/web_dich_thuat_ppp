@@ -102,3 +102,22 @@ export async function lookupWord(word, sourceLang = 'en', targetLang = 'vi', { r
   if (!out.url) out.url = `https://en.wiktionary.org/wiki/${encodeURIComponent(w.toLowerCase())}`;
   return cset(key, out);
 }
+
+const STOP_WORDS = new Set(
+  ('because between through however therefore although whether another without within against before during further several certain particular including according following previously currently different important possible provide provides provided results showing shown table figure section paper study using based').split(' ')
+);
+
+/** Distinctive single words of a text (7+ letters, seen at least twice), most frequent first: candidates to pre-load for offline use. */
+export function topWords(text, max = 50) {
+  const freq = new Map();
+  for (const w of String(text || '').match(/\p{L}[\p{L}'’-]{5,38}\p{L}/gu) || []) {
+    const lw = w.toLowerCase();
+    if (lw.length < 7 || STOP_WORDS.has(lw)) continue;
+    freq.set(lw, (freq.get(lw) || 0) + 1);
+  }
+  return [...freq.entries()]
+    .filter(([, c]) => c >= 2)
+    .sort((a, b) => b[1] - a[1] || b[0].length - a[0].length)
+    .slice(0, max)
+    .map(([w]) => w);
+}
