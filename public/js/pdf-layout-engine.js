@@ -1616,9 +1616,19 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
 
   // Step 1: Assemble horizontal line segments (symmetric left+right matching so inline superscripts & ZapfDingbats bullets NEVER detach!)
   const SUP_TOKEN_RE = /^[\d,\s✉*†‡]+$/;
+  // Body font size of the page: short script-size items (the "-3" of 10^-3) must join their base line, so they are placed
+  // after the text of their own baseline (a raised exponent sorts before its base line otherwise and drags the previous word away)
+  const bodyFs = (() => {
+    const w = new Map();
+    for (const it of rawItems) { const k = Math.round((it.fontSize || 0) * 2) / 2; w.set(k, (w.get(k) || 0) + (it.str || '').length); }
+    let best = 0, bk = 0;
+    for (const [k, v] of w) if (v > best) { best = v; bk = k; }
+    return bk;
+  })();
+  const isScriptItem = (it) => bodyFs > 0 && it.fontSize <= bodyFs * 0.84 && it.fontSize >= bodyFs * 0.4 && it.str.trim().length > 0 && it.str.trim().length <= 4 && !it.isBulletGlyph;
   const sorted = [...rawItems].sort((a, b) => {
-    const aSpecial = (SUP_TOKEN_RE.test(a.str.trim()) && a.fontSize < 13.5) || a.isBulletGlyph ? 1 : 0;
-    const bSpecial = (SUP_TOKEN_RE.test(b.str.trim()) && b.fontSize < 13.5) || b.isBulletGlyph ? 1 : 0;
+    const aSpecial = (SUP_TOKEN_RE.test(a.str.trim()) && a.fontSize < 13.5) || a.isBulletGlyph || isScriptItem(a) ? 1 : 0;
+    const bSpecial = (SUP_TOKEN_RE.test(b.str.trim()) && b.fontSize < 13.5) || b.isBulletGlyph || isScriptItem(b) ? 1 : 0;
     if (Math.abs(a.y - b.y) <= 10 && aSpecial !== bSpecial) return aSpecial - bSpecial;
     // Same baseline (sub-pixel jitter between fonts, e.g. math glyph runs): left-to-right, otherwise top-to-bottom
     if (Math.abs(a.y - b.y) < 1.6) return a.x - b.x;
@@ -1680,7 +1690,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         spansCrossAnyGutter(leftBox, rightBox, horizGap, Math.min(item.fontSize, ln.fontSize));
       if (!crossesColumnGutter && horizGap >= -Math.min(item.fontSize, ln.fontSize) * 0.65 && horizGap <= maxGap) {
         if (
-          horizGap > 2 &&
+          horizGap > Math.max(2, Math.min(item.fontSize, ln.fontSize) * 0.45) && // a bracket's own stem right behind the previous word is not a table rule
           hasVerticalBorderBetween(pagePixels, pageW, pageH, leftBox.right, rightBox.x, Math.min(ln.y, item.y), Math.max(ln.bottom, item.bottom))
         ) {
           continue;
@@ -1756,7 +1766,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       const crossesMid = !containedInside && spansCrossAnyGutter(leftBox, rightBox, gap, Math.min(a.fontSize, b.fontSize));
       const maxGap = Math.max(Math.max(a.fontSize, b.fontSize) * 2.45, 32);
       if (containedInside || (!crossesMid && gap >= -Math.min(a.fontSize, b.fontSize) * 0.65 && gap <= maxGap)) {
-        if (!containedInside && gap > 2 && hasVerticalBorderBetween(pagePixels, pageW, pageH, leftBox.right, rightBox.x, Math.min(a.y, b.y), Math.max(a.bottom, b.bottom))) {
+        if (!containedInside && gap > Math.max(2, Math.min(a.fontSize, b.fontSize) * 0.45) && hasVerticalBorderBetween(pagePixels, pageW, pageH, leftBox.right, rightBox.x, Math.min(a.y, b.y), Math.max(a.bottom, b.bottom))) {
           continue;
         }
         a.items.push(...b.items);
@@ -1936,7 +1946,10 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     const eqNums = [];
     for (const ln of lines) {
       if (ln.y <= pageH * 0.06 || ln.bottom >= pageH * 0.94) continue;
-      if (/^[.,;]?\s*\(\d{1,3}[a-z]?\)$/.test(ln.text.trim()) && ln.width < pageW * 0.1) {
+      // (a script-size neighbour such as the "ant" of tau_ant that rode along on the number's baseline does not count)
+      const fsTop = Math.max(...ln.items.map((it) => it.fontSize || 0));
+      const bigText = [...ln.items].sort((a, b) => a.x - b.x).filter((it) => (it.fontSize || 0) >= fsTop * 0.85).map((it) => it.str).join('').trim();
+      if (/^[.,;]?\s*\(\d{1,3}[a-z]?\)$/.test(bigText) && ln.width < pageW * 0.12) {
         eqNums.push({ num: ln, host: ln });
         continue;
       }
@@ -3419,7 +3432,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
-export const EXTRACT_VERSION = 17;
+export const EXTRACT_VERSION = 18;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null) {
   const pdfjs = await ensurePdfJs();
