@@ -298,6 +298,43 @@ function extractNumbers(text) {
   return stripped.match(/\b\d+(?:[.,]\d+)?%?\b/g) || [];
 }
 
+/** "1,5", "1.5", "1 500", "1,500" -> comparable digit string (translations localise decimal and thousand separators). */
+function numKey(n) {
+  const t = String(n).replace(/%$/, '').replace(/\s/g, '');
+  const m = /^(\d+)(?:[.,](\d+))?$/.exec(t);
+  if (!m) return t;
+  return m[2] !== undefined ? `${m[1]}.${m[2]}` : m[1];
+}
+function numberAppears(n, trgKeys, trg) {
+  if (trg.includes(n)) return true;
+  const k = numKey(n);
+  if (trgKeys.has(k)) return true;
+  // "1,500" written with a thousands comma in one text and "1.500" / "1500" in the other
+  const intOnly = k.replace('.', '');
+  return /^\d{4,}$/.test(intOnly) && trgKeys.has(intOnly);
+}
+const GREEK_TEX = { alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', varepsilon: 'ε', zeta: 'ζ', eta: 'η', theta: 'θ', iota: 'ι', kappa: 'κ', lambda: 'λ', mu: 'μ', nu: 'ν', xi: 'ξ', pi: 'π', rho: 'ρ', sigma: 'σ', tau: 'τ', phi: 'φ', varphi: 'φ', chi: 'χ', psi: 'ψ', omega: 'ω', Gamma: 'Γ', Delta: 'Δ', Theta: 'Θ', Lambda: 'Λ', Xi: 'Ξ', Pi: 'Π', Sigma: 'Σ', Phi: 'Φ', Psi: 'Ψ', Omega: 'Ω' };
+/** Formula reduced to its readable symbols, so "$\\hat{\\sigma}_k$" matches "σ̂ₖ" or a bare "\\hat{\\sigma}_k" in the translation. */
+function mathSignature(tex) {
+  return String(tex)
+    .replace(/^\$+|\$+$/g, '')
+    .replace(/\\(?:text|mathrm|mathbf|mathit|operatorname|mbox)\s*\{([^{}]*)\}/g, '$1')
+    .replace(/\\([A-Za-z]+)/g, (m, c) => GREEK_TEX[c] || '')
+    .replace(/[\s{}_^\\$]/g, '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+function plainSignature(text) {
+  return String(text)
+    .replace(/\\(?:text|mathrm|mathbf|mathit|operatorname|mbox)\s*\{([^{}]*)\}/g, '$1')
+    .replace(/\\([A-Za-z]+)/g, (m, c) => GREEK_TEX[c] || '')
+    .replace(/[\s{}_^\\$]/g, '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
 function extractProtectedTokens(text) {
   const s = String(text || '');
   return {
@@ -332,7 +369,12 @@ export function runQualityAudit(doc, glossary = []) {
 
     if (srcProt.math.length > 0) {
       totalChecks++;
-      const missingMath = srcProt.math.filter((m) => !trg.includes(m));
+      const trgSig = plainSignature(trg);
+      const missingMath = srcProt.math.filter((m) => {
+        if (trg.includes(m)) return false;
+        const sig = mathSignature(m);
+        return !(sig && trgSig.includes(sig));
+      });
       if (missingMath.length > 0) {
         issues.push({
           blockId: block.id,
@@ -366,7 +408,8 @@ export function runQualityAudit(doc, glossary = []) {
     const srcNums = extractNumbers(src);
     if (srcNums.length > 0 && block.type === 'paragraph') {
       totalChecks++;
-      const missingNums = srcNums.filter((n) => !trg.includes(n));
+      const trgKeys = new Set((trg.match(/\d+(?:[.,]\d+)*/g) || []).flatMap((x) => [numKey(x), x.replace(/[.,]/g, '')]));
+      const missingNums = srcNums.filter((n) => !numberAppears(n, trgKeys, trg));
       if (missingNums.length > 0) {
         issues.push({
           blockId: block.id,
