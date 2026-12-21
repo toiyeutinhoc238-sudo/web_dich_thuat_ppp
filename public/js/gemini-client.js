@@ -6,6 +6,7 @@
  */
 
 import { suggestTerms, mergeGlossary } from './vocab.mjs';
+import { glossaryForText, pickNameSample, buildNamesPrompt, namesToGlossary, lockedBlocksText } from './glossary-tools.mjs';
 import { suggestGlossarySoon } from './wikimedia.mjs';
 import {
   LANGUAGES_19,
@@ -283,6 +284,25 @@ export async function testGeminiConnection(apiKey, model) {
   return { ok: true, reply };
 }
 
+/**
+ * Document-wide proper-name pass with the user's own key (the server has its own copy for the shared key):
+ * one call fixes the target spelling of every person / place / organization. Returns glossary entries, [] on any trouble.
+ */
+export async function extractNamesWithGemini(blocks, { sourceLang = 'auto', targetLang = 'vi' } = {}) {
+  try {
+    const sample = pickNameSample(blocks);
+    if (sample.length < 400) return [];
+    const prompt = buildNamesPrompt(sample, {
+      sourceName: sourceLang && sourceLang !== 'auto' ? LANG_NAMES[sourceLang] || sourceLang : '',
+      targetName: LANG_NAMES[targetLang] || targetLang
+    });
+    const raw = await callGemini(prompt, { expectJson: true });
+    return namesToGlossary(raw, sample, lockedBlocksText(blocks));
+  } catch {
+    return [];
+  }
+}
+
 export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', targetLang = 'vi', domain = 'cs-ai', tone = 'formal', glossary = [] }) {
   const isPureId = (s) => /^(ISSN:|DOI:|Journal Homepage:|https?:\/\/|www\.|E-?mail:)/i.test(String(s || '').trim());
   const isSkipped = (b) =>
@@ -304,15 +324,18 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
   const wikiSl = sourceLang && sourceLang !== 'auto' ? sourceLang : /[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af\u0400-\u04ff]/.test(joinedSource) ? '' : 'en';
   const takenTerms = new Set([...(glossary || []), ...termHints].map((g) => String(g.source || '').toLowerCase()));
   const wikiTerms = wikiSl ? (await suggestGlossarySoon(joinedSource, wikiSl, targetLang).catch(() => [])).filter((h) => !takenTerms.has(h.source)) : [];
-  const glossaryRules = mergeGlossary(glossary, [...termHints, ...wikiTerms])
-    .map((g) =>
-      g.mode === 'keep'
-        ? `- "${g.source}" => KEEP EXACTLY "${g.source}"`
-        : g.mode === 'prefer'
-          ? `- "${g.source}" => PREFERRED "${g.target}" (domain term list: use it when it fits the context, otherwise translate naturally)`
-          : `- "${g.source}" => TRANSLATE FIXED AS "${g.target}"`
-    )
-    .join('\n');
+  const fullGlossary = mergeGlossary(glossary, [...termHints, ...wikiTerms]);
+  // Only the entries whose term occurs in the chunk being translated go into its prompt
+  const glossaryRulesFor = (chunkBlocks) =>
+    glossaryForText(fullGlossary, chunkBlocks.map((b) => b.source).join('\n'))
+      .map((g) =>
+        g.mode === 'keep'
+          ? `- "${g.source}" => KEEP EXACTLY "${g.source}"`
+          : g.mode === 'prefer'
+            ? `- "${g.source}" => PREFERRED "${g.target}" (domain term list: use it when it fits the context, otherwise translate naturally)`
+            : `- "${g.source}" => TRANSLATE FIXED AS "${g.target}"`
+      )
+      .join('\n');
 
   const translatedMap = new Map();
   const styleGuide = getStyleGuideForLanguage(targetLang);
@@ -362,7 +385,7 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
         '3. NEVER add new LaTeX $...$ or \\% around plain numbers, percentages, means, or sample sizes (write 88.2%, 4.35, n = 68 in plain text unless the input already had $...$).',
         '3b. Keep Unicode mathematical letters (𝑁, 𝑝, 𝑡, 𝑑, 𝑇, 𝑔 …), Greek letters and symbols (≤ ≥ ± × ∑ …) EXACTLY as in the source; never flatten them into plain letters.',
         '4. Strictly obey the user Glossary below:',
-        glossaryRules || '(No custom glossary rules)',
+        glossaryRulesFor(rawChunk) || '(No glossary entries for this passage)',
         '',
         'If an item has a "fix" field, your previous translation had that problem: correct it.',
         '',

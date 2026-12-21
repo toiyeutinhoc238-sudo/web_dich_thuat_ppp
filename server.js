@@ -43,7 +43,7 @@ const {
 const { parseAcademicText, parseUploadedFile, parsePaperUrl } = require('./lib/parser');
 const { downloadPdf } = require('./lib/pdf-proxy');
 let pdfDownloads = 0;
-const { translateBlocks, generateAcademicSummary, explainAcademicTerm, ocrFigureImage, transcribeMathImages, isServerQuotaBlocked } = require('./lib/translator');
+const { translateBlocks, extractNames, generateAcademicSummary, explainAcademicTerm, ocrFigureImage, transcribeMathImages, isServerQuotaBlocked } = require('./lib/translator');
 
 // The one and only administrator account (override with ADMIN_EMAIL; matched against the Google-verified e-mail)
 const ADMIN_EMAIL = String(process.env.ADMIN_EMAIL || 'phanphiphu04@gmail.com').trim().toLowerCase();
@@ -409,6 +409,21 @@ async function handleApi(req, res, pathname) {
       forceRetranslateFromSource: Boolean(body.forceRetranslateFromSource)
     });
     return sendJson(res, 200, result);
+  }
+
+  // POST /api/extract-names -> fixed target-language spelling for every proper name in the document (needs a valid run, like /api/translate)
+  if (method === 'POST' && pathname === '/api/extract-names') {
+    const body = await readRequestBody(req);
+    if (!(await hasTranslationRun(userId, body.runId, user?.email))) {
+      return sendJson(res, 429, { error: 'Cần bắt đầu một lượt dịch hợp lệ (hoặc đã hết lượt dịch hôm nay).', code: 'RUN_REQUIRED' });
+    }
+    try {
+      const blocks = (Array.isArray(body.blocks) ? body.blocks : []).map((b) => ({ type: b?.type, source: typeof b?.source === 'string' ? b.source : '' }));
+      const names = await extractNames(blocks, { sourceLang: body.sourceLang || 'auto', targetLang: body.targetLang || 'vi' });
+      return sendJson(res, 200, { names });
+    } catch {
+      return sendJson(res, 200, { names: [] }); // best effort: a failed name pass never blocks the translation
+    }
   }
 
   // POST /api/ocr-figure -> Gemini Vision OCR of a raster figure with the server-side key (login required, like /api/translate)

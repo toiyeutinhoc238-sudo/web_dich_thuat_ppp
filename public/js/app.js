@@ -2015,6 +2015,16 @@ async function translateBlocksProgressively(blocks, options, onProgress = null) 
   }
   if (cur.length > 0) chunks.push(cur);
 
+  // Proper names get ONE fixed spelling for the whole document (the chunks below are translated in separate requests)
+  if (options.sourceLang !== options.targetLang && chunks.length >= 2) {
+    if (onProgress) onProgress(0, chunks.length, 0, total, 'Đang thống nhất cách viết tên riêng trong toàn bộ bài...');
+    const names = await api.extractNames({ blocks, sourceLang: options.sourceLang, targetLang: options.targetLang });
+    if (names.length) {
+      const have = new Set((options.glossary || []).map((g) => String(g.source || '').toLowerCase()));
+      options = { ...options, glossary: [...(options.glossary || []), ...names.filter((n) => !have.has(n.source.toLowerCase()))] };
+    }
+  }
+
   const out = [];
   let processed = 0;
   const totalChunks = chunks.length;

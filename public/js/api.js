@@ -1,5 +1,5 @@
 import { localEngine } from './local-engine.js';
-import { hasConfiguredApiKey, ocrFigureWithGemini, transcribeMathWithGemini } from './gemini-client.js';
+import { hasConfiguredApiKey, ocrFigureWithGemini, transcribeMathWithGemini, extractNamesWithGemini } from './gemini-client.js';
 
 const SESSION_TOKEN_KEY = 'ppp_session_token_v1';
 const PDF_IDB_NAME = 'ppp_pdf_files_v1';
@@ -350,6 +350,19 @@ export const api = {
           () => requestJson('/api/translate', { method: 'POST', body: JSON.stringify({ ...payload, runId: currentRunId }) }),
           () => localEngine.translateBlocks(payload)
         ),
+
+  /** Fixed target spelling of the proper names in a document (glossary entries); [] when it cannot be had. Never throws. */
+  async extractNames({ blocks, sourceLang, targetLang }) {
+    try {
+      if (hasConfiguredApiKey()) return await extractNamesWithGemini(blocks, { sourceLang, targetLang });
+      if (useLocalFallback) return [];
+      const slim = blocks.filter((b) => typeof b.source === 'string').map((b) => ({ type: b.type, source: b.source }));
+      const r = await requestJson('/api/extract-names', { method: 'POST', body: JSON.stringify({ blocks: slim, sourceLang, targetLang, runId: currentRunId }) });
+      return Array.isArray(r?.names) ? r.names : [];
+    } catch {
+      return [];
+    }
+  },
 
   summarizeDocument: (doc) =>
     hasConfiguredApiKey()
