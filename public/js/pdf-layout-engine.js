@@ -1701,7 +1701,21 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
   for (const item of sorted) {
     const isTinySup = SUP_TOKEN_RE.test(item.str.trim()) && item.width < 46;
     let matchedLine = null;
-    for (let i = lines.length - 1; i >= Math.max(0, lines.length - 36); i--) {
+    // a digit / marker set small right behind a glyph (the 2 of "NiFe2") belongs to the line that holds that glyph, even when the
+    // line below overlaps it vertically (tight caption leading) and would otherwise be picked first
+    if (isTinySup) {
+      for (let i = lines.length - 1; i >= Math.max(0, lines.length - 36) && !matchedLine; i--) {
+        const ln = lines[i];
+        if (!(ln.totalChars > 0) || item.fontSize >= ln.fontSize * 0.88) continue;
+        const cy = (item.y + item.bottom) / 2;
+        if (cy < ln.y - ln.fontSize * 0.35 || cy > ln.bottom + ln.fontSize * 0.35) continue;
+        const base = ln.items.find(
+          (it) => it.fontSize >= item.fontSize * 1.15 && item.x - it.right >= -1 && item.x - it.right <= 1.2 && Math.abs(it.y - item.y) <= ln.fontSize * 0.9
+        );
+        if (base) matchedLine = ln;
+      }
+    }
+    for (let i = lines.length - 1; i >= Math.max(0, lines.length - 36) && !matchedLine; i--) {
       const ln = lines[i];
       // Math sub/superscripts (the k in s_k, "retro" in tau_retro): small, right behind a larger glyph, vertically inside the line box
       if (!isTinySup && !item.isBulletGlyph && !ln.startsWithBulletGlyphOnly && ln.totalChars > 0) {
@@ -2624,6 +2638,29 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     }
   }
 
+  // A caption set in the left margin shares its text rows with the table / figure beside it, so a caption line and the first
+  // cell text of that table can have been assembled into ONE line. Cut such a line at the region's left edge: the part inside the
+  // region belongs to the table (consumed below), the rest stays the caption.
+  {
+    const sideRegions = [...bodyFigureRegions.filter((r) => !r.isMath), ...nativeTableBlocks];
+    for (const reg of sideRegions) {
+      for (let i = cleanLines.length - 1; i >= 0; i--) {
+        const ln = cleanLines[i];
+        if (ln.x >= reg.x - 3 || ln.right <= reg.x + 8 || ln.bottom <= reg.y || ln.y >= reg.bottom) continue;
+        const cy = ln.y + ln.height / 2;
+        if (cy < reg.y || cy > reg.bottom || consumedTableLines.has(ln)) continue;
+        const segs = splitLinesIntoCellSegments([ln], pagePixels, pageW, pageH);
+        if (segs.length < 2) continue;
+        const outside = segs.filter((s) => s.right <= reg.x + 2);
+        const inside = segs.filter((s) => s.x >= reg.x - 4);
+        if (!outside.length || !inside.length || outside.length + inside.length !== segs.length) continue;
+        cleanLines.splice(i, 1, ...segs);
+        for (const s of inside) consumedTableLines.add(s);
+        lines.splice(lines.indexOf(ln) >= 0 ? lines.indexOf(ln) : lines.length, lines.indexOf(ln) >= 0 ? 1 : 0, ...(lines.indexOf(ln) >= 0 ? segs : []));
+      }
+    }
+  }
+
   // Remaining non-table lines for prose, headings, bullets, captions & references
   const proseLines = cleanLines.filter((ln) => !consumedTableLines.has(ln));
 
@@ -3278,6 +3315,25 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       }
     }
 
+    // A caption set in a narrow column (at the page margin, or one column wide) ("Table 3 Magnetic parameters / for NiFe2O4 NPs ..." beside its table): its
+    // wrapped lines are flush with the first line, in the same type size, and run on in a tight stack
+    if (!candidate && !inReferences && prev && (FIG_CAPTION_RE.test(prev.text) || TABLE_CAPTION_RE.test(prev.text)) && !FIG_CAPTION_RE.test(ln.text) && !TABLE_CAPTION_RE.test(ln.text)) {
+      const gapV = ln.y - prev.bottom;
+      if (
+        prev.width < pageW * 0.5 &&
+        prev.lineCount < 8 &&
+        prev.zone === ln.zone &&
+        Math.abs(ln.x - prev.x) <= 5 &&
+        ln.right - prev.x <= pageW * 0.5 &&
+        Math.abs(ln.fontSize - prev.fontSize) <= Math.max(1.2, prev.fontSize * 0.1) &&
+        gapV >= -prev.fontSize * 0.6 &&
+        gapV <= prev.fontSize * 0.6 &&
+        ln.text.trim().length > 2
+      ) {
+        candidate = prev;
+      }
+    }
+
     if (candidate) {
       if (candidate.lineCount === 1 && !candidate.isBulletStart && candidate.x > ln.x + 12) {
         candidate.firstLineIndentPx = candidate.x - ln.x;
@@ -3765,7 +3821,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
-export const EXTRACT_VERSION = 25;
+export const EXTRACT_VERSION = 26;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();
