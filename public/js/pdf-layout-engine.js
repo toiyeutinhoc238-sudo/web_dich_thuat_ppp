@@ -972,7 +972,13 @@ function detectPreLineGutters(rawItems, pageW, pageH) {
         const g = items[i + 1].x - it.right;
         // Skip tiny bullet/number markers (e.g. "•" or "1." width < 26px) so bullet hanging indents NEVER look like column gutters!
         const leftIsSubstantial = it.width >= 26 && it.str.trim().length >= 3;
-        const rightIsSubstantial = items[i + 1].width >= 20 && items[i + 1].str.trim().length >= 2;
+        let rightIsSubstantial = items[i + 1].width >= 20 && items[i + 1].str.trim().length >= 2;
+        if (!rightIsSubstantial && /^\d{1,2}(?:\.\d{1,2})*\.?$/.test(items[i + 1].str.trim())) {
+          // a section number ("3", "2.1") opening a heading in the next column: judge it together with the words that follow it
+          let run = items[i + 1].right;
+          for (let k = i + 2; k < items.length && items[k].x - run <= Math.max(4, items[k].fontSize * 0.9); k++) run = items[k].right;
+          rightIsSubstantial = run - items[i + 1].x >= 26;
+        }
         if (leftIsSubstantial && rightIsSubstantial && g >= minGapPx && g <= maxGapPx) {
           const g0 = Math.max(minBin, Math.floor((it.right + 1) / STEP));
           const g1 = Math.min(maxBin, Math.floor((items[i + 1].x - 1) / STEP));
@@ -1614,7 +1620,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     ) {
       return true;
     }
-    return leftBox.right < pageW * 0.485 && rightBox.x > pageW * 0.505 && horizGap > 18;
+    // fallback for a gutter the scan did not see: a wide gap that straddles the page centre (columns are often a hair off-centre: 48.6 %)
+    return leftBox.right < pageW * 0.495 && rightBox.x > pageW * 0.505 && horizGap > 18;
   };
 
   // Step 1: Assemble horizontal line segments (symmetric left+right matching so inline superscripts & ZapfDingbats bullets NEVER detach!)
@@ -2467,7 +2474,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
   // Step 3d: tables WITHOUT a "Table N" caption that are drawn with horizontal rules only (top / header / bottom rule, the usual booktabs look):
   // a stack of 2+ equally wide rules whose rows split into cells and contain no prose is kept as a pixel-exact table picture.
   {
-    const rules = findHorizontalRules(pagePixels, pageW, pageH, pageH * 0.075, pageH * 0.89, pageW * 0.3).filter((r) => r.y0 > pageH * 0.075 && r.y1 < pageH * 0.89);
+    // wide bounds on purpose: journal pages put a table right under the running header (rule at ~5.6 %) or just above the footer (bottom rule at ~90 %)
+    const rules = findHorizontalRules(pagePixels, pageW, pageH, pageH * 0.068, pageH * 0.93, pageW * 0.3).filter((r) => r.y0 > pageH * 0.068 && r.y1 < pageH * 0.93);
     const usedRules = new Set();
     for (let i = 0; i < rules.length; i++) {
       if (usedRules.has(rules[i])) continue;
@@ -2513,12 +2521,22 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         return [...bins.values()].filter((c) => c >= 2).length;
       };
       const columns = Math.max(columnsOf((l) => l.x), columnsOf((l) => l.x + l.width / 2));
-      const tableLike = multi >= 3 && (multi >= insideLines.length * 0.35 || (columns >= 3 && cellLines.length >= insideLines.length * 0.6));
+      // top + header + bottom rule (the booktabs look) around lines that are not prose is a table whatever the cell layout
+      const proseLike = insideLines.some((ln) => ln.text.length >= 60 && (ln.text.match(/\p{L}{2,}/gu) || []).length >= 9);
+      const tableLike =
+        (multi >= 3 && (multi >= insideLines.length * 0.35 || (columns >= 3 && cellLines.length >= insideLines.length * 0.6))) ||
+        (columns >= 4 && insideLines.length >= 8 && cellLines.length >= insideLines.length * 0.8) ||
+        (kept.length >= 3 && !proseLike);
       if (!tableLike || wordy > 1) continue;
-      const taken = [...bodyFigureRegions, ...nativeTableBlocks].some(
-        (r) => Math.min(r.bottom, region.bottom) - Math.max(r.y, region.y) > region.h * 0.3 && Math.min(r.right, region.right) - Math.max(r.x, region.x) > region.w * 0.3
+      const clash = (r) => Math.min(r.bottom, region.bottom) - Math.max(r.y, region.y) > region.h * 0.3 && Math.min(r.right, region.right) - Math.max(r.x, region.x) > region.w * 0.3;
+      if (nativeTableBlocks.some(clash)) continue;
+      // an earlier step may have boxed only the BODY of this table (e.g. from the header rule down, missing the header row): the full rule stack replaces it
+      const clashing = bodyFigureRegions.filter(clash);
+      const replaceable = clashing.every(
+        (r) => !r.fromAi && r.y >= region.y - 10 && r.bottom <= region.bottom + 10 && r.right <= region.right + 12
       );
-      if (taken) continue;
+      if (clashing.length && !replaceable) continue;
+      for (const r of clashing) bodyFigureRegions.splice(bodyFigureRegions.indexOf(r), 1);
       bodyFigureRegions.push({ ...region, isShadedTable: true, isRuleTable: true });
       for (const ln of insideLines) consumedTableLines.add(ln);
       for (const r of kept) usedRules.add(r);
@@ -3682,7 +3700,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
-export const EXTRACT_VERSION = 22;
+export const EXTRACT_VERSION = 23;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();
