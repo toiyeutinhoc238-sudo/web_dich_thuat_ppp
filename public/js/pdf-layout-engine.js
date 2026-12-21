@@ -8,6 +8,7 @@
  *   * Properly separated Indented Paragraphs, Hanging-Indent Bullet Lists & Numbered/APA References ([1]..[19])
  *   * Exact spatial bounding boxes preserved on every block for Left <-> Right hover cross-highlighting!
  */
+import { regroupTableTexts } from './table-ai.js';
 
 let pdfJsPromise = null;
 
@@ -97,7 +98,7 @@ function splitLinesIntoCellSegments(allLines, pagePixels = null, pageW = 0, page
  */
 const wordCount = (t) => (String(t).match(/\S+/g) || []).length;
 
-function collectFigureTexts(allLines, origin, imgW, imgH, pagePixels = null, pageW = 0, pageH = 0, maxLabels = 120, tableMode = false) {
+function collectFigureTexts(allLines, origin, imgW, imgH, pagePixels = null, pageW = 0, pageH = 0, maxLabels = 120, tableMode = false, segOut = null) {
   const segments = splitLinesIntoCellSegments(allLines, pagePixels, pageW, pageH);
   const inside = segments
     .filter((ln) => {
@@ -106,6 +107,13 @@ function collectFigureTexts(allLines, origin, imgW, imgH, pagePixels = null, pag
       return cx >= origin.x && cx <= origin.x + imgW && cy >= origin.y && cy <= origin.y + imgH && ln.text.trim();
     })
     .sort((a, b) => a.y - b.y || a.x - b.x);
+
+  // raw text-line pieces (image pixels): the Table AI regroups these by the table's real cells
+  if (segOut) {
+    for (const ln of inside) {
+      segOut.push({ x: ln.x - origin.x, y: ln.y - origin.y, w: ln.width, h: ln.height, text: ln.text.trim(), fs: ln.fontSize || ln.height, bold: Boolean(ln.isBold), italic: Boolean(ln.isItalic) });
+    }
+  }
 
   const groups = [];
   for (const ln of inside) {
@@ -3318,6 +3326,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     if (dataUrl) {
       const figPad = fig.isShadedTable ? 2 : 1;
       const figOrigin = { x: Math.max(0, Math.floor(fig.x - figPad)), y: Math.max(0, Math.floor(cropY - figPad)) };
+      const tableSegs = fig.isShadedTable && !fig.isMath ? [] : null;
       const figTexts = collectFigureTexts(
         lines,
         figOrigin,
@@ -3327,7 +3336,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         pageW,
         pageH,
         fig.isShadedTable ? 600 : 120,
-        Boolean(fig.isShadedTable)
+        Boolean(fig.isShadedTable),
+        tableSegs
       );
       const bc = assignBandAndCol(fig.x, fig.x + fig.w, cropY, cropY + cropH, fig.w);
       pageItems.push({
@@ -3344,6 +3354,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         imageUrl: dataUrl,
         figTexts: figTexts.length && !fig.isMath ? figTexts : undefined,
         isTableImage: fig.isShadedTable && !fig.isMath ? true : undefined,
+        tableSegs: tableSegs && tableSegs.length >= 2 ? tableSegs : undefined,
         isMathImage: fig.isMath ? true : undefined,
         mathHint: fig.isMath && !fig.isAlgorithm ? fig.mathHint || '' : undefined,
         mathNo: fig.isMath ? fig.eqNo : undefined,
@@ -3632,6 +3643,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     imageUrl: it.imageUrl || undefined,
     figTexts: it.figTexts || undefined,
     isTableImage: it.isTableImage || undefined,
+    tableSegs: it.tableSegs || undefined,
     isMathImage: it.isMathImage || undefined,
     mathHint: it.mathHint || undefined,
     mathNo: it.mathNo || undefined,
@@ -3700,7 +3712,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
-export const EXTRACT_VERSION = 23;
+export const EXTRACT_VERSION = 24;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();
@@ -3722,6 +3734,7 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
   let sansChars = 0;
   const bands = {};
   let aiPages = 0;
+  let tableAiCount = 0;
 
   for (let p = 1; p <= maxPages; p++) {
     if (onProgress) onProgress(p, maxPages);
@@ -3804,6 +3817,33 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
       })()
     });
 
+    // Table AI: regroup each table picture's words by the cells of a table-structure model (a wrapped cell becomes one label)
+    if (options && typeof options.tableProvider === 'function') {
+      for (const b of blocks) {
+        const l = b.pdfLayout;
+        if (b.type !== 'figure' || !b.isTableImage || !Array.isArray(b.tableSegs) || !(l?.wPct > 0)) continue;
+        try {
+          const fx = (l.xPct / 100) * canvas.width;
+          const fy = (l.yPct / 100) * canvas.height;
+          const org = { x: Math.max(0, Math.floor(fx - 2)), y: Math.max(0, Math.floor(fy - 2)) };
+          const rect = {
+            x: org.x,
+            y: org.y,
+            w: Math.min(canvas.width - org.x, Math.ceil((l.wPct / 100) * canvas.width + 4)),
+            h: Math.min(canvas.height - org.y, Math.ceil((l.hPct / 100) * canvas.height + 4))
+          };
+          const cells = await options.tableProvider(canvas, rect);
+          const regrouped = cells && regroupTableTexts(b.tableSegs, cells);
+          if (regrouped) {
+            b.figTexts = regrouped;
+            tableAiCount++;
+          }
+        } catch {
+          /* keep the engine's own grouping */
+        }
+      }
+    }
+    for (const b of blocks) delete b.tableSegs; // working data only: never stored with the document
     // Hi-res figures: re-render each figure region sharper and scale its label boxes to match
     for (const b of blocks) {
       const l = b.pdfLayout;
@@ -3862,6 +3902,7 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
     sourceMeta: {
       extractVersion: EXTRACT_VERSION,
       layoutAi: aiPages > 0,
+      tableAi: tableAiCount > 0,
       fileName: file.name,
       pages: pdf.numPages,
       renderedPages: maxPages,

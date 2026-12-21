@@ -8,7 +8,7 @@
  * on CPU only (WASM) about 7-15 s, so "auto" mode turns the AI on only when WebGPU is available; "on" forces it, "off" disables it.
  */
 const ORT_VERSION = '1.20.1';
-const ORT_BASE = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${ORT_VERSION}/dist/`;
+export const ORT_BASE = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${ORT_VERSION}/dist/`;
 const MODEL_URL =
   (typeof window !== 'undefined' && window.PPP_LAYOUT_MODEL_URL) ||
   'https://huggingface.co/wybxc/DocLayout-YOLO-DocStructBench-onnx/resolve/main/doclayout_yolo_docstructbench_imgsz1024.onnx';
@@ -35,7 +35,7 @@ export function setLayoutAiMode(m) {
 }
 
 let ortPromise = null;
-function loadOrt() {
+export function loadOrt() {
   if (typeof window === 'undefined') return Promise.reject(new Error('no window'));
   if (window.ort) return Promise.resolve(window.ort);
   if (!ortPromise) {

@@ -5,6 +5,7 @@ import { lookupTerm } from './wikimedia.mjs';
 import { lookupWord } from './dictionary.mjs';
 import { searchPapers } from './paper-search.mjs';
 import { createLayoutProvider, getLayoutAiMode, setLayoutAiMode } from './layout-ai.js';
+import { createTableProvider } from './table-ai.js';
 import { prefetchLookups } from './lookup-prefetch.mjs';
 import { detectLanguageFromBlocks } from './lang-detect.js';
 import { extractDocxFile } from './doc-extractor.js';
@@ -2155,7 +2156,8 @@ async function pdfExtractOptions() {
         if (t && els.loaderSubtitle) els.loaderSubtitle.textContent = t;
       }
     });
-    return provider ? { layoutProvider: provider } : {};
+    const tableProvider = await createTableProvider().catch(() => null);
+    return { ...(provider ? { layoutProvider: provider } : {}), ...(tableProvider ? { tableProvider } : {}) };
   } catch {
     return {};
   }
