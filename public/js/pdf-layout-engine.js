@@ -1059,6 +1059,50 @@ function detectPreLineGutters(rawItems, pageW, pageH) {
  * Deduplicates Y-rows and penalizes any unsplit internal side-by-side pairs inside a bucket so
  * 4-col, 5-col, and 6-col layouts ALWAYS beat under-split 2-col or 3-col subsets!
  */
+/**
+ * A short two-column band (3-8 lines per column, e.g. the few body lines left under a figure at the bottom of a page): too few lines for
+ * detectPageColumns, but unmistakable all the same: one clean vertical gap, no line crossing it, both sides flush-left, prose-wide, and
+ * several lines that sit side by side. Returns a 2-column description, or null.
+ */
+function detectTinyTwoColumn(lines, pageW) {
+  if (!Array.isArray(lines) || lines.length < 6 || lines.length > 16) return null;
+  const minX = Math.min(...lines.map((l) => l.x));
+  const maxR = Math.max(...lines.map((l) => l.right));
+  if (maxR - minX < pageW * 0.55) return null;
+  // widest empty vertical gap in the middle part of the band
+  const spans = lines.map((l) => [l.x, l.right]).sort((a, b) => a[0] - b[0]);
+  let gapL = 0;
+  let gapR = 0;
+  let reach = spans[0][1];
+  for (let i = 1; i < spans.length; i++) {
+    if (spans[i][0] - reach > gapR - gapL && reach > minX + (maxR - minX) * 0.3 && spans[i][0] < maxR - (maxR - minX) * 0.3) {
+      gapL = reach;
+      gapR = spans[i][0];
+    }
+    reach = Math.max(reach, spans[i][1]);
+  }
+  if (gapR - gapL < pageW * 0.012) return null;
+  const gx = (gapL + gapR) / 2;
+  const left = lines.filter((l) => l.right <= gx);
+  const right = lines.filter((l) => l.x >= gx);
+  if (left.length + right.length !== lines.length || left.length < 3 || right.length < 3) return null;
+  for (const side of [left, right]) {
+    const widths = side.map((l) => l.width).sort((a, b) => a - b);
+    if (widths[Math.min(widths.length - 1, Math.floor(widths.length * 0.75))] < pageW * 0.28) return null;
+    const avgWords = side.reduce((s, l) => s + l.text.trim().split(/\s+/).length, 0) / side.length;
+    if (avgWords < 4) return null;
+    // flush-left: all lines but (at most) the first one, which may be indented
+    const xs = side.map((l) => l.x).sort((a, b) => a - b);
+    const flush = xs.filter((x) => x - xs[0] <= 12).length;
+    if (flush < side.length - 1) return null;
+  }
+  const pairs = left.filter((l) => right.some((r) => Math.abs(l.y - r.y) <= 14)).length;
+  if (pairs < 3) return null;
+  const span = Math.max(100, maxR - minX);
+  const lp = Math.round(((gx - minX) / span) * 1000) / 10;
+  return { colCount: 2, isTwoCol: true, gutters: [gx], colWidthsPct: Math.abs(lp - 50) <= 5.5 ? [50, 50] : [lp, Math.round((100 - lp) * 10) / 10] };
+}
+
 function detectPageColumns(bodyLines, pageW) {
   const single = { colCount: 1, isTwoCol: false, gutters: [], colWidthsPct: [100] };
   if (bodyLines.length < 8) return single;
@@ -2616,14 +2660,23 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       if (div.y - cursorY >= pageH * 0.14) {
         const sliceLines = midBodyLines.filter((ln) => ln.y >= cursorY && ln.bottom <= div.y + 4);
         const sliceInfo = detectPageColumns(sliceLines, pageW);
-        verticalSlices.push({ y: cursorY, bottom: div.y, colInfo: sliceInfo.colCount >= 2 ? sliceInfo : pageColInfo });
+        const tinyInfo = sliceInfo.colCount >= 2 ? null : detectTinyTwoColumn(proseLines.filter((ln) => ln.y >= cursorY - 2 && ln.bottom <= div.y + 4 && ln.text.length > 4), pageW);
+        verticalSlices.push({ y: cursorY, bottom: div.y, colInfo: sliceInfo.colCount >= 2 ? sliceInfo : tinyInfo || pageColInfo });
+      } else if (div.y - cursorY >= pageH * 0.04) {
+        const tiny = detectTinyTwoColumn(proseLines.filter((ln) => ln.y >= cursorY - 2 && ln.bottom <= div.y + 4 && ln.text.length > 4), pageW);
+        if (tiny) verticalSlices.push({ y: cursorY, bottom: div.y, colInfo: tiny });
       }
       cursorY = Math.max(cursorY, div.bottom);
     }
     if (pageH - cursorY >= pageH * 0.14) {
       const sliceLines = midBodyLines.filter((ln) => ln.y >= cursorY && ln.bottom <= pageH);
       const sliceInfo = detectPageColumns(sliceLines, pageW);
-      verticalSlices.push({ y: cursorY, bottom: pageH, colInfo: sliceInfo.colCount >= 2 ? sliceInfo : pageColInfo });
+      const tinyInfo = sliceInfo.colCount >= 2 ? null : detectTinyTwoColumn(proseLines.filter((ln) => ln.y >= cursorY - 2 && ln.y < pageH * 0.945 && ln.text.length > 4), pageW);
+      verticalSlices.push({ y: cursorY, bottom: pageH, colInfo: sliceInfo.colCount >= 2 ? sliceInfo : tinyInfo || pageColInfo });
+    } else if (pageH - cursorY >= pageH * 0.04) {
+      // a few body lines left under the last figure / table: a short two-column band is still two columns
+      const tiny = detectTinyTwoColumn(proseLines.filter((ln) => ln.y >= cursorY - 2 && ln.y < pageH * 0.945 && ln.text.length > 4), pageW);
+      if (tiny) verticalSlices.push({ y: cursorY, bottom: pageH, colInfo: tiny });
     }
   }
   if (verticalSlices.length === 0) {
@@ -3712,7 +3765,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
-export const EXTRACT_VERSION = 24;
+export const EXTRACT_VERSION = 25;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();
