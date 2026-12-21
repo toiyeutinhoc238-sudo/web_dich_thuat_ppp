@@ -31,7 +31,11 @@ function buildIndex(data, domain, reverse) {
           if (!k) continue;
           const words = k.split(' ').length;
           if (words === 1 && k.length < 7) continue;
-          if (!map.has(k)) map.set(k, firstAlt(en));
+          let target = firstAlt(en);
+          // list data comes from PDFs: a word broken by a stray space ("Vo lume") is no usable term, and a lower-case term gets a lower-case answer
+          if (/^\p{L}{1,2} \p{Ll}{3,}$/u.test(target)) continue;
+          if (!/\p{Lu}/u.test(k) && /^\p{Lu}\p{Ll}+$/u.test(target)) target = target[0].toLowerCase() + target.slice(1);
+          if (!map.has(k)) map.set(k, target);
         }
       }
     }

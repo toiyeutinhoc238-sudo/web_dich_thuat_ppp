@@ -223,7 +223,9 @@ export async function suggestGlossary(text, sourceLang = 'en', targetLang = 'vi'
     const sl = wikiLang(sourceLang);
     const tl = wikiLang(targetLang, 'vi');
     if (sl === tl) return [];
-    const terms = candidates(text);
+    // Vietnamese words are one syllable each: a 1-2 syllable phrase is almost always an everyday word ("ứng dụng", "kết quả"), and the
+    // encyclopedia article of that name is a different concept ("Applied science", "Causality"): only longer phrases are real terms
+    const terms = candidates(text).filter((t) => sl !== 'vi' || t.split(' ').length >= 3);
     if (!terms.length) return [];
 
     const hints = new Map();
