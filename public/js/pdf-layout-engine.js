@@ -2464,9 +2464,71 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     for (const ln of insideLines) consumedTableLines.add(ln);
   }
 
+  // Step 3d: tables WITHOUT a "Table N" caption that are drawn with horizontal rules only (top / header / bottom rule, the usual booktabs look):
+  // a stack of 2+ equally wide rules whose rows split into cells and contain no prose is kept as a pixel-exact table picture.
+  {
+    const rules = findHorizontalRules(pagePixels, pageW, pageH, pageH * 0.075, pageH * 0.89, pageW * 0.3).filter((r) => r.y0 > pageH * 0.075 && r.y1 < pageH * 0.89);
+    const usedRules = new Set();
+    for (let i = 0; i < rules.length; i++) {
+      if (usedRules.has(rules[i])) continue;
+      const kept = [rules[i]];
+      let blocked = false;
+      for (let j = i + 1; j < rules.length && !blocked; j++) {
+        const r = rules[j];
+        const prev = kept[kept.length - 1];
+        if (usedRules.has(r) || Math.abs(r.x0 - rules[i].x0) > pageW * 0.05 || Math.abs(r.x1 - rules[i].x1) > pageW * 0.05) continue;
+        if (r.y0 - prev.y1 > pageH * 0.35) break;
+        const between = cleanLines.filter((ln) => ln.y >= prev.y1 - 1 && ln.bottom <= r.y0 + 1 && ln.x >= rules[i].x0 - 6 && ln.right <= rules[i].x1 + 6 && ln.text.trim());
+        const proseRows = between.filter((ln) => ln.text.length >= 45 && (ln.text.match(/\p{L}{2,}/gu) || []).length >= 8 && ln.width > (rules[i].x1 - rules[i].x0) * 0.6).length;
+        if (proseRows >= 2 || between.some((ln) => TABLE_CAPTION_RE.test(ln.text) || FIG_CAPTION_RE.test(ln.text))) {
+          blocked = true;
+          break;
+        }
+        // one or two single-cell lines between two rules is a heading / caption line, not table rows: the next rule opens ANOTHER table
+        const gapLines = cleanLines.filter((ln) => ln.y >= prev.y1 - 1 && ln.bottom <= r.y0 + 1 && ln.right >= rules[i].x0 && ln.x <= rules[i].x1 && ln.text.trim());
+        if (gapLines.length > 0 && gapLines.length <= 2 && !gapLines.some((ln) => splitLinesIntoCellSegments([ln], pagePixels, pageW, pageH).length >= 2)) break;
+        kept.push(r);
+      }
+      if (kept.length < 2) continue;
+      const region = { x: Math.max(0, rules[i].x0 - 3), right: Math.min(pageW, Math.max(...kept.map((r) => r.x1)) + 3), y: kept[0].y0 - 2, bottom: kept[kept.length - 1].y1 + 2 };
+      region.w = region.right - region.x;
+      region.h = region.bottom - region.y;
+      if (region.w < pageW * 0.3 || region.h < 40) continue;
+      const insideLines = cleanLines.filter((ln) => {
+        const cx = ln.x + ln.width / 2;
+        const cy = ln.y + ln.height / 2;
+        return cx >= region.x && cx <= region.right && cy >= region.y && cy <= region.bottom && ln.text.trim() && !consumedTableLines.has(ln);
+      });
+      if (insideLines.length < 5 || insideLines.some((ln) => TABLE_CAPTION_RE.test(ln.text) || FIG_CAPTION_RE.test(ln.text))) continue;
+      const multi = insideLines.filter((ln) => splitLinesIntoCellSegments([ln], pagePixels, pageW, pageH).length >= 2).length;
+      const wordy = insideLines.filter((ln) => ln.text.length >= 70 && ln.width > region.w * 0.6).length;
+      // cells wrap onto several short lines, so rows are not always multi-cell: three or more columns of narrow lines is the other proof
+      const cellLines = insideLines.filter((ln) => ln.width < region.w * 0.5);
+      const columnsOf = (at) => {
+        const bins = new Map();
+        for (const ln of cellLines) {
+          const k = Math.round(at(ln) / (pageW * 0.03));
+          bins.set(k, (bins.get(k) || 0) + 1);
+        }
+        return [...bins.values()].filter((c) => c >= 2).length;
+      };
+      const columns = Math.max(columnsOf((l) => l.x), columnsOf((l) => l.x + l.width / 2));
+      const tableLike = multi >= 3 && (multi >= insideLines.length * 0.35 || (columns >= 3 && cellLines.length >= insideLines.length * 0.6));
+      if (!tableLike || wordy > 1) continue;
+      const taken = [...bodyFigureRegions, ...nativeTableBlocks].some(
+        (r) => Math.min(r.bottom, region.bottom) - Math.max(r.y, region.y) > region.h * 0.3 && Math.min(r.right, region.right) - Math.max(r.x, region.x) > region.w * 0.3
+      );
+      if (taken) continue;
+      bodyFigureRegions.push({ ...region, isShadedTable: true, isRuleTable: true });
+      for (const ln of insideLines) consumedTableLines.add(ln);
+      for (const r of kept) usedRules.add(r);
+    }
+  }
+
   // Layout AI: a table box that neither the native-grid nor the rule-based detection claimed is kept as a pixel-exact table picture
   if (Array.isArray(aiLayout)) {
-    for (const d of aiLayout.filter((b) => b.cls === 'table' && b.score >= 0.7)) {
+    // confident boxes (>= 0.7) are trusted; weaker ones (0.5-0.7, e.g. a rule-only table next to another table) must also look like a table in the text
+    for (const d of aiLayout.filter((b) => b.cls === 'table' && b.score >= 0.5).sort((a, b) => b.score - a.score)) {
       const region = { x: Math.max(0, d.x0 - 3), right: Math.min(pageW, d.x1 + 3), y: Math.max(0, d.y0 - 3), bottom: Math.min(pageH, d.y1 + 3) };
       region.w = region.right - region.x;
       region.h = region.bottom - region.y;
@@ -2481,6 +2543,12 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         return cx >= region.x && cx <= region.right && cy >= region.y && cy <= region.bottom && ln.text.trim() && !consumedTableLines.has(ln);
       });
       if (insideLines.length < 4 || insideLines.some((ln) => TABLE_CAPTION_RE.test(ln.text) || FIG_CAPTION_RE.test(ln.text))) continue;
+      if (d.score < 0.7) {
+        // several rows that split into 2+ cells and no prose-width lines; otherwise it is a loose box around text
+        const multi = insideLines.filter((ln) => splitLinesIntoCellSegments([ln], pagePixels, pageW, pageH).length >= 2).length;
+        const wordy = insideLines.filter((ln) => ln.text.length >= 70 && ln.width > region.w * 0.6).length;
+        if (multi < 3 || multi < insideLines.length * 0.3 || wordy > 1) continue;
+      }
       bodyFigureRegions.push({ ...region, isShadedTable: true, isRuleTable: true, fromAi: true });
       for (const ln of insideLines) consumedTableLines.add(ln);
     }
@@ -3614,7 +3682,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
-export const EXTRACT_VERSION = 21;
+export const EXTRACT_VERSION = 22;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();
