@@ -1,0 +1,4 @@
+NotoSans{SC,TC,JP,KR}-Subset.ttf
+Derived from Noto Sans SC / TC / JP / KR (c) The Noto Project Authors, https://github.com/google/fonts/tree/main/ofl,
+licensed under the SIL Open Font License 1.1 (https://openfontlicense.org). The fonts were cut down to the characters in
+CC-CEDICT / JMdict / Hangul / Latin / punctuation at weight 400 with scripts/build-cjk-fonts.js (a modified version, renamed).
