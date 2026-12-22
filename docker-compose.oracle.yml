@@ -1,0 +1,87 @@
+# ==============================================================================
+# PPP Translate — Oracle Cloud Always Free (Ampere A1: 4 OCPU ARM64, 24 GB RAM)
+# Full 24/7 stack with automatic free Let's Encrypt HTTPS (via Caddy) +
+# Ollama (Qwen 2.5 7B) + LibreTranslate + LanguageTool — 100% FREE, 0 sleep!
+#
+# Quick start on Oracle Cloud Ubuntu 22.04/24.04 ARM64:
+#   bash scripts/setup-oracle-free.sh
+# ==============================================================================
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    container_name: ppp-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    command: caddy reverse-proxy --from ${PUBLIC_DOMAIN:-:80} --to web:3000
+    depends_on:
+      - web
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+
+  web:
+    build: .
+    container_name: ppp-translate-web
+    restart: unless-stopped
+    expose:
+      - "3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-976502172307-q6lsed0gssm2udppc8cda0ai8u5e4alg.apps.googleusercontent.com}
+      - MONGODB_DB=${MONGODB_DB:-web_dich_thuat}
+      - MONGODB_URI=${MONGODB_URI:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - LLM_PROVIDER=${LLM_PROVIDER:-ollama}
+      - OLLAMA_URL=http://ollama:11434
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen2.5:7b}
+      - LIBRETRANSLATE_URL=http://libretranslate:5000
+      - LANGUAGETOOL_URL=http://languagetool:8010/v2/check
+      - DAILY_TRANSLATION_LIMIT=${DAILY_TRANSLATION_LIMIT:-50}
+    depends_on:
+      - ollama
+      - libretranslate
+      - languagetool
+    volumes:
+      - ppp_data:/app/data
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ppp-ollama
+    restart: unless-stopped
+    environment:
+      - OLLAMA_KEEP_ALIVE=24h
+      - OLLAMA_NUM_PARALLEL=2
+      - OLLAMA_MAX_LOADED_MODELS=1
+    volumes:
+      - ollama_models:/root/.ollama
+
+  libretranslate:
+    image: libretranslate/libretranslate:latest
+    container_name: ppp-libretranslate
+    restart: unless-stopped
+    environment:
+      - LT_LOAD_ONLY=en,vi,zh,ja,fr,de,ko
+      - LT_DISABLE_WEB_UI=true
+      - LT_THREADS=2
+    volumes:
+      - lt_models:/home/libretranslate/.local/share/argos-translate
+
+  languagetool:
+    image: erikvl87/languagetool:latest
+    container_name: ppp-languagetool
+    restart: unless-stopped
+    environment:
+      - Java_Xms=512m
+      - Java_Xmx=2048m
+
+volumes:
+  ppp_data:
+  ollama_models:
+  lt_models:
+  caddy_data:
+  caddy_config:
