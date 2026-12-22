@@ -1703,6 +1703,8 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
   border-radius: 6px;
   box-shadow: 0 2px 4px rgba(15, 23, 42, 0.06), 0 14px 32px -8px rgba(15, 23, 42, 0.18);
   overflow: hidden;
+  content-visibility: auto;
+  contain-intrinsic-size: 780px 1040px;
   flex-shrink: 0;
   user-select: text;
 }
@@ -1840,6 +1842,8 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
   color: #141821;
   border: 1px solid rgba(15, 23, 42, 0.12);
   border-radius: 6px;
+  content-visibility: auto;
+  contain-intrinsic-size: 780px 1040px;
   box-shadow: 0 2px 4px rgba(15, 23, 42, 0.06), 0 14px 32px -8px rgba(15, 23, 42, 0.18);
   --pad-t: 40px;
   --pad-x: 48px;
@@ -3550,3 +3554,25 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
 .paper-card.open .paper-abs { display: block; -webkit-line-clamp: unset; }
 .paper-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .paper-actions .btn-primary, .paper-actions .btn-ghost, .paper-more { font-size: .78rem; padding: 5px 10px; text-decoration: none; }
+
+/* Inline loading spinner for lazy-loaded document bodies */
+.spinner-inline {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  border: 2px solid rgba(30, 64, 175, 0.2);
+  border-top-color: var(--accent, #1e40af);
+  border-radius: 50%;
+  animation: ppp-spin 0.75s linear infinite;
+}
+@keyframes ppp-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media print {
+  .pdf-page-sheet,
+  .paper-mirror-sheet {
+    content-visibility: visible !important;
+    contain-intrinsic-size: auto !important;
+  }
+}

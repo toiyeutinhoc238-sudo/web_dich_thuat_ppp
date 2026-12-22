@@ -203,6 +203,15 @@ export const api = {
 
   getState: () => withFallback(() => requestJson('/api/state'), () => localEngine.getState()),
 
+  getDocument: (id) =>
+    withFallback(
+      () => requestJson(`/api/documents/${encodeURIComponent(id)}`).then((r) => r.document),
+      async () => {
+        const st = await localEngine.getState();
+        return (st.documents || []).find((d) => d.id === id) || null;
+      }
+    ),
+
   loginWithGoogle: async (credential) => {
     const res = await withFallback(
       () => requestJson('/api/auth/google', { method: 'POST', body: JSON.stringify({ credential }) }),

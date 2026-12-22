@@ -2,6 +2,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const zlib = require('zlib');
 
 // Load local .env file if present (never committed to git)
 const envPath = path.join(__dirname, '.env');
@@ -18,7 +19,10 @@ const {
   getTranslationUsage,
   takeTranslationRun,
   hasTranslationRun,
+  takeOcrQuota,
+  readWorkspace,
   readStore,
+  getDocument,
   createFolder,
   upsertGlossaryTerm,
   deleteGlossaryTerm,
@@ -58,16 +62,6 @@ function withAdminFlag(u) {
 
 const DAILY_TRANSLATION_LIMIT = Number(process.env.DAILY_TRANSLATION_LIMIT) || 5;
 const OCR_DAILY_LIMIT_PER_USER = Number(process.env.OCR_DAILY_LIMIT_PER_USER) || 60;
-const ocrUsage = new Map(); // userId -> { day, count }
-function takeOcrQuota(userId) {
-  const day = new Date().toISOString().slice(0, 10);
-  const cur = ocrUsage.get(userId);
-  const rec = cur && cur.day === day ? cur : { day, count: 0 };
-  if (rec.count >= OCR_DAILY_LIMIT_PER_USER) return false;
-  rec.count += 1;
-  ocrUsage.set(userId, rec);
-  return true;
-}
 const { exportMarkdown, exportBilingualMarkdown, exportDocxPackage } = require('./lib/exporter');
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -79,6 +73,7 @@ const MIME_TYPES = {
   '.js': 'application/javascript; charset=utf-8',
   '.mjs': 'application/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.woff2': 'font/woff2',
   '.woff': 'font/woff',
@@ -89,13 +84,123 @@ const MIME_TYPES = {
   '.ico': 'image/x-icon'
 };
 
+const COMPRESSIBLE_EXTS = new Set(['.html', '.css', '.js', '.mjs', '.json', '.webmanifest', '.svg']);
+const MIN_COMPRESS_BYTES = 1024;
+const MAX_STATIC_CACHE_BYTES = 24 * 1024 * 1024;
+const staticCompressCache = new Map(); // key -> { buf, bytes }
+let staticCompressCacheBytes = 0;
+
+function cacheStaticBuffer(key, buf) {
+  if (!buf || buf.length > 6 * 1024 * 1024) return;
+  if (staticCompressCache.has(key)) {
+    staticCompressCacheBytes -= staticCompressCache.get(key).bytes;
+    staticCompressCache.delete(key);
+  }
+  while (staticCompressCacheBytes + buf.length > MAX_STATIC_CACHE_BYTES && staticCompressCache.size > 0) {
+    const oldestKey = staticCompressCache.keys().next().value;
+    staticCompressCacheBytes -= staticCompressCache.get(oldestKey).bytes;
+    staticCompressCache.delete(oldestKey);
+  }
+  staticCompressCache.set(key, { buf, bytes: buf.length });
+  staticCompressCacheBytes += buf.length;
+}
+
+function securityHeaders(req) {
+  const headers = {
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
+    'X-Frame-Options': 'SAMEORIGIN',
+    'Permissions-Policy': 'camera=(), microphone=(), geolocation=()'
+  };
+  if (req && isHttpsRequest(req)) {
+    headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains';
+  }
+  return headers;
+}
+
+function negotiateEncoding(req) {
+  const ae = String(req?.headers?.['accept-encoding'] || '').toLowerCase();
+  if (ae.includes('br')) return 'br';
+  if (ae.includes('gzip')) return 'gzip';
+  return 'identity';
+}
+
+function compressBuffer(buf, encoding, quality = 4) {
+  return new Promise((resolve, reject) => {
+    if (encoding === 'br') {
+      zlib.brotliCompress(buf, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: quality } }, (err, out) =>
+        err ? reject(err) : resolve(out)
+      );
+    } else if (encoding === 'gzip') {
+      zlib.gzip(buf, { level: 6 }, (err, out) => (err ? reject(err) : resolve(out)));
+    } else {
+      resolve(buf);
+    }
+  });
+}
+
+// Lightweight sliding-window rate limiter for sensitive / AI-backed endpoints
+const rateBuckets = new Map(); // `${bucket}:${key}` -> number[] timestamps
+function getClientIp(req) {
+  const xff = String(req?.headers?.['x-forwarded-for'] || '').split(',')[0].trim();
+  return xff || req?.socket?.remoteAddress || 'unknown';
+}
+function checkRateLimit(bucket, key, maxHits, windowMs) {
+  const now = Date.now();
+  const cutoff = now - windowMs;
+  const k = `${bucket}:${key}`;
+  let arr = rateBuckets.get(k);
+  if (!arr) {
+    arr = [];
+    rateBuckets.set(k, arr);
+  }
+  while (arr.length && arr[0] <= cutoff) arr.shift();
+  if (arr.length >= maxHits) {
+    const retryAfterSec = Math.max(1, Math.ceil((arr[0] + windowMs - now) / 1000));
+    return { ok: false, retryAfterSec };
+  }
+  arr.push(now);
+  return { ok: true, retryAfterSec: 0 };
+}
+setInterval(() => {
+  const cutoff = Date.now() - 20 * 60 * 1000;
+  for (const [k, arr] of rateBuckets) {
+    while (arr.length && arr[0] <= cutoff) arr.shift();
+    if (!arr.length) rateBuckets.delete(k);
+  }
+}, 10 * 60 * 1000).unref();
+
 function sendJson(res, status, data, extraHeaders = {}) {
-  res.writeHead(status, {
+  const req = res._req;
+  const rawBuf = Buffer.from(JSON.stringify(data), 'utf8');
+  const baseHeaders = {
+    ...securityHeaders(req),
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
+    Vary: 'Accept-Encoding',
     ...extraHeaders
-  });
-  res.end(JSON.stringify(data));
+  };
+  const encoding = rawBuf.length >= MIN_COMPRESS_BYTES ? negotiateEncoding(req) : 'identity';
+  if (encoding === 'identity') {
+    res.writeHead(status, { ...baseHeaders, 'Content-Length': rawBuf.length });
+    res.end(rawBuf);
+    return;
+  }
+  compressBuffer(rawBuf, encoding, 4)
+    .then((compressed) => {
+      if (res.headersSent) return;
+      res.writeHead(status, {
+        ...baseHeaders,
+        'Content-Encoding': encoding,
+        'Content-Length': compressed.length
+      });
+      res.end(compressed);
+    })
+    .catch(() => {
+      if (res.headersSent) return;
+      res.writeHead(status, { ...baseHeaders, 'Content-Length': rawBuf.length });
+      res.end(rawBuf);
+    });
 }
 
 function isHttpsRequest(req) {
@@ -151,25 +256,105 @@ function readRawBody(req, maxBytes = 13 * 1024 * 1024) {
 function serveStatic(req, res, pathname) {
   const safePath = pathname === '/' ? '/index.html' : pathname;
   const fullPath = path.normalize(path.join(PUBLIC_DIR, safePath));
+  const secHeaders = securityHeaders(req);
   if (!fullPath.startsWith(PUBLIC_DIR)) {
-    res.writeHead(403);
+    res.writeHead(403, secHeaders);
     res.end('Forbidden');
     return;
   }
 
-  fs.readFile(fullPath, (err, content) => {
-    if (err) {
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+  fs.stat(fullPath, (statErr, stat) => {
+    if (statErr || !stat.isFile()) {
+      res.writeHead(404, { ...secHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Not found');
       return;
     }
+
     const ext = path.extname(fullPath).toLowerCase();
-    // Always revalidate app code so a normal reload picks up new deployments (no stale cached modules)
-    const isVendor = fullPath.split(path.sep).join('/').includes('/public/vendor/');
-    const noCache = isVendor ? { 'Cache-Control': 'public, max-age=31536000, immutable' }
-      : ['.html', '.js', '.mjs', '.css'].includes(ext) ? { 'Cache-Control': 'no-cache' } : {};
-    res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream', ...noCache });
-    res.end(content);
+    const normPath = fullPath.split(path.sep).join('/');
+    const isVendor = normPath.includes('/public/vendor/');
+    const isLongStatic = normPath.includes('/public/wordlists/') || normPath.includes('/public/assets/');
+    const cacheControl = isVendor
+      ? 'public, max-age=31536000, immutable'
+      : isLongStatic
+        ? 'public, max-age=604800, stale-while-revalidate=86400'
+        : ['.html', '.js', '.mjs', '.css', '.json', '.webmanifest'].includes(ext)
+          ? 'no-cache'
+          : 'public, max-age=3600';
+
+    const etag = `"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
+    const lastModified = stat.mtime.toUTCString();
+    const isCompressible = COMPRESSIBLE_EXTS.has(ext) && stat.size >= MIN_COMPRESS_BYTES;
+    const encoding = isCompressible ? negotiateEncoding(req) : 'identity';
+
+    const commonHeaders = {
+      ...secHeaders,
+      'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+      'Cache-Control': cacheControl,
+      ETag: etag,
+      'Last-Modified': lastModified,
+      ...(isCompressible ? { Vary: 'Accept-Encoding' } : {})
+    };
+
+    const inm = String(req.headers['if-none-match'] || '').trim();
+    if (inm && (inm === etag || inm === `W/${etag}`)) {
+      res.writeHead(304, commonHeaders);
+      res.end();
+      return;
+    }
+
+    const isHead = req.method === 'HEAD';
+    if (encoding === 'identity') {
+      if (isHead) {
+        res.writeHead(200, { ...commonHeaders, 'Content-Length': stat.size });
+        res.end();
+        return;
+      }
+      fs.readFile(fullPath, (err, content) => {
+        if (err) {
+          res.writeHead(404, { ...secHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Not found');
+          return;
+        }
+        res.writeHead(200, { ...commonHeaders, 'Content-Length': content.length });
+        res.end(content);
+      });
+      return;
+    }
+
+    const cacheKey = `${fullPath}|${etag}|${encoding}`;
+    const cached = staticCompressCache.get(cacheKey);
+    if (cached) {
+      res.writeHead(200, {
+        ...commonHeaders,
+        'Content-Encoding': encoding,
+        'Content-Length': cached.buf.length
+      });
+      res.end(isHead ? undefined : cached.buf);
+      return;
+    }
+
+    fs.readFile(fullPath, (err, content) => {
+      if (err) {
+        res.writeHead(404, { ...secHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Not found');
+        return;
+      }
+      compressBuffer(content, encoding, 5)
+        .then((compressed) => {
+          cacheStaticBuffer(cacheKey, compressed);
+          res.writeHead(200, {
+            ...commonHeaders,
+            'Content-Encoding': encoding,
+            'Content-Length': compressed.length
+          });
+          res.end(isHead ? undefined : compressed);
+        })
+        .catch(() => {
+          res.writeHead(200, { ...commonHeaders, 'Content-Length': content.length });
+          res.end(isHead ? undefined : content);
+        });
+    });
   });
 }
 
@@ -201,6 +386,15 @@ async function handleApi(req, res, pathname) {
 
   // POST /api/auth/google -> verify Google ID token & set signed 24h persistent cookie + return signed sessionToken
   if (method === 'POST' && pathname === '/api/auth/google') {
+    const rl = checkRateLimit('auth-google', getClientIp(req), 20, 5 * 60 * 1000);
+    if (!rl.ok) {
+      return sendJson(
+        res,
+        429,
+        { error: 'Quá nhiều yêu cầu đăng nhập. Vui lòng thử lại sau ít phút.', code: 'RATE_LIMITED' },
+        { 'Retry-After': String(rl.retryAfterSec) }
+      );
+    }
     const body = await readRequestBody(req);
     const verifiedUser = await verifyGoogleIdToken(body.credential);
     await upsertUserProfile(verifiedUser).catch(() => {});
@@ -230,19 +424,19 @@ async function handleApi(req, res, pathname) {
 
   // Lightweight public health-check / keep-alive endpoints (supports HEAD for UptimeRobot Free plan)
   if ((method === 'HEAD' || method === 'GET') && pathname === '/api/health') {
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.writeHead(200, { ...securityHeaders(req), 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
     return res.end(method === 'HEAD' ? undefined : JSON.stringify({ ok: true, uptime: Math.round(process.uptime()) }));
   }
   if (method === 'HEAD' && pathname === '/api/state') {
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.writeHead(200, { ...securityHeaders(req), 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
     return res.end();
   }
 
-  // GET /api/state -> returns per-user folders, documents, glossary (empty when unauthenticated) + 24h session status
+  // GET /api/state -> returns per-user folders, glossary, and lightweight document summaries (blocks lazy-loaded via GET /api/documents/:id)
   if (method === 'GET' && pathname === '/api/state') {
     const [store, storage] = await Promise.all([
       userId
-        ? readStore(userId)
+        ? readStore(userId, { summaryOnly: true })
         : Promise.resolve({
             folders: [{ id: 'all', name: 'Tất cả tài liệu', icon: 'layers', system: true }],
             documents: [],
@@ -366,6 +560,10 @@ async function handleApi(req, res, pathname) {
 
   // POST /api/parse-url -> parse arXiv or DOI link
   if (method === 'POST' && pathname === '/api/parse-url') {
+    const rl = checkRateLimit('parse-url', String(userId), 40, 5 * 60 * 1000);
+    if (!rl.ok) {
+      return sendJson(res, 429, { error: 'Bạn gửi quá nhiều liên kết liên tiếp. Vui lòng thử lại sau ít phút.', code: 'RATE_LIMITED' }, { 'Retry-After': String(rl.retryAfterSec) });
+    }
     const body = await readRequestBody(req);
     if (!body.url || !body.url.trim()) {
       return sendJson(res, 400, { error: 'Vui lòng nhập liên kết arXiv hoặc mã DOI hợp lệ.' });
@@ -400,8 +598,8 @@ async function handleApi(req, res, pathname) {
     if (!(await hasTranslationRun(userId, body.runId, user?.email))) {
       return sendJson(res, 429, { error: 'Cần bắt đầu một lượt dịch hợp lệ (hoặc đã hết lượt dịch hôm nay).', code: 'RUN_REQUIRED' });
     }
-    const store = await readStore(userId);
-    const glossary = Array.isArray(body.glossary) ? body.glossary : store.glossary;
+    // Avoid reading all user documents from MongoDB on every chunk; only fetch workspace glossary if omitted
+    const glossary = Array.isArray(body.glossary) ? body.glossary : (await readWorkspace(userId)).glossary;
     const result = await translateBlocks(body.blocks || [], {
       sourceLang: body.sourceLang || 'auto',
       targetLang: body.targetLang || 'vi',
@@ -439,7 +637,7 @@ async function handleApi(req, res, pathname) {
     if (isServerQuotaBlocked()) {
       return sendJson(res, 429, { error: 'Máy chủ đang chạm giới hạn Gemini. Thử lại sau ít phút.', code: 'GEMINI_RATE_LIMIT' });
     }
-    if (!takeOcrQuota(String(userId))) {
+    if (!(await takeOcrQuota(String(userId), OCR_DAILY_LIMIT_PER_USER, user?.email))) {
       return sendJson(res, 429, { error: `Đã dùng hết ${OCR_DAILY_LIMIT_PER_USER} lượt OCR ảnh hôm nay.`, code: 'OCR_DAILY_LIMIT' });
     }
     const result = await ocrFigureImage(img);
@@ -460,7 +658,7 @@ async function handleApi(req, res, pathname) {
     if (isServerQuotaBlocked()) {
       return sendJson(res, 429, { error: 'Máy chủ đang chạm giới hạn Gemini. Thử lại sau ít phút.', code: 'GEMINI_RATE_LIMIT' });
     }
-    if (!takeOcrQuota(String(userId))) {
+    if (!(await takeOcrQuota(String(userId), OCR_DAILY_LIMIT_PER_USER, user?.email))) {
       return sendJson(res, 429, { error: `Đã dùng hết ${OCR_DAILY_LIMIT_PER_USER} lượt OCR hôm nay.`, code: 'OCR_DAILY_LIMIT' });
     }
     const result = await ocrPageImage(img);
@@ -481,7 +679,7 @@ async function handleApi(req, res, pathname) {
     if (isServerQuotaBlocked()) {
       return sendJson(res, 429, { error: 'Máy chủ đang chạm giới hạn Gemini. Thử lại sau ít phút.', code: 'GEMINI_RATE_LIMIT' });
     }
-    if (!takeOcrQuota(String(userId))) {
+    if (!(await takeOcrQuota(String(userId), OCR_DAILY_LIMIT_PER_USER, user?.email))) {
       return sendJson(res, 429, { error: `Đã dùng hết ${OCR_DAILY_LIMIT_PER_USER} lượt OCR hôm nay.`, code: 'OCR_DAILY_LIMIT' });
     }
     const result = await transcribeMathImages(items.map((it) => ({ kind: it.kind === 'display' ? 'display' : 'text', imageDataUrl: it.imageDataUrl, hint: String(it.hint || '').slice(0, 900) })));
@@ -527,6 +725,7 @@ async function handleApi(req, res, pathname) {
         return sendJson(res, 404, { error: 'Chưa có file PDF gốc lưu cho tài liệu này.' });
       }
       res.writeHead(200, {
+        ...securityHeaders(req),
         'Content-Type': 'application/pdf',
         'Content-Length': pdfBuf.length,
         'Cache-Control': 'private, max-age=86400'
@@ -536,15 +735,28 @@ async function handleApi(req, res, pathname) {
     }
   }
 
+  // GET /api/documents/:id -> lazy-load full document (including blocks[]) on demand
+  const singleDocMatch = pathname.match(/^\/api\/documents\/([^/]+)$/);
+  if (method === 'GET' && singleDocMatch) {
+    const docId = decodeURIComponent(singleDocMatch[1]);
+    const doc = await getDocument(docId, userId);
+    if (!doc) return sendJson(res, 404, { error: 'Không tìm thấy tài liệu.' });
+    return sendJson(res, 200, { document: doc });
+  }
+
   // DELETE /api/documents/:id
   if (method === 'DELETE' && pathname.startsWith('/api/documents/')) {
-    const id = pathname.replace('/api/documents/', '');
+    const id = decodeURIComponent(pathname.replace('/api/documents/', ''));
     const result = await deleteDocument(id, userId);
     return sendJson(res, 200, result);
   }
 
   // POST /api/summarize -> AI Summary extraction
   if (method === 'POST' && pathname === '/api/summarize') {
+    const rl = checkRateLimit('summarize', String(userId), 30, 15 * 60 * 1000);
+    if (!rl.ok) {
+      return sendJson(res, 429, { error: 'Bạn đã tạo quá nhiều bản tóm tắt trong thời gian ngắn. Vui lòng thử lại sau ít phút.', code: 'RATE_LIMITED' }, { 'Retry-After': String(rl.retryAfterSec) });
+    }
     const body = await readRequestBody(req);
     const summary = await generateAcademicSummary(body.document || {});
     return sendJson(res, 200, { summary });
@@ -552,6 +764,10 @@ async function handleApi(req, res, pathname) {
 
   // GET /api/lookup/word?w=&sl=&tl= and /api/lookup/term?q=&sl=&tl= -> dictionary / Wikipedia entry, cached in MongoDB for everyone
   if (method === 'GET' && (pathname === '/api/lookup/word' || pathname === '/api/lookup/term')) {
+    const rl = checkRateLimit('lookup', String(userId), 150, 5 * 60 * 1000);
+    if (!rl.ok) {
+      return sendJson(res, 429, { error: 'Tra cứu quá nhanh, thử lại sau ít giây.', code: 'RATE_LIMITED' }, { 'Retry-After': String(rl.retryAfterSec) });
+    }
     const sp = new URL(req.url, 'http://localhost').searchParams;
     const sl = (sp.get('sl') || 'en').slice(0, 8);
     const tl = (sp.get('tl') || 'vi').slice(0, 8);
@@ -566,6 +782,10 @@ async function handleApi(req, res, pathname) {
 
   // GET /api/papers/search?q=&sort=&oa=&page= -> OpenAlex paper search (shared MongoDB cache; OPENALEX_API_KEY optional)
   if (method === 'GET' && pathname === '/api/papers/search') {
+    const rl = checkRateLimit('papers-search', String(userId), 50, 5 * 60 * 1000);
+    if (!rl.ok) {
+      return sendJson(res, 429, { error: 'Tìm kiếm bài báo quá nhanh. Vui lòng thử lại sau ít phút.', code: 'RATE_LIMITED' }, { 'Retry-After': String(rl.retryAfterSec) });
+    }
     const sp = new URL(req.url, 'http://localhost').searchParams;
     try {
       const { papers } = await require('./lib/lookup').loadLookup();
@@ -620,6 +840,10 @@ async function handleApi(req, res, pathname) {
 
   // POST /api/explain-term -> Explain highlighted term
   if (method === 'POST' && pathname === '/api/explain-term') {
+    const rl = checkRateLimit('explain-term', String(userId), 40, 15 * 60 * 1000);
+    if (!rl.ok) {
+      return sendJson(res, 429, { error: 'Bạn đã giải thích quá nhiều thuật ngữ trong thời gian ngắn. Vui lòng thử lại sau ít phút.', code: 'RATE_LIMITED' }, { 'Retry-After': String(rl.retryAfterSec) });
+    }
     const body = await readRequestBody(req);
     const info = await explainAcademicTerm(body.phrase || '', body.domain || 'cs-ai');
     return sendJson(res, 200, info);
@@ -658,6 +882,7 @@ async function handleApi(req, res, pathname) {
 }
 
 const server = http.createServer(async (req, res) => {
+  res._req = req;
   try {
     const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     if (urlObj.pathname.startsWith('/api/')) {

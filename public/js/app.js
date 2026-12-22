@@ -59,6 +59,7 @@ const state = {
   pdfAssetCache: new Map(), // docId -> Map(blockId -> { imageUrl, logoUrl }) — strictly scoped per document!
   pdfLoadingDocs: new Set(), // docIds currently restoring original PDF binary from IndexedDB/MongoDB
   pdfMissingDocs: new Set(), // older docIds saved before binary PDF storage was enabled
+  docLoadingIds: new Set(), // docIds currently lazy-loading full blocks[] from /api/documents/:id
   editingBlockId: null,
   selectedPhrase: '',
   aiBlockOriginals: new Map() // blockId -> original AI translation before manual edit
@@ -401,7 +402,13 @@ function renderHistory() {
         await api.deleteDocument(doc.id);
         state.documents = state.documents.filter((d) => d.id !== doc.id);
         if (state.activeDoc?.id === doc.id) {
-          state.activeDoc = state.documents[0] || null;
+          if (state.documents[0]) {
+            selectDocument(state.documents[0]);
+            renderFolders();
+            showToast('Đã xóa tài liệu khỏi lịch sử');
+            return;
+          }
+          state.activeDoc = null;
         }
         renderAll();
         showToast('Đã xóa tài liệu khỏi lịch sử');
@@ -686,8 +693,42 @@ function buildFallbackPageMetaList(doc) {
   });
 }
 
+function isDocumentBodyLoaded(doc) {
+  return Boolean(doc && doc.blocksLoaded !== false && Array.isArray(doc.blocks));
+}
+
+async function ensureDocumentLoaded(doc) {
+  if (!doc?.id || isDocumentBodyLoaded(doc) || state.docLoadingIds.has(doc.id)) return doc;
+  state.docLoadingIds.add(doc.id);
+  if (state.activeDoc?.id === doc.id) renderWorkspacePanes();
+  try {
+    const full = await api.getDocument(doc.id);
+    if (full && Array.isArray(full.blocks)) {
+      Object.assign(doc, full, { blocksLoaded: true });
+      const idx = state.documents.findIndex((d) => d.id === doc.id);
+      if (idx >= 0) state.documents[idx] = doc;
+      if (state.activeDoc?.id === doc.id) state.activeDoc = doc;
+    } else {
+      doc.blocks = Array.isArray(doc.blocks) ? doc.blocks : [];
+      doc.blocksLoaded = true;
+    }
+  } catch (err) {
+    console.warn('Could not lazy-load document blocks:', err);
+    if (!Array.isArray(doc.blocks)) doc.blocks = [];
+    doc.blocksLoaded = true;
+  } finally {
+    state.docLoadingIds.delete(doc.id);
+    if (state.activeDoc?.id === doc.id) {
+      renderWorkspacePanes();
+      if (isPdfDoc(state.activeDoc)) ensureOriginalPdfLoaded(state.activeDoc);
+      schedulePrefetch(state.activeDoc);
+    }
+  }
+  return doc;
+}
+
 async function ensureOriginalPdfLoaded(doc) {
-  if (!doc?.id || !isPdfDoc(doc)) return;
+  if (!doc?.id || !isPdfDoc(doc) || !isDocumentBodyLoaded(doc)) return;
   if (state.pdfVisualCache.has(doc.id) || state.pdfLoadingDocs.has(doc.id) || state.pdfMissingDocs.has(doc.id)) {
     return;
   }
@@ -839,6 +880,18 @@ function renderWorkspacePanes() {
   `;
   const reextractBtn = els.docMetaChips.querySelector('[data-reextract]');
   if (reextractBtn) reextractBtn.addEventListener('click', () => translateActiveDocument(true));
+
+  if (!isDocumentBodyLoaded(doc)) {
+    els.sourceStats.textContent = doc.blockCount ? `${doc.blockCount} đoạn · Đang tải...` : 'Đang tải nội dung...';
+    els.pdfViewSwitch.classList.add('hidden');
+    els.sourcePane.classList.remove('pdf-visual-mode');
+    els.targetPane.classList.remove('pdf-visual-mode');
+    const loadingHtml = `<div style="display:flex;align-items:center;justify-content:center;gap:10px;padding:64px 20px;color:var(--text-muted);font-family:var(--font-ui);font-size:13.5px;"><span class="spinner-inline" aria-hidden="true"></span><span>Đang tải nội dung tài liệu...</span></div>`;
+    els.sourcePane.innerHTML = loadingHtml;
+    els.targetPane.innerHTML = loadingHtml;
+    if (!state.docLoadingIds.has(doc.id)) ensureDocumentLoaded(doc);
+    return;
+  }
 
   // Word/Char count
   const { words, chars } = countWordsAndChars(getAllSourceText(doc));
@@ -1072,7 +1125,7 @@ function buildPaperBlockInnerHtml(block, glossary = [], highlightGlossary = true
   if (block.type === 'figure') {
     if (block.mathTex) return mathEquationHtml(block);
     if (!imageUrl) return '';
-    return `<div class="paper-figure-wrap"><img class="paper-figure-img" data-fig-id="${block.id}" src="${getTargetFigureUrl(block, imageUrl)}" alt="${block.isMathImage ? 'Công thức' : 'Hình minh họa'}"${mathImgAttrs(block)} /></div>`;
+    return `<div class="paper-figure-wrap"><img class="paper-figure-img" data-fig-id="${block.id}" src="${getTargetFigureUrl(block, imageUrl)}" alt="${block.isMathImage ? 'Công thức' : 'Hình minh họa'}" loading="lazy" decoding="async"${mathImgAttrs(block)} /></div>`;
   }
   if (block.type === 'table') {
     return renderPaperTableHtml(val, glossary, highlightGlossary);
@@ -1398,6 +1451,8 @@ function renderVisualPdfPanes(doc, visualPages) {
 
     const srcImg = document.createElement('img');
     srcImg.className = 'pdf-page-bg';
+    srcImg.loading = page.pageNum <= 2 ? 'eager' : 'lazy';
+    srcImg.decoding = 'async';
     srcImg.src = page.imageUrl;
     srcImg.alt = `Trang gốc ${page.pageNum}`;
     srcSheet.appendChild(srcImg);
@@ -1889,10 +1944,11 @@ function schedulePrefetch(doc) {
 }
 
 async function persistActiveDocument() {
-  if (!state.activeDoc) return;
+  if (!state.activeDoc || !isDocumentBodyLoaded(state.activeDoc)) return;
   setSaveStatus('saving');
   try {
     const saved = await api.saveDocument(state.activeDoc);
+    saved.blocksLoaded = true;
     state.activeDoc = saved;
     const idx = state.documents.findIndex((d) => d.id === saved.id);
     if (idx >= 0) state.documents[idx] = saved;
@@ -2128,34 +2184,94 @@ async function translateBlocksProgressively(blocks, options, onProgress = null) 
     }
   }
 
-  const out = [];
-  let processed = 0;
   const totalChunks = chunks.length;
+  const chunkResults = new Array(totalChunks);
+  const CONCURRENCY = Math.min(3, totalChunks);
+  let nextChunkIdx = 0;
+  let completedChunks = 0;
+  let completedBlocks = 0;
+  let fatalError = null;
+  let quotaExhausted = false;
+  let rateLimitedUntil = 0;
 
-  for (let c = 0; c < totalChunks; c++) {
-    const slice = chunks[c];
-    processed += slice.length;
-    if (onProgress) {
-      onProgress(c + 1, totalChunks, Math.min(processed, total), total);
-    }
-    try {
-      const res = await api.translateBlocks({ blocks: slice, ...options });
-      out.push(...(res.blocks || slice));
-    } catch (err) {
-      if (err?.status === 401) throw err;
-      if (err?.status === 429) {
-        out.push(...slice); // quota hit: retrying only burns more quota
+  async function waitRateWindow() {
+    const waitMs = rateLimitedUntil - Date.now();
+    if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
+  }
+
+  async function translateChunkWorker() {
+    while (!fatalError) {
+      const c = nextChunkIdx++;
+      if (c >= totalChunks) break;
+      const slice = chunks[c];
+      if (quotaExhausted) {
+        chunkResults[c] = slice;
+        completedChunks += 1;
+        completedBlocks += slice.length;
+        if (onProgress) onProgress(completedChunks, totalChunks, Math.min(completedBlocks, total), total);
         continue;
       }
-      await new Promise((r) => setTimeout(r, 900));
+
+      await waitRateWindow();
       try {
-        const retryRes = await api.translateBlocks({ blocks: slice, ...options });
-        out.push(...(retryRes.blocks || slice));
-      } catch (retryErr) {
-        if (retryErr?.status === 401) throw retryErr;
-        out.push(...slice);
+        const res = await api.translateBlocks({ blocks: slice, ...options });
+        chunkResults[c] = res.blocks || slice;
+      } catch (err) {
+        if (err?.status === 401) {
+          fatalError = err;
+          return;
+        }
+        if (err?.status === 429) {
+          if (err?.code === 'DAILY_LIMIT' || err?.code === 'RUN_REQUIRED') {
+            quotaExhausted = true;
+            chunkResults[c] = slice;
+          } else {
+            // Transient Gemini RPM burst: pause all workers briefly, then retry this chunk once
+            rateLimitedUntil = Math.max(rateLimitedUntil, Date.now() + 2500);
+            await waitRateWindow();
+            try {
+              const retryRes = await api.translateBlocks({ blocks: slice, ...options });
+              chunkResults[c] = retryRes.blocks || slice;
+            } catch (retryErr) {
+              if (retryErr?.status === 401) {
+                fatalError = retryErr;
+                return;
+              }
+              chunkResults[c] = slice;
+            }
+          }
+        } else {
+          await new Promise((r) => setTimeout(r, 900));
+          try {
+            const retryRes = await api.translateBlocks({ blocks: slice, ...options });
+            chunkResults[c] = retryRes.blocks || slice;
+          } catch (retryErr) {
+            if (retryErr?.status === 401) {
+              fatalError = retryErr;
+              return;
+            }
+            chunkResults[c] = slice;
+          }
+        }
+      }
+
+      completedChunks += 1;
+      completedBlocks += slice.length;
+      if (onProgress) {
+        onProgress(completedChunks, totalChunks, Math.min(completedBlocks, total), total);
       }
     }
+  }
+
+  if (onProgress && totalChunks > 0) {
+    onProgress(0, totalChunks, 0, total, `Đang dịch song song ${CONCURRENCY} luồng (${totalChunks} phần)...`);
+  }
+  await Promise.all(Array.from({ length: CONCURRENCY }, () => translateChunkWorker()));
+  if (fatalError) throw fatalError;
+
+  const out = [];
+  for (let c = 0; c < totalChunks; c++) {
+    out.push(...(chunkResults[c] || chunks[c]));
   }
 
   // Ensure visual/table blocks preserve original verbatim
@@ -2171,22 +2287,30 @@ async function translateBlocksProgressively(blocks, options, onProgress = null) 
     if (isClientBlockUnderTranslated(b, options)) missedIndices.push(idx);
   });
 
-  if (missedIndices.length > 0 && options.sourceLang !== options.targetLang) {
+  if (missedIndices.length > 0 && options.sourceLang !== options.targetLang && !quotaExhausted) {
     if (onProgress) {
       onProgress(totalChunks, totalChunks, total, total, `Đang rà soát & dịch bổ sung ${missedIndices.length} câu/đoạn còn sót...`);
     }
-    const missedBlocks = missedIndices.map((idx) => out[idx]);
-    for (let i = 0; i < missedBlocks.length; i += 6) {
-      const sub = missedBlocks.slice(i, i + 6);
-      try {
-        const res = await api.translateBlocks({ blocks: sub, ...options, forceRetranslateFromSource: true });
-        (res.blocks || []).forEach((tb, j) => {
-          out[missedIndices[i + j]] = tb;
-        });
-      } catch {
-        // keep best available
-      }
+    const retryBatches = [];
+    for (let i = 0; i < missedIndices.length; i += 6) {
+      retryBatches.push(missedIndices.slice(i, i + 6));
     }
+    let nextBatch = 0;
+    const retryWorker = async () => {
+      while (nextBatch < retryBatches.length) {
+        const idxBatch = retryBatches[nextBatch++];
+        const sub = idxBatch.map((idx) => out[idx]);
+        try {
+          const res = await api.translateBlocks({ blocks: sub, ...options, forceRetranslateFromSource: true });
+          (res.blocks || []).forEach((tb, j) => {
+            if (idxBatch[j] !== undefined) out[idxBatch[j]] = tb;
+          });
+        } catch {
+          // keep best available
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(2, retryBatches.length) }, () => retryWorker()));
   }
 
   // Translate the words inside native tables (grid and numbers stay; only the cell text changes)
@@ -2290,6 +2414,7 @@ async function refreshOutdatedPdfExtraction(doc) {
 async function translateActiveDocument(forceRetranslateFromSource = true) {
   if (!requireAuth('dịch tài liệu học thuật')) return;
   if (!state.activeDoc) return;
+  if (!isDocumentBodyLoaded(state.activeDoc)) await ensureDocumentLoaded(state.activeDoc);
 
   // If in paste mode, first parse textarea content
   if (state.inputMode === 'paste') {
@@ -3168,8 +3293,12 @@ function selectDocument(doc) {
   setInputMode('document');
   renderHistory();
   renderWorkspacePanes();
-  if (isPdfDoc(doc)) ensureOriginalPdfLoaded(doc);
-  schedulePrefetch(doc);
+  if (!isDocumentBodyLoaded(doc)) {
+    ensureDocumentLoaded(doc);
+  } else {
+    if (isPdfDoc(doc)) ensureOriginalPdfLoaded(doc);
+    schedulePrefetch(doc);
+  }
 }
 
 function renderAll() {
@@ -4060,8 +4189,12 @@ async function reloadWorkspaceState() {
     state.pdfViewMode = 'visual';
   }
   renderAll();
-  if (state.activeDoc && isPdfDoc(state.activeDoc)) {
-    ensureOriginalPdfLoaded(state.activeDoc);
+  if (state.activeDoc) {
+    if (!isDocumentBodyLoaded(state.activeDoc)) {
+      ensureDocumentLoaded(state.activeDoc);
+    } else if (isPdfDoc(state.activeDoc)) {
+      ensureOriginalPdfLoaded(state.activeDoc);
+    }
   }
 
   if (hadPreviouslyExpiredSession) {
