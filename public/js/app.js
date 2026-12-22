@@ -1111,10 +1111,35 @@ function formatLeadInRichText(text, glossary = [], highlightGlossary = true) {
   return renderRichAcademicText(s, glossary, highlightGlossary);
 }
 
+const UNICODE_SUP_DIGITS = '\u2070\u00B9\u00B2\u00B3\u2074\u2075\u2076\u2077\u2078\u2079';
+const UNICODE_SUP_LETTERS = {
+  '\u1D43': 'a', '\u1D47': 'b', '\u1D9C': 'c', '\u1D48': 'd', '\u1D49': 'e', '\u1DA0': 'f',
+  '\u1D4D': 'g', '\u02B0': 'h', '\u2071': 'i', '\u02B2': 'j', '\u1D4F': 'k', '\u02E1': 'l',
+  '\u1D50': 'm', '\u207F': 'n', '\u1D52': 'o', '\u1D56': 'p', '\u02B3': 'r', '\u02E2': 's',
+  '\u1D57': 't', '\u1D58': 'u', '\u1D5B': 'v', '\u02B7': 'w', '\u02E3': 'x', '\u02B8': 'y', '\u1DBB': 'z'
+};
+
+function decodeUnicodeSup(s) {
+  return String(s || '')
+    .replace(/[\u2070\u00B9\u00B2\u00B3\u2074-\u2079]/g, (c) => {
+      const idx = UNICODE_SUP_DIGITS.indexOf(c);
+      return idx >= 0 ? String(idx) : c;
+    })
+    .replace(/[\u1D43-\u1DBB\u02B0-\u02E3\u2071\u207F]/g, (c) => UNICODE_SUP_LETTERS[c] || c);
+}
+
 function formatAuthorSuperscripts(text) {
   let html = escapeHtml(String(text || '').trim());
-  // Convert trailing affiliation digits on author names (e.g. "Thai Le Thi Hong 1, Toan Le Minh 1" -> "Thai Le Thi Hong<sup>1</sup>, ...")
-  html = html.replace(/([A-Za-zÀ-ỹ])\s*([1-9](?:,[1-9])*)(?=\s*(?:,|✉|$))/g, '$1<sup>$2</sup>');
+  // 1) Convert Unicode superscript clusters (¹²³⁴⁵⁶, ᵃᵇᶜ) into crisp uniform HTML <sup>
+  html = html.replace(
+    /([\u00B9\u00B2\u00B3\u2070\u2074-\u2079\u1D43\u1D47\u1D9C\u1D48\u1D49\u1DA0\u1D4D\u02B0\u2071\u1D4F\u02E1\u1D50\u207F\u1D52\u1D56\u02B3\u02E2\u1D57\u1D58\u1D5B]+(?:[,–-][\u00B9\u00B2\u00B3\u2070\u2074-\u2079\u1D43\u1D47\u1D9C\u1D48]+)*)/g,
+    (m) => `<sup>${decodeUnicodeSup(m)}</sup>`
+  );
+  // 2) Convert plain trailing affiliation digits on author names (supports ALL Unicode letters incl. Turkish ş/ğ/İ & ALL separators · • , ; and ✉ * † ‡)
+  html = html.replace(
+    /(\p{L})\s*([1-9](?:[,–-][1-9])*(?:\s*[*†‡])?)(?=\s*(?:[·•,;&✉*†‡]|and\b|$))/gu,
+    '$1<sup>$2</sup>'
+  );
   return html;
 }
 

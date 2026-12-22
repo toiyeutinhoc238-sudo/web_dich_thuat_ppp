@@ -275,6 +275,75 @@ export function renderRichAcademicText(rawText, glossary = [], highlightGlossary
     return `@@RICH_TOK_${idx}@@`;
   });
 
+  // 2c. Render Unicode superscripts/subscripts + common chemical formulas, ions & scientific units cleanly as <sup>/<sub>
+  const SUP_FROM_UNI = {
+    '\u2070': '0', '\u00B9': '1', '\u00B2': '2', '\u00B3': '3', '\u2074': '4', '\u2075': '5', '\u2076': '6',
+    '\u2077': '7', '\u2078': '8', '\u2079': '9', '\u207A': '+', '\u207B': '−', '\u207C': '=', '\u207D': '(', '\u207E': ')',
+    '\u207F': 'n', '\u2071': 'i', '\u1D43': 'a', '\u1D47': 'b', '\u1D9C': 'c', '\u1D48': 'd', '\u1D49': 'e'
+  };
+  const SUB_FROM_UNI = {
+    '\u2080': '0', '\u2081': '1', '\u2082': '2', '\u2083': '3', '\u2084': '4', '\u2085': '5', '\u2086': '6',
+    '\u2087': '7', '\u2088': '8', '\u2089': '9', '\u208A': '+', '\u208B': '−', '\u208C': '=', '\u208D': '(', '\u208E': ')',
+    '\u2090': 'a', '\u2091': 'e', '\u2092': 'o', '\u2093': 'x', '\u2095': 'h', '\u2096': 'k', '\u2097': 'l',
+    '\u2098': 'm', '\u2099': 'n', '\u209A': 'p', '\u209B': 's', '\u209C': 't', '\u1D62': 'i', '\u1D63': 'r', '\u1D64': 'u', '\u1D65': 'v'
+  };
+
+  // Glue accidental space inside broken chemical formulas from older extractions (e.g. "NiFe2 O4" -> "NiFe2O4", "Ni 2+" -> "Ni2+", "µ B" -> "µB")
+  working = working
+    .replace(/\b((?:[A-Z][a-z]?\d*)*[A-Z][a-z]?\d+)\s+((?:[A-Z][a-z]?\d*)+)\b/g, (m, a, b) => (/^(?:O|H|N|S|C|Cl|Br|Fe|Ti|Zn|Cu|Co|Mn|Ni|Mg|Ca|Al|Si|Ba|Sr|La|Cr|Pb|Zr|Sn|Bi|Li|Na|K)\d*$/.test(b) ? `${a}${b}` : m))
+    .replace(/\b(Ni|Fe|Co|Mn|Cu|Zn|Mg|Ca|Al|Ti|Cr|Ag|Au|Pb|Ba|Sr|La|Li|Na|K|O|H|Cl|OH)\s+([1-6]?[+−-])(?![\w\d])/g, '$1$2')
+    .replace(/([μµ])\s+B\b/g, '$1B');
+
+  // Render chemical formulas (e.g., NiFe2O4, Fe3O4, TiO2, H2O, CO2, Al2O3, Mn1-xZnxFe2O4)
+  working = working.replace(
+    /\b((?:(?:Ni|Fe|Co|Mn|Cu|Zn|Mg|Ca|Al|Si|Ti|Cr|Ba|Sr|La|Zr|Sn|Bi|Pb|Ag|Au|Li|Na|K|Cl|Br|Na|H|C|N|O|S|P|F)\d*){2,})\b/g,
+    (formula) => {
+      if (!/\d/.test(formula)) return formula;
+      const styled = formula.replace(/([A-Za-z])(\d+)/g, '$1<sub>$2</sub>');
+      const idx = tokens.length;
+      tokens.push(styled);
+      return `@@RICH_TOK_${idx}@@`;
+    }
+  );
+
+  // Render ions (Ni2+, Fe3+, O2-, H+, OH-)
+  working = working.replace(/\b(Ni|Fe|Co|Mn|Cu|Zn|Mg|Ca|Al|Ti|Cr|Ag|Au|Pb|Ba|Sr|La|Li|Na|K|O|H|Cl|OH)([1-6]?[+−-])(?![\w\d])/g, (_, el, chg) => {
+    const idx = tokens.length;
+    tokens.push(`${el}<sup>${chg.replace('-', '−')}</sup>`);
+    return `@@RICH_TOK_${idx}@@`;
+  });
+
+  // Render Bohr magneton (μB -> μ<sub>B</sub>) and negative-exponent units (cm-1, s-1, m-2, g-1, mol-1, K-1)
+  working = working.replace(/([μµ])B\b/g, (_, mu) => {
+    const idx = tokens.length;
+    tokens.push(`${mu}<sub>B</sub>`);
+    return `@@RICH_TOK_${idx}@@`;
+  });
+  working = working.replace(/\b(cm|mm|nm|μm|µm|km|m|s|g|kg|mg|mol|L|K|A|V|Hz)([−-])([1-4])\b/g, (_, u, _sign, exp) => {
+    const idx = tokens.length;
+    tokens.push(`${u}<sup>−${exp}</sup>`);
+    return `@@RICH_TOK_${idx}@@`;
+  });
+  working = working.replace(/\b10([−-])(\d{1,2})\b/g, (_, _sign, exp) => {
+    const idx = tokens.length;
+    tokens.push(`10<sup>−${exp}</sup>`);
+    return `@@RICH_TOK_${idx}@@`;
+  });
+
+  // Render Unicode superscript/subscript runs into crisp uniform HTML <sup>/<sub> tags
+  working = working.replace(/([\u2070\u00B9\u00B2\u00B3\u2074-\u2079\u207A-\u207E\u207F\u2071]+)/g, (m) => {
+    const dec = [...m].map((c) => SUP_FROM_UNI[c] || c).join('');
+    const idx = tokens.length;
+    tokens.push(`<sup>${dec}</sup>`);
+    return `@@RICH_TOK_${idx}@@`;
+  });
+  working = working.replace(/([\u2080-\u208E\u2090-\u209C\u1D62-\u1D65]+)/g, (m) => {
+    const dec = [...m].map((c) => SUB_FROM_UNI[c] || c).join('');
+    const idx = tokens.length;
+    tokens.push(`<sub>${dec}</sub>`);
+    return `@@RICH_TOK_${idx}@@`;
+  });
+
   // 3. Highlight active glossary terms in translation pane
   if (highlightGlossary && Array.isArray(glossary) && glossary.length > 0) {
     const termsToMatch = [];

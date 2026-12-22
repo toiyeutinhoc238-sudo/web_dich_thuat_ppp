@@ -681,7 +681,9 @@ function buildRichAcademicRuns(rawText, fontName, baseOpts = {}, highlightCitati
   const text = String(rawText ?? '');
   if (!text) return '';
 
-  const tokenRe = /(\$\$[^$]+?\$\$|\$(?=\S)[^$\n]*?\S\$(?!\d)|\*\*\*(?=\S)[^*\n]*?\S\*\*\*|\*\*(?=\S)[^*\n]*?\S\*\*|(?<![*\w])\*(?=[^\s*])[^*\n]*?[^\s*]\*(?![*\w])|\[\d+(?:[\s,–-]+\d+)*\])/g;
+  const tokenRe = /(\$\$[^$]+?\$\$|\$(?=\S)[^$\n]*?\S\$(?!\d)|\*\*\*(?=\S)[^*\n]*?\S\*\*\*|\*\*(?=\S)[^*\n]*?\S\*\*|(?<![*\w])\*(?=[^\s*])[^*\n]*?[^\s*]\*(?![*\w])|[\u2070\u00B9\u00B2\u00B3\u2074-\u207E\u207F\u2071]+|[\u2080-\u208E\u2090-\u209C\u1D62-\u1D65]+|\[\d+(?:[\s,–-]+\d+)*\])/g;
+  const UNI_SUP = { '\u2070': '0', '\u00B9': '1', '\u00B2': '2', '\u00B3': '3', '\u2074': '4', '\u2075': '5', '\u2076': '6', '\u2077': '7', '\u2078': '8', '\u2079': '9', '\u207A': '+', '\u207B': '−', '\u207C': '=', '\u207D': '(', '\u207E': ')', '\u207F': 'n', '\u2071': 'i' };
+  const UNI_SUB = { '\u2080': '0', '\u2081': '1', '\u2082': '2', '\u2083': '3', '\u2084': '4', '\u2085': '5', '\u2086': '6', '\u2087': '7', '\u2088': '8', '\u2089': '9', '\u208A': '+', '\u208B': '−', '\u208C': '=', '\u208D': '(', '\u208E': ')', '\u2090': 'a', '\u2091': 'e', '\u2092': 'o', '\u2093': 'x', '\u2095': 'h', '\u2096': 'k', '\u2097': 'l', '\u2098': 'm', '\u2099': 'n', '\u209A': 'p', '\u209B': 's', '\u209C': 't', '\u1D62': 'i', '\u1D63': 'r', '\u1D64': 'u', '\u1D65': 'v' };
   const out = [];
   let last = 0;
   let m;
@@ -706,6 +708,12 @@ function buildRichAcademicRuns(rawText, fontName, baseOpts = {}, highlightCitati
       out.push(makeTextRun(tok.slice(2, -2), fontName, { ...baseOpts, bold: true }));
     } else if (tok.startsWith('*') && tok.endsWith('*')) {
       out.push(makeTextRun(tok.slice(1, -1), fontName, { ...baseOpts, italic: true }));
+    } else if (/^[\u2070\u00B9\u00B2\u00B3\u2074-\u207E\u207F\u2071]+$/.test(tok)) {
+      const dec = [...tok].map((c) => UNI_SUP[c] || c).join('');
+      out.push(makeTextRun(dec, fontName, { ...baseOpts, vertAlign: 'superscript' }));
+    } else if (/^[\u2080-\u208E\u2090-\u209C\u1D62-\u1D65]+$/.test(tok)) {
+      const dec = [...tok].map((c) => UNI_SUB[c] || c).join('');
+      out.push(makeTextRun(dec, fontName, { ...baseOpts, vertAlign: 'subscript' }));
     } else if (tok.startsWith('[') && tok.endsWith(']') && highlightCitations) {
       out.push(makeTextRun(tok, fontName, { ...baseOpts, bold: true, color: '1D3E8A' }));
     } else {
@@ -741,13 +749,22 @@ function buildLeadInRuns(rawText, fontName, baseOpts = {}) {
 function buildAuthorRuns(rawText, fontName, baseOpts = {}) {
   const s = String(rawText || '').trim();
   const out = [];
-  const re = /([A-Za-zÀ-ỹ])\s*([1-9](?:,[1-9])*)(?=\s*(?:,|✉|$))/g;
+  const UNI_SUP_DIG = '\u2070\u00B9\u00B2\u00B3\u2074\u2075\u2076\u2077\u2078\u2079';
+  const re = /([\u2070\u00B9\u00B2\u00B3\u2074-\u2079]+(?:[,–-][\u2070\u00B9\u00B2\u00B3\u2074-\u2079]+)*)|(\p{L})\s*([1-9](?:[,–-][1-9])*(?:\s*[*†‡])?)(?=\s*(?:[·•,;&✉*†‡]|and\b|$))/gu;
   let last = 0;
   let m;
   while ((m = re.exec(s)) !== null) {
     if (m.index > last) out.push(makeTextRun(s.slice(last, m.index), fontName, baseOpts));
-    out.push(makeTextRun(m[1], fontName, baseOpts));
-    out.push(makeTextRun(m[2], fontName, { ...baseOpts, vertAlign: 'superscript' }));
+    if (m[1]) {
+      const dec = [...m[1]].map((c) => {
+        const idx = UNI_SUP_DIG.indexOf(c);
+        return idx >= 0 ? String(idx) : c;
+      }).join('');
+      out.push(makeTextRun(dec, fontName, { ...baseOpts, vertAlign: 'superscript' }));
+    } else {
+      out.push(makeTextRun(m[2], fontName, baseOpts));
+      out.push(makeTextRun(m[3], fontName, { ...baseOpts, vertAlign: 'superscript' }));
+    }
     last = re.lastIndex;
   }
   if (last < s.length) out.push(makeTextRun(s.slice(last), fontName, baseOpts));

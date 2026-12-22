@@ -2126,11 +2126,23 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
   margin: 2px 0 6px;
 }
 .paper-authors sup,
-.paper-affiliation sup {
+.paper-affiliation sup,
+.paper-mirror-sheet sup,
+.academic-canvas sup {
   font-size: 0.72em;
   line-height: 0;
   vertical-align: super;
-  margin: 0 1px;
+  position: relative;
+  top: -0.04em;
+  margin: 0 0.5px;
+}
+.paper-mirror-sheet sub,
+.academic-canvas sub {
+  font-size: 0.72em;
+  line-height: 0;
+  vertical-align: sub;
+  position: relative;
+  bottom: -0.04em;
 }
 .paper-affiliation {
   font-size: 0.86em;

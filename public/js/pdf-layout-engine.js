@@ -393,7 +393,7 @@ const SUB_MAP = Object.fromEntries(
   Object.entries({ '0': '\u2080', '1': '\u2081', '2': '\u2082', '3': '\u2083', '4': '\u2084', '5': '\u2085', '6': '\u2086', '7': '\u2087', '8': '\u2088', '9': '\u2089', '+': '\u208A', '\u2212': '\u208B', '-': '\u208B', '=': '\u208C', '(': '\u208D', ')': '\u208E', a: '\u2090', e: '\u2091', h: '\u2095', i: '\u1D62', j: '\u2C7C', k: '\u2096', l: '\u2097', m: '\u2098', n: '\u2099', o: '\u2092', p: '\u209A', r: '\u1D63', s: '\u209B', t: '\u209C', u: '\u1D64', v: '\u1D65', x: '\u2093', '\u03B2': '\u1D66', '\u03B3': '\u1D67', '\u03C1': '\u1D68', '\u03C6': '\u1D69', '\u03C7': '\u1D6A', ' ': ' ' })
 );
 const SUP_MAP = Object.fromEntries(
-  Object.entries({ '0': '\u2070', '1': '\u00B9', '2': '\u00B2', '3': '\u00B3', '4': '\u2074', '5': '\u2075', '6': '\u2076', '7': '\u2077', '8': '\u2078', '9': '\u2079', '+': '\u207A', '\u2212': '\u207B', '-': '\u207B', '=': '\u207C', '(': '\u207D', ')': '\u207E', a: '\u1D43', b: '\u1D47', c: '\u1D9C', d: '\u1D48', e: '\u1D49', f: '\u1DA0', g: '\u1D4D', h: '\u02B0', i: '\u2071', j: '\u02B2', k: '\u1D4F', l: '\u02E1', m: '\u1D50', n: '\u207F', o: '\u1D52', p: '\u1D56', r: '\u02B3', s: '\u02E2', t: '\u1D57', u: '\u1D58', v: '\u1D5B', w: '\u02B7', x: '\u02E3', y: '\u02B8', z: '\u1DBB', ' ': ' ' })
+  Object.entries({ '0': '\u2070', '1': '\u00B9', '2': '\u00B2', '3': '\u00B3', '4': '\u2074', '5': '\u2075', '6': '\u2076', '7': '\u2077', '8': '\u2078', '9': '\u2079', '+': '\u207A', '\u2212': '\u207B', '-': '\u207B', '=': '\u207C', '(': '\u207D', ')': '\u207E', ',': ',', a: '\u1D43', b: '\u1D47', c: '\u1D9C', d: '\u1D48', e: '\u1D49', f: '\u1DA0', g: '\u1D4D', h: '\u02B0', i: '\u2071', j: '\u02B2', k: '\u1D4F', l: '\u02E1', m: '\u1D50', n: '\u207F', o: '\u1D52', p: '\u1D56', r: '\u02B3', s: '\u02E2', t: '\u1D57', u: '\u1D58', v: '\u1D5B', w: '\u02B7', x: '\u02E3', y: '\u02B8', z: '\u1DBB', ' ': ' ' })
 );
 /** Inline sub/superscript text (e.g. the k in s_k) as Unicode sub/superscript characters; unchanged when a character has no such form. */
 function toScriptText(str, role) {
@@ -1882,15 +1882,15 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         const cs = mains.map((it) => (it.y + it.bottom) / 2).sort((a, b) => a - b);
         const cyMain = cs[Math.floor(cs.length / 2)];
         ln.items = ln.items.map((it, idx) => {
-          if (it.fontSize > fsMain * 0.86 || it.isBulletGlyph || SUP_TOKEN_RE.test(it.str.trim()) || !it.str.trim()) return it;
+          if (it.fontSize > fsMain * 0.86 || it.isBulletGlyph || !it.str.trim()) return it;
           if (idx === 0) return it;
           const prev = ln.items[idx - 1];
-          if (it.x - prev.right > Math.max(2.5, fsMain * 0.5)) return it; // not glued to a base glyph
+          if (it.x - prev.right > Math.max(3.5, fsMain * 0.55)) return it; // not glued to a base glyph
           const cy = (it.y + it.bottom) / 2;
-          const role = cy > cyMain + fsMain * 0.15 ? 'sub' : cy < cyMain - fsMain * 0.2 ? 'sup' : null;
+          const role = cy > cyMain + fsMain * 0.12 ? 'sub' : cy < cyMain - fsMain * 0.16 ? 'sup' : null;
           if (!role) return it;
           const conv = toScriptText(it.str, role);
-          return conv === it.str ? it : { ...it, str: conv };
+          return conv === it.str ? { ...it, _scriptRole: role } : { ...it, str: conv, _scriptRole: role };
         });
       }
     }
@@ -1914,18 +1914,24 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       } else {
         const prevIsBullet = prevIt.isBulletGlyph;
         const prevIsRef = prevIt.isRefTagOnly;
-        const curIsSup = SUP_TOKEN_RE.test(it.str.trim()) && it.fontSize < ln.fontSize * 0.88;
-        const prevIsSup = SUP_TOKEN_RE.test(prevIt.str.trim()) && prevIt.fontSize < ln.fontSize * 0.88;
+        const curIsScript = Boolean(it._scriptRole) || (SUP_TOKEN_RE.test(it.str.trim()) && it.fontSize < ln.fontSize * 0.88);
+        const prevIsSub = prevIt._scriptRole === 'sub';
+        const prevIsSup = prevIt._scriptRole === 'sup' || (!prevIsSub && SUP_TOKEN_RE.test(prevIt.str.trim()) && prevIt.fontSize < ln.fontSize * 0.88);
         const gap = it.x - prevIt.right;
+        const minFs = Math.min(it.fontSize, prevIt.fontSize);
+        const startsPunct = /^[\s,.;:)\]·•]/.test(it.str);
         const needSpace =
           prevIsBullet ||
           prevIsRef ||
-          (!curIsSup &&
+          (!curIsScript &&
             !built.endsWith(' ') &&
             !built.endsWith('-') &&
-            !it.str.startsWith(' ') &&
-            !it.str.startsWith(',') &&
-            (prevIsSup || gap > Math.min(it.fontSize, prevIt.fontSize) * 0.14));
+            !startsPunct &&
+            (prevIsSub
+              ? gap > minFs * 0.28
+              : prevIsSup
+                ? gap > minFs * 0.16
+                : gap > minFs * 0.14));
         if (needSpace) {
           built += ' ';
           // Keep separator space in same style only when both sides share that style; otherwise plain space
@@ -4077,7 +4083,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
-export const EXTRACT_VERSION = 30;
+export const EXTRACT_VERSION = 31;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();
