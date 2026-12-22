@@ -2387,7 +2387,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     let x1 = Math.max(...rasters.map((r) => r.right));
     let y0 = Math.min(...rasters.map((r) => r.y));
     let y1 = Math.max(...rasters.map((r) => r.bottom));
-    const isLabel = (ln) => !ln.isBold && !/^\d+(\.\d+)*\.?\s+\S/.test(ln.text.trim()) && (ln.width < pageW * 0.45 && ln.text.length < 70 && !/[.!?]$/.test(ln.text.trim()) || !/[A-Za-zÀ-ỹ]{3,}/.test(ln.text));
+    const isLabel = (ln) => /^\([a-z0-9]{1,3}\)$/i.test(ln.text.trim()) || (!ln.isBold && !/^\d+(\.\d+)*\.?\s+\S/.test(ln.text.trim()) && (ln.width < pageW * 0.45 && ln.text.length < 70 && !/[.!?]$/.test(ln.text.trim()) || !/[A-Za-zÀ-ỹ]{3,}/.test(ln.text)));
     // legend / titles right above the pictures
     for (let guard = 0; guard < 6; guard++) {
       const above = lines.filter((ln) => ln.bottom <= y0 + 2 && y0 - ln.bottom <= Math.max(14, ln.fontSize * 2.6) && ln.x < x1 && ln.right > x0 && ln.y > pageH * 0.05 && isLabel(ln));
@@ -2398,7 +2398,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     }
     // panel labels right under the pictures, above the caption
     for (let guard = 0; guard < 4; guard++) {
-      const below = lines.filter((ln) => ln.y >= y1 - 2 && ln.y - y1 <= Math.max(14, ln.fontSize * 2.2) && ln.bottom < cap.y - 2 && ln.x < x1 + 4 && ln.right > x0 - 4 && ln !== cap && isLabel(ln));
+      const below = lines.filter((ln) => ln.y >= y1 - 2 && ln.y - y1 <= Math.max(24, ln.fontSize * 3.0) && ln.bottom < cap.y - 2 && ln.x < x1 + 4 && ln.right > x0 - 4 && ln !== cap && isLabel(ln));
       if (!below.length) break;
       y1 = Math.max(...below.map((ln) => ln.bottom)) + 2;
     }
@@ -4535,7 +4535,7 @@ function linkSplitParagraphs(blocks) {
 
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
 const INK_BOLD_RATIO = 1.22;
-export const EXTRACT_VERSION = 43;
+export const EXTRACT_VERSION = 44;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();

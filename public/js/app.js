@@ -2852,7 +2852,10 @@ async function translateBlocksCore(blocks, options, onProgress = null) {
         }
         if (cur.some((b) => b.type === 'figure' && b.figTexts) && !isAborted()) {
           try {
-            cur = await translateFigureTexts(cur, translateSlice, 30, 3);
+            cur = await translateFigureTexts(cur, translateSlice, 30, 3, {
+              sourceLang: apiOptions.sourceLang,
+              targetLang: apiOptions.targetLang
+            });
           } catch (err) {
             if (err?.status === 401) throw err;
           }

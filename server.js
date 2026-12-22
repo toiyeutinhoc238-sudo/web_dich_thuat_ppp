@@ -738,7 +738,10 @@ async function handleApi(req, res, pathname) {
   if (pdfRouteMatch) {
     const docId = decodeURIComponent(pdfRouteMatch[1]);
     if (method === 'POST') {
-      const pdfBuf = await readRawBody(req, 13 * 1024 * 1024);
+      let pdfBuf = await readRawBody(req, 13 * 1024 * 1024);
+      // Trim any leading BOM/preamble bytes before %PDF- (common in OJS journal downloads)
+      const magicIdx = Buffer.from(pdfBuf.subarray(0, Math.min(2048, pdfBuf.length))).toString('latin1').indexOf('%PDF-');
+      if (magicIdx > 0) pdfBuf = pdfBuf.subarray(magicIdx);
       const saved = await saveDocumentPdf(docId, pdfBuf, userId);
       return sendJson(res, 200, { ok: true, docId, ...saved });
     }
@@ -910,9 +913,13 @@ async function handleApi(req, res, pathname) {
     const body = await readRequestBody(req, 36 * 1024 * 1024);
     const doc = body.document || {};
     const docId = String(body.docId || doc.id || '').trim();
-    let pdfBuf = docId ? await getDocumentPdf(docId, userId) : null;
-    if ((!pdfBuf || pdfBuf.length === 0) && typeof body.pdfBase64 === 'string' && body.pdfBase64.length > 100) {
-      pdfBuf = Buffer.from(body.pdfBase64, 'base64');
+    // If client explicitly sends pdfBase64 (e.g. IndexedDB retry after 404/422), prefer it over a potentially missing/corrupt cloud copy
+    let pdfBuf =
+      typeof body.pdfBase64 === 'string' && body.pdfBase64.length > 100
+        ? Buffer.from(body.pdfBase64, 'base64')
+        : null;
+    if (!pdfBuf || pdfBuf.length < 100) {
+      pdfBuf = docId ? await getDocumentPdf(docId, userId) : null;
     }
     if (!pdfBuf || pdfBuf.length < 100) {
       return sendJson(res, 404, { error: 'Chưa có file PDF gốc cho tài liệu này. Hãy gắn lại file PDF gốc rồi thử xuất lại.' });

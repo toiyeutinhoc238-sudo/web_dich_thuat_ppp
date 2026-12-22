@@ -7,11 +7,52 @@
  */
 
 const LETTER_RE = /\p{L}{2,}/u;
+const VI_DIACRITIC_RE = /[ăâđêôơưàáạảãầấậẩẫằắặẳẵèéẹẻẽềếệểễìíịỉĩòóọỏõồốộổỗờớợởỡùúụủũừứựửữỳýỵỷỹ]/i;
+const EN_COMMON_WORDS_RE = /\b(?:the|and|for|with|from|that|this|using|model|models|data|dataset|abstract|article|info|keywords|history|received|accepted|available|online|classification|learning|study|results|method|methods|pulmonary|disease|images|accuracy)\b/i;
 
-export function isTranslatableFigureText(text) {
+// Clean academic table-header glossary for short standalone VI->EN labels that free MT often mistranslates out of context
+const VI_TO_EN_TABLE_GLOSS = new Map([
+  ['tác giả', 'Author'],
+  ['tổng hợp', 'Total'],
+  ['tổng cộng', 'Total'],
+  ['tổng số', 'Total'],
+  ['hiệu quả', 'Performance'],
+  ['phương pháp', 'Method'],
+  ['mô hình', 'Model'],
+  ['dữ liệu', 'Dataset'],
+  ['bộ dữ liệu', 'Dataset'],
+  ['nguồn dữ liệu', 'Data source'],
+  ['kết quả', 'Results'],
+  ['độ chính xác', 'Accuracy'],
+  ['ghi chú', 'Notes'],
+  ['năm', 'Year'],
+  ['stt', 'No.'],
+  ['thông tin bài báo', 'ARTICLE INFO'],
+  ['tóm tắt', 'ABSTRACT'],
+  ['từ khóa', 'Keywords'],
+  ['từ khóa:', 'Keywords:'],
+  ['lịch sử bài báo:', 'Article history:'],
+  ['ngày nhận:', 'Received:'],
+  ['ngày chấp nhận:', 'Accepted:'],
+  ['bình thường', 'Normal'],
+  ['viêm phổi', 'Pneumonia'],
+  ['lao phổi', 'Pulmonary tuberculosis']
+]);
+
+function isAlreadyEnglishLabel(text) {
+  const t = String(text || '').trim();
+  if (!t || VI_DIACRITIC_RE.test(t)) return false;
+  // Pure ASCII with English academic words or multi-word ASCII prose (e.g. English Abstract in a Vietnamese paper)
+  if (EN_COMMON_WORDS_RE.test(t)) return true;
+  const words = t.split(/\s+/).filter((w) => /[A-Za-z]{2,}/.test(w));
+  return words.length >= 4 && /^[\x00-\x7F\u2010-\u2027\u2200-\u22FF°±×÷%]+$/.test(t);
+}
+
+export function isTranslatableFigureText(text, opts = null) {
   const t = String(text || '').trim();
   if (!LETTER_RE.test(t)) return false; // numbers, axis ticks, symbols, single letters stay as is
   if (/^[A-Za-z]{1,3}\d*$/.test(t) && t === t.toUpperCase()) return false; // codes like "N", "SD", "R2"
+  if (opts && opts.sourceLang === 'vi' && opts.targetLang === 'en' && isAlreadyEnglishLabel(t)) return false;
   return true;
 }
 
@@ -19,30 +60,38 @@ export function isTranslatableFigureText(text) {
  * Translate all figTexts of every figure block using deduplication + bounded multi-worker concurrency.
  * translateFn(blocks) => Promise<blocks with .translated>
  */
-export async function translateFigureTexts(blocks, translateFn, chunkSize = 30, concurrency = 3) {
+export async function translateFigureTexts(blocks, translateFn, chunkSize = 30, concurrency = 3, langOpts = null) {
   const jobs = [];
   const uniqueOrder = [];
   const uniqueSet = new Set();
+  const translatedByText = new Map();
+  const isViToEn = langOpts && langOpts.sourceLang === 'vi' && langOpts.targetLang === 'en';
   for (const b of blocks) {
     if (b.type !== 'figure' || !Array.isArray(b.figTexts)) continue;
     b.figTexts.forEach((ft, i) => {
       const norm = String(ft.text || '').replace(/\s+/g, ' ').trim();
-      if (!isTranslatableFigureText(norm)) return;
+      if (!isTranslatableFigureText(norm, langOpts)) return;
       jobs.push({ b, i, key: norm });
+      if (isViToEn) {
+        const gloss = VI_TO_EN_TABLE_GLOSS.get(norm.toLowerCase());
+        if (gloss) {
+          translatedByText.set(norm, gloss);
+          return;
+        }
+      }
       if (!uniqueSet.has(norm)) {
         uniqueSet.add(norm);
         uniqueOrder.push(norm);
       }
     });
   }
-  if (!uniqueOrder.length) return blocks;
+  if (!jobs.length) return blocks;
 
   const chunks = [];
   for (let s = 0; s < uniqueOrder.length; s += chunkSize) {
     chunks.push(uniqueOrder.slice(s, s + chunkSize));
   }
 
-  const translatedByText = new Map();
   let nextIdx = 0;
   let fatalErr = null;
   const worker = async () => {
@@ -214,25 +263,51 @@ function loadImage(url) {
   });
 }
 
-function medianColor(data, w, h, x0, y0, x1, y1, pad) {
-  // Sample a ring of pixels just outside the label box → its local background colour
+function medianColor(data, w, h, x0, y0, x1, y1, pad, tableMode = false) {
+  // Sample local background colour around the label box.
+  // In tableMode, prioritize left/right flanks strictly within [y0+1, y1-1] so shaded table headers
+  // (e.g. light-blue header bands) sample their own row shading instead of white cells above/below!
   const rs = [];
   const gs = [];
   const bs = [];
-  const push = (x, y) => {
+  const push = (x, y, rejectDark = false) => {
     if (x < 0 || y < 0 || x >= w || y >= h) return;
     const o = (y * w + x) * 4;
-    rs.push(data[o]);
-    gs.push(data[o + 1]);
-    bs.push(data[o + 2]);
+    const r = data[o];
+    const g = data[o + 1];
+    const b = data[o + 2];
+    if (rejectDark && 0.299 * r + 0.587 * g + 0.114 * b < 85) return; // skip black borders / glyph strokes
+    rs.push(r);
+    gs.push(g);
+    bs.push(b);
   };
-  for (let x = x0 - pad; x <= x1 + pad; x += 2) {
-    push(x, y0 - pad);
-    push(x, y1 + pad);
+  if (tableMode) {
+    const innerTop = Math.min(y1, y0 + 1);
+    const innerBot = Math.max(innerTop, y1 - 1);
+    for (let y = innerTop; y <= innerBot; y += 2) {
+      for (let d = 1; d <= pad + 2; d++) {
+        push(x0 - d, y, true);
+        push(x1 + d, y, true);
+      }
+    }
+    if (rs.length < 6) {
+      // Fallback: sample light/background pixels inside the box itself (avoiding dark ink strokes)
+      for (let y = innerTop; y <= innerBot; y += 2) {
+        for (let x = x0; x <= x1; x += 3) {
+          push(x, y, true);
+        }
+      }
+    }
   }
-  for (let y = y0; y <= y1; y += 2) {
-    push(x0 - pad, y);
-    push(x1 + pad, y);
+  if (!rs.length) {
+    for (let x = x0 - pad; x <= x1 + pad; x += 2) {
+      push(x, y0 - pad, tableMode);
+      push(x, y1 + pad, tableMode);
+    }
+    for (let y = y0; y <= y1; y += 2) {
+      push(x0 - pad, y, tableMode);
+      push(x1 + pad, y, tableMode);
+    }
   }
   if (!rs.length) return [255, 255, 255];
   const med = (a) => a.sort((p, q) => p - q)[Math.floor(a.length / 2)];
@@ -322,11 +397,19 @@ function drawTableLabels(ctx, prepared, allTexts, W, fontFamily, stats = null) {
       if (b.x0 >= x1 - 2) rn = Math.min(rn, b.x0);
       else if (b.x1 <= x0 + 2) ln = Math.max(ln, b.x1);
     }
-    const gap = baseFs * 0.3;
+    const gap = Math.max(8, baseFs * 0.7);
+    const sidePad = Math.max(5, baseFs * 0.42);
     let maxW;
-    if (multiLine) maxW = boxW + 2;
-    else if (align === 'left') maxW = Math.max(boxW + 2, rn - x0 - gap);
-    else maxW = Math.max(boxW + 2, 2 * Math.min(cx - ln - gap / 2, rn - cx - gap / 2));
+    if (multiLine) {
+      maxW = Math.min(boxW + 2, Math.max(boxW * 0.85, rn - x0 - sidePad));
+    } else if (align === 'left') {
+      const avail = rn - x0 - gap;
+      maxW = avail > 12 ? Math.min(Math.max(boxW + 2, avail), avail) : boxW;
+    } else {
+      const availCentered = 2 * Math.min(cx - ln - sidePad, rn - cx - sidePad);
+      const availTotal = rn - ln - gap;
+      maxW = availCentered > 12 ? Math.min(availCentered, availTotal) : Math.max(8, Math.min(boxW, availTotal));
+    }
     const anchor = align === 'left' ? x0 : cx;
     return { p, f, x0, y0, x1, y1, cx, boxW, boxH, baseFs, align, maxW: Math.min(maxW, W - 4), anchor, multiLine, weight: f.bold ? 'bold ' : '', style: f.italic ? 'italic ' : '' };
   });
@@ -380,14 +463,36 @@ function drawTableLabels(ctx, prepared, allTexts, W, fontFamily, stats = null) {
  * Rejects dark border/arrow outlier pixels around the box so nearby flowchart strokes never smear across the fill,
  * and smoothly interpolates gradients/shaded bands when the local background is non-uniform.
  */
-function eraseLabelEdgeAware(ctx, data, W, H, x0, y0, x1, y1, bg) {
-  const rx0 = Math.max(0, x0 - 1);
-  const ry0 = Math.max(0, y0 - 1);
-  const rx1 = Math.min(W - 1, x1 + 1);
-  const ry1 = Math.min(H - 1, y1 + 1);
+function eraseLabelEdgeAware(ctx, data, W, H, x0, y0, x1, y1, bg, tableMode = false) {
+  const pad = tableMode ? 0 : 1;
+  const rx0 = Math.max(0, x0 - pad);
+  const ry0 = Math.max(0, y0 - pad);
+  const rx1 = Math.min(W - 1, x1 + pad);
+  const ry1 = Math.min(H - 1, y1 + pad);
   const rw = rx1 - rx0 + 1;
   const rh = ry1 - ry0 + 1;
   if (rw <= 0 || rh <= 0) return;
+
+  // In tableMode, trim top/bottom rows that are continuous horizontal table borders so rules stay crisp
+  let eraseY0 = ry0;
+  let eraseY1 = ry1;
+  if (tableMode && rh > 4) {
+    const isRuleRow = (y) => {
+      let dark = 0;
+      const step = Math.max(1, Math.floor(rw / 24));
+      let count = 0;
+      for (let x = rx0; x <= rx1; x += step) {
+        const o = (y * W + x) * 4;
+        const lum = 0.299 * data[o] + 0.587 * data[o + 1] + 0.114 * data[o + 2];
+        if (lum < 120) dark++;
+        count++;
+      }
+      return count > 0 && dark / count >= 0.72;
+    };
+    while (eraseY0 < eraseY1 - 2 && isRuleRow(eraseY0)) eraseY0++;
+    while (eraseY1 > eraseY0 + 2 && isRuleRow(eraseY1)) eraseY1--;
+  }
+  const effH = eraseY1 - eraseY0 + 1;
 
   const sampleEdge = (x, y) => {
     const cx = Math.max(0, Math.min(W - 1, x));
@@ -405,36 +510,38 @@ function eraseLabelEdgeAware(ctx, data, W, H, x0, y0, x1, y1, bg) {
   const topRow = [];
   const botRow = [];
   let maxDiff = 0;
-  for (let dx = 0; dx < rw; dx++) {
-    const tc = sampleEdge(rx0 + dx, ry0 - 1);
-    const bc = sampleEdge(rx0 + dx, ry1 + 1);
-    topRow.push(tc);
-    botRow.push(bc);
-    const d = Math.abs(tc[0] - bc[0]) + Math.abs(tc[1] - bc[1]) + Math.abs(tc[2] - bc[2]);
-    if (d > maxDiff) maxDiff = d;
+  if (!tableMode) {
+    for (let dx = 0; dx < rw; dx++) {
+      const tc = sampleEdge(rx0 + dx, eraseY0 - 1);
+      const bc = sampleEdge(rx0 + dx, eraseY1 + 1);
+      topRow.push(tc);
+      botRow.push(bc);
+      const d = Math.abs(tc[0] - bc[0]) + Math.abs(tc[1] - bc[1]) + Math.abs(tc[2] - bc[2]);
+      if (d > maxDiff) maxDiff = d;
+    }
   }
 
-  // Uniform solid background -> fast exact fillRect
-  if (maxDiff < 18 || rw * rh > 160000) {
+  // Uniform solid background (and shaded table cells) -> fast exact fillRect with sampled cell colour
+  if (tableMode || maxDiff < 18 || rw * effH > 160000) {
     ctx.fillStyle = `rgb(${bg[0]},${bg[1]},${bg[2]})`;
-    ctx.fillRect(rx0, ry0, rw, rh);
+    ctx.fillRect(rx0, eraseY0, rw, effH);
     return;
   }
 
   // Gradient / shaded plot background -> smooth bilinear edge interpolation
   const leftCol = [];
   const rightCol = [];
-  for (let dy = 0; dy < rh; dy++) {
-    leftCol.push(sampleEdge(rx0 - 1, ry0 + dy));
-    rightCol.push(sampleEdge(rx1 + 1, ry0 + dy));
+  for (let dy = 0; dy < effH; dy++) {
+    leftCol.push(sampleEdge(rx0 - 1, eraseY0 + dy));
+    rightCol.push(sampleEdge(rx1 + 1, eraseY0 + dy));
   }
 
-  const patch = ctx.createImageData(rw, rh);
+  const patch = ctx.createImageData(rw, effH);
   const out = patch.data;
   const invW = rw > 1 ? 1 / (rw - 1) : 0;
-  const invH = rh > 1 ? 1 / (rh - 1) : 0;
+  const invH = effH > 1 ? 1 / (effH - 1) : 0;
 
-  for (let dy = 0; dy < rh; dy++) {
+  for (let dy = 0; dy < effH; dy++) {
     const ty = dy * invH;
     const lc = leftCol[dy];
     const rc = rightCol[dy];
@@ -451,7 +558,41 @@ function eraseLabelEdgeAware(ctx, data, W, H, x0, y0, x1, y1, bg) {
       out[o + 3] = 255;
     }
   }
-  ctx.putImageData(patch, rx0, ry0);
+  ctx.putImageData(patch, rx0, eraseY0);
+}
+
+/**
+ * Deduplicate overlapping figTexts (Non-Maximum Suppression by area):
+ * Prevents legacy/corrupted documents that stored both a full paragraph box and overlapping inline word boxes
+ * from painting garbled text on top of each other.
+ */
+export function dedupeOverlappingFigTexts(items) {
+  if (!Array.isArray(items) || items.length <= 1) return items || [];
+  const sorted = [...items].sort((a, b) => (b.w * b.h) - (a.w * a.h));
+  const kept = [];
+  for (const cand of sorted) {
+    const cArea = Math.max(1, cand.w * cand.h);
+    const overlapsLarger = kept.some((k) => {
+      const ix = Math.min(cand.x + cand.w, k.x + k.w) - Math.max(cand.x, k.x);
+      const iy = Math.min(cand.y + cand.h, k.y + k.h) - Math.max(cand.y, k.y);
+      if (ix <= 0 || iy <= 0) return false;
+      return (ix * iy) / cArea > 0.3;
+    });
+    if (!overlapsLarger) kept.push(cand);
+  }
+  // Restore top-to-bottom, left-to-right reading order
+  kept.sort((a, b) => a.y - b.y || a.x - b.x);
+  return kept;
+}
+
+function isEchoNoiseOverlay(f) {
+  const src = String(f?.text || '').trim();
+  const tr = String(f?.translated || '').trim();
+  if (!src || !tr) return false;
+  // Detect corrupted single-word echo translations like "people" -> "people. people" or "die" -> "die. die"
+  const m = tr.match(/^([A-Za-zÀ-ỹ]{2,20})[.,;:!?\s]+\1\.?$/i);
+  if (m && src.split(/\s+/).length === 1) return true;
+  return false;
 }
 
 export async function composeTranslatedFigure(imageUrl, figTexts, fontFamily = 'Arial, "Segoe UI", sans-serif', opts = {}) {
@@ -465,14 +606,17 @@ export async function composeTranslatedFigure(imageUrl, figTexts, fontFamily = '
   ctx.drawImage(img, 0, 0);
   const data = ctx.getImageData(0, 0, W, H).data; // pristine copy for sampling
 
-  const items = figTexts.filter((f) => {
+  const tableMode = Boolean(opts && opts.tableMode);
+  const rawItems = (figTexts || []).filter((f) => {
     if (!f.translated || f.translated === f.text) return false;
+    if (isEchoNoiseOverlay(f)) return false;
     // Never overwrite misplaced horizontal boxes derived from rotated vertical Y-axis labels on older extractions
-    if (!opts?.tableMode && /^(?:Intensity|Transmittance|Absorbance|Magnetization|Reflectance|Conductivity)\b/i.test(String(f.text || '').trim()) && f.w > f.h * 2.2) {
+    if (!tableMode && /^(?:Intensity|Transmittance|Absorbance|Magnetization|Reflectance|Conductivity)\b/i.test(String(f.text || '').trim()) && f.w > f.h * 2.2) {
       return false;
     }
     return true;
   });
+  const items = dedupeOverlappingFigTexts(rawItems);
 
   // Pass 1: erase every original label using edge-aware background/gradient inpainting
   const prepared = items.map((f) => {
@@ -480,14 +624,14 @@ export async function composeTranslatedFigure(imageUrl, figTexts, fontFamily = '
     const y0 = Math.floor(f.y);
     const x1 = Math.ceil(f.x + f.w);
     const y1 = Math.ceil(f.y + f.h);
-    const bg = medianColor(data, W, H, x0, y0, x1, y1, 2);
+    const bg = medianColor(data, W, H, x0, y0, x1, y1, 2, tableMode);
     const fg = textColor(data, W, H, x0, y0, x1, y1, bg);
-    eraseLabelEdgeAware(ctx, data, W, H, x0, y0, x1, y1, bg);
+    eraseLabelEdgeAware(ctx, data, W, H, x0, y0, x1, y1, bg, tableMode);
     return { f, bg, fg, x0, y0, x1, y1 };
   });
 
-  if (opts && opts.tableMode) {
-    drawTableLabels(ctx, prepared, figTexts, W, fontFamily, opts.fitStats || null);
+  if (tableMode) {
+    drawTableLabels(ctx, prepared, items, W, fontFamily, opts.fitStats || null);
     return canvas.toDataURL('image/png');
   }
 

@@ -518,8 +518,8 @@ export const api = {
       });
 
     let res = await send();
-    // If cloud PDF was pruned beyond quota, send original bytes straight from browser IndexedDB
-    if (res.status === 404 && doc?.id) {
+    // If cloud PDF was pruned (404) or corrupted/unreadable (422), retry once with original bytes from browser IndexedDB
+    if ((res.status === 404 || res.status === 422) && doc?.id) {
       const localBuf = await getPdfLocal(doc.id);
       if (localBuf && localBuf.byteLength > 100) {
         const bytes = new Uint8Array(localBuf);

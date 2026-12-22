@@ -215,7 +215,9 @@ export function regroupTableTexts(texts, cells) {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(t);
   });
-  // pieces of one cell that differ in type size / weight are different things (a bold header over its first body line): never one label
+  // pieces of one cell that differ in type size / weight are ONLY split when they are vertically separated
+  // (e.g. a bold header row strictly above body lines). Inline bold/italic/size-variant words on the same
+  // lines of a paragraph MUST stay merged in one cell box so they never produce overlapping text overlays!
   const styled = [];
   for (const g of groups.values()) {
     const subs = [];
@@ -225,7 +227,31 @@ export function regroupTableTexts(texts, cells) {
       if (sub) sub.items.push(t);
       else subs.push({ bold: t.bold, italic: t.italic, fs, items: [t] });
     }
-    for (const s of subs) styled.push(s.items);
+    if (subs.length <= 1) {
+      for (const s of subs) styled.push(s.items);
+      continue;
+    }
+    // Check vertical intervals of each style subgroup; merge any subgroups whose vertical ranges overlap
+    const ranges = subs.map((s) => ({
+      items: [...s.items],
+      y0: Math.min(...s.items.map((t) => t.y)),
+      y1: Math.max(...s.items.map((t) => t.y + t.h))
+    }));
+    ranges.sort((a, b) => a.y0 - b.y0);
+    const merged = [ranges[0]];
+    for (let i = 1; i < ranges.length; i++) {
+      const cur = ranges[i];
+      const prev = merged[merged.length - 1];
+      if (cur.y0 < prev.y1 - 2) {
+        // Vertically overlapping style runs inside the same cell -> keep as ONE unified label
+        prev.items.push(...cur.items);
+        prev.y0 = Math.min(prev.y0, cur.y0);
+        prev.y1 = Math.max(prev.y1, cur.y1);
+      } else {
+        merged.push(cur);
+      }
+    }
+    for (const m of merged) styled.push(m.items);
   }
   const out = [];
   for (const g of styled) {
