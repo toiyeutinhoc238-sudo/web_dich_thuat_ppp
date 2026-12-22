@@ -15,40 +15,67 @@ export function isTranslatableFigureText(text) {
   return true;
 }
 
-/** Translate all figTexts of every figure block. translateFn(blocks) => Promise<blocks with .translated> */
-export async function translateFigureTexts(blocks, translateFn, chunkSize = 30) {
+/**
+ * Translate all figTexts of every figure block using deduplication + bounded multi-worker concurrency.
+ * translateFn(blocks) => Promise<blocks with .translated>
+ */
+export async function translateFigureTexts(blocks, translateFn, chunkSize = 30, concurrency = 3) {
   const jobs = [];
+  const uniqueOrder = [];
+  const uniqueSet = new Set();
   for (const b of blocks) {
     if (b.type !== 'figure' || !Array.isArray(b.figTexts)) continue;
     b.figTexts.forEach((ft, i) => {
-      if (isTranslatableFigureText(ft.text)) jobs.push({ b, i, text: ft.text });
+      const norm = String(ft.text || '').replace(/\s+/g, ' ').trim();
+      if (!isTranslatableFigureText(norm)) return;
+      jobs.push({ b, i, key: norm });
+      if (!uniqueSet.has(norm)) {
+        uniqueSet.add(norm);
+        uniqueOrder.push(norm);
+      }
     });
   }
-  if (!jobs.length) return blocks;
+  if (!uniqueOrder.length) return blocks;
 
-  const results = new Map();
-  for (let s = 0; s < jobs.length; s += chunkSize) {
-    const slice = jobs.slice(s, s + chunkSize);
-    const fake = slice.map((j, k) => ({
-      id: `figtxt_${s + k}`,
-      type: 'paragraph',
-      source: j.text,
-      translated: ''
-    }));
-    try {
-      const res = await translateFn(fake);
-      (res || []).forEach((r, k) => {
-        const t = String(r?.translated || '').replace(/\s+/g, ' ').trim();
-        if (t) results.set(s + k, t);
-      });
-    } catch (err) {
-      if (err?.status === 401) throw err;
-    }
+  const chunks = [];
+  for (let s = 0; s < uniqueOrder.length; s += chunkSize) {
+    chunks.push(uniqueOrder.slice(s, s + chunkSize));
   }
 
+  const translatedByText = new Map();
+  let nextIdx = 0;
+  let fatalErr = null;
+  const worker = async () => {
+    while (!fatalErr) {
+      const ci = nextIdx++;
+      if (ci >= chunks.length) break;
+      const slice = chunks[ci];
+      const fake = slice.map((text, k) => ({
+        id: `figtxt_${ci}_${k}`,
+        type: 'paragraph',
+        source: text,
+        translated: ''
+      }));
+      try {
+        const res = await translateFn(fake);
+        (res || []).forEach((r, k) => {
+          const t = String(r?.translated || '').replace(/\s+/g, ' ').trim();
+          if (t) translatedByText.set(slice[k], t);
+        });
+      } catch (err) {
+        if (err?.status === 401) {
+          fatalErr = err;
+          return;
+        }
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, chunks.length) }, worker));
+  if (fatalErr) throw fatalErr;
+
   const byBlock = new Map();
-  jobs.forEach((j, idx) => {
-    const t = results.get(idx);
+  jobs.forEach((j) => {
+    const t = translatedByText.get(j.key);
     if (!t) return;
     if (!byBlock.has(j.b)) byBlock.set(j.b, j.b.figTexts.map((f) => ({ ...f })));
     byBlock.get(j.b)[j.i].translated = t;
@@ -57,11 +84,10 @@ export async function translateFigureTexts(blocks, translateFn, chunkSize = 30) 
 }
 
 /**
- * Translate the cells of native tables (type 'table', source {headers, rows}). The grid, numbers and units stay as they are;
- * only cells that contain words are sent to the translator. Identical cell texts are translated once.
- * translateFn(blocks) => Promise<blocks with .translated>. Returns the blocks with table.translated rebuilt.
+ * Translate the cells of native tables (type 'table', source {headers, rows}) using deduplication + parallel workers.
+ * The grid, numbers and units stay as they are; only cells that contain words are sent to the translator.
  */
-export async function translateTableCells(blocks, translateFn, chunkSize = 40) {
+export async function translateTableCells(blocks, translateFn, chunkSize = 40, concurrency = 3) {
   const isTable = (b) => b.type === 'table' && b.source && Array.isArray(b.source.headers);
   const cellOf = (c) => String(c == null ? '' : c);
   const texts = new Map(); // normalized text -> original text
@@ -76,20 +102,35 @@ export async function translateTableCells(blocks, translateFn, chunkSize = 40) {
   if (!texts.size) return blocks;
 
   const list = [...texts.keys()];
-  const done = new Map();
+  const chunks = [];
   for (let s = 0; s < list.length; s += chunkSize) {
-    const slice = list.slice(s, s + chunkSize);
-    const fake = slice.map((t, k) => ({ id: `tblcell_${s + k}`, type: 'paragraph', source: t, translated: '' }));
-    try {
-      const res = await translateFn(fake);
-      (res || []).forEach((r, k) => {
-        const t = String(r?.translated || '').replace(/\s+/g, ' ').trim();
-        if (t) done.set(slice[k], t);
-      });
-    } catch (err) {
-      if (err?.status === 401) throw err;
-    }
+    chunks.push(list.slice(s, s + chunkSize));
   }
+  const done = new Map();
+  let nextIdx = 0;
+  let fatalErr = null;
+  const worker = async () => {
+    while (!fatalErr) {
+      const ci = nextIdx++;
+      if (ci >= chunks.length) break;
+      const slice = chunks[ci];
+      const fake = slice.map((t, k) => ({ id: `tblcell_${ci}_${k}`, type: 'paragraph', source: t, translated: '' }));
+      try {
+        const res = await translateFn(fake);
+        (res || []).forEach((r, k) => {
+          const t = String(r?.translated || '').replace(/\s+/g, ' ').trim();
+          if (t) done.set(slice[k], t);
+        });
+      } catch (err) {
+        if (err?.status === 401) {
+          fatalErr = err;
+          return;
+        }
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, chunks.length) }, worker));
+  if (fatalErr) throw fatalErr;
   if (!done.size) return blocks;
 
   const tr = (c) => {
@@ -103,8 +144,8 @@ export async function translateTableCells(blocks, translateFn, chunkSize = 40) {
   );
 }
 
-/** OCR raster figures (no PDF text layer) via ocrFn(imageUrl) => [{text, box, lines, bold}] and attach figTexts. */
-export async function ocrRasterFigures(blocks, getImageUrl, ocrFn, concurrency = 1, maxFigures = 12) {
+/** OCR raster figures (no PDF text layer) via ocrFn(imageUrl) => [{text, box, lines, bold}] using bounded concurrency. */
+export async function ocrRasterFigures(blocks, getImageUrl, ocrFn, concurrency = 3, maxFigures = 16) {
   const todo = blocks.filter((b) => b.type === 'figure' && !b.figOcr && !(b.figTexts && b.figTexts.length)).slice(0, maxFigures);
   const out = new Map();
   let cursor = 0;
@@ -334,6 +375,85 @@ function drawTableLabels(ctx, prepared, allTexts, W, fontFamily, stats = null) {
   }
 }
 
+/**
+ * Edge-aware gradient/grid inpainting for erasing original text labels inside diagrams, charts & shaded figures.
+ * Rejects dark border/arrow outlier pixels around the box so nearby flowchart strokes never smear across the fill,
+ * and smoothly interpolates gradients/shaded bands when the local background is non-uniform.
+ */
+function eraseLabelEdgeAware(ctx, data, W, H, x0, y0, x1, y1, bg) {
+  const rx0 = Math.max(0, x0 - 1);
+  const ry0 = Math.max(0, y0 - 1);
+  const rx1 = Math.min(W - 1, x1 + 1);
+  const ry1 = Math.min(H - 1, y1 + 1);
+  const rw = rx1 - rx0 + 1;
+  const rh = ry1 - ry0 + 1;
+  if (rw <= 0 || rh <= 0) return;
+
+  const sampleEdge = (x, y) => {
+    const cx = Math.max(0, Math.min(W - 1, x));
+    const cy = Math.max(0, Math.min(H - 1, y));
+    const o = (cy * W + cx) * 4;
+    const r = data[o];
+    const g = data[o + 1];
+    const b = data[o + 2];
+    // Reject dark border strokes / arrows far from the median background color
+    const dist = Math.abs(r - bg[0]) + Math.abs(g - bg[1]) + Math.abs(b - bg[2]);
+    return dist > 85 ? bg : [r, g, b];
+  };
+
+  // Measure whether the surrounding ring actually has a noticeable gradient / colour variation
+  const topRow = [];
+  const botRow = [];
+  let maxDiff = 0;
+  for (let dx = 0; dx < rw; dx++) {
+    const tc = sampleEdge(rx0 + dx, ry0 - 1);
+    const bc = sampleEdge(rx0 + dx, ry1 + 1);
+    topRow.push(tc);
+    botRow.push(bc);
+    const d = Math.abs(tc[0] - bc[0]) + Math.abs(tc[1] - bc[1]) + Math.abs(tc[2] - bc[2]);
+    if (d > maxDiff) maxDiff = d;
+  }
+
+  // Uniform solid background -> fast exact fillRect
+  if (maxDiff < 18 || rw * rh > 160000) {
+    ctx.fillStyle = `rgb(${bg[0]},${bg[1]},${bg[2]})`;
+    ctx.fillRect(rx0, ry0, rw, rh);
+    return;
+  }
+
+  // Gradient / shaded plot background -> smooth bilinear edge interpolation
+  const leftCol = [];
+  const rightCol = [];
+  for (let dy = 0; dy < rh; dy++) {
+    leftCol.push(sampleEdge(rx0 - 1, ry0 + dy));
+    rightCol.push(sampleEdge(rx1 + 1, ry0 + dy));
+  }
+
+  const patch = ctx.createImageData(rw, rh);
+  const out = patch.data;
+  const invW = rw > 1 ? 1 / (rw - 1) : 0;
+  const invH = rh > 1 ? 1 / (rh - 1) : 0;
+
+  for (let dy = 0; dy < rh; dy++) {
+    const ty = dy * invH;
+    const lc = leftCol[dy];
+    const rc = rightCol[dy];
+    for (let dx = 0; dx < rw; dx++) {
+      const tx = dx * invW;
+      const tc = topRow[dx];
+      const bc = botRow[dx];
+      const o = (dy * rw + dx) * 4;
+      for (let c = 0; c < 3; c++) {
+        const horiz = lc[c] * (1 - tx) + rc[c] * tx;
+        const vert = tc[c] * (1 - ty) + bc[c] * ty;
+        out[o + c] = Math.round((horiz + vert) * 0.5);
+      }
+      out[o + 3] = 255;
+    }
+  }
+  ctx.putImageData(patch, rx0, ry0);
+}
+
 export async function composeTranslatedFigure(imageUrl, figTexts, fontFamily = 'Arial, "Segoe UI", sans-serif', opts = {}) {
   const img = await loadImage(imageUrl);
   const W = img.naturalWidth;
@@ -347,7 +467,7 @@ export async function composeTranslatedFigure(imageUrl, figTexts, fontFamily = '
 
   const items = figTexts.filter((f) => f.translated && f.translated !== f.text);
 
-  // Pass 1: erase every original label (background colour sampled locally)
+  // Pass 1: erase every original label using edge-aware background/gradient inpainting
   const prepared = items.map((f) => {
     const x0 = Math.floor(f.x);
     const y0 = Math.floor(f.y);
@@ -355,8 +475,7 @@ export async function composeTranslatedFigure(imageUrl, figTexts, fontFamily = '
     const y1 = Math.ceil(f.y + f.h);
     const bg = medianColor(data, W, H, x0, y0, x1, y1, 2);
     const fg = textColor(data, W, H, x0, y0, x1, y1, bg);
-    ctx.fillStyle = `rgb(${bg[0]},${bg[1]},${bg[2]})`;
-    ctx.fillRect(x0 - 1, y0 - 1, x1 - x0 + 2, y1 - y0 + 2);
+    eraseLabelEdgeAware(ctx, data, W, H, x0, y0, x1, y1, bg);
     return { f, bg, fg, x0, y0, x1, y1 };
   });
 
@@ -365,17 +484,26 @@ export async function composeTranslatedFigure(imageUrl, figTexts, fontFamily = '
     return canvas.toDataURL('image/png');
   }
 
-  // Pass 2: draw translations with same weight/style/colour, fitted to the original box
+  // Pass 2: draw translations with same weight/style/colour/rotation, fitted to the original box
   for (const { f, fg, x0, y0, x1, y1 } of prepared) {
     const boxW = Math.max(8, x1 - x0);
     const boxH = Math.max(8, y1 - y0);
-    const baseFs = Math.max(6, f.fs || boxH * 0.8);
+    const explicitAngle = Number(f.angle) || 0;
+    const inferredVertical = !explicitAngle && boxH > boxW * 2.5 && String(f.text || '').trim().length >= 4 && (f.fs || 12) <= boxW * 1.15;
+    const angleDeg = Math.abs(explicitAngle) >= 20 ? explicitAngle : inferredVertical ? -90 : 0;
+    const isRotated = Math.abs(angleDeg) >= 20;
+
+    const spanW = isRotated && Math.abs(angleDeg) >= 60 ? boxH : boxW;
+    const spanH = isRotated && Math.abs(angleDeg) >= 60 ? boxW : boxH;
+    const baseFs = Math.max(6, f.fs || spanH * 0.8);
     const weight = f.bold ? 'bold ' : '';
     const style = f.italic ? 'italic ' : '';
     const cx = (x0 + x1) / 2;
-    const align = f.align === 'left' ? 'left' : 'center';
-    // Multi-line / left-aligned cell text must stay inside its own column; short centred labels may grow a little
-    const maxW = Math.min(W - 4, align === 'left' || boxH > baseFs * 1.9 ? boxW + 2 : Math.max(boxW * 1.25, boxW + 12));
+    const cy = (y0 + y1) / 2;
+    const align = isRotated ? 'center' : f.align === 'left' ? 'left' : 'center';
+    const maxW = isRotated
+      ? Math.min(Math.max(W, H) - 4, Math.max(spanW * 1.15, spanW + 10))
+      : Math.min(W - 4, align === 'left' || spanH > baseFs * 1.9 ? spanW + 2 : Math.max(spanW * 1.25, spanW + 12));
 
     let fs = baseFs;
     let lines = [];
@@ -383,7 +511,7 @@ export async function composeTranslatedFigure(imageUrl, figTexts, fontFamily = '
     let fitSx = 1;
     for (;;) {
       ctx.font = `${style}${weight}${fs}px ${fontFamily}`;
-      const r = fitSqueezed(ctx, f.translated, maxW, boxH, fs);
+      const r = fitSqueezed(ctx, f.translated, maxW, spanH, fs);
       lines = r.lines;
       fitSx = r.sx;
       if (r.fits || fs <= minFs) break;
@@ -391,25 +519,44 @@ export async function composeTranslatedFigure(imageUrl, figTexts, fontFamily = '
     }
     const lineH = fs * 1.14;
     const totalH = lines.length * lineH;
-    const startY = y0 + boxH / 2 - totalH / 2;
     ctx.fillStyle = `rgb(${fg[0]},${fg[1]},${fg[2]})`;
     ctx.textBaseline = 'top';
     ctx.textAlign = align;
-    const half = Math.min(maxW, W - 2) / 2;
-    const drawX = align === 'left' ? Math.max(1, x0) : Math.min(W - 1 - half, Math.max(half + 1, cx));
-    // still wider than its label box at the smallest size: squeeze it horizontally (never spill over the picture)
     ctx.font = `${style}${weight}${fs}px ${fontFamily}`;
     const widest = Math.max(...lines.map((l) => ctx.measureText(l).width), 1);
     const squeeze = widest * fitSx > maxW ? Math.max(0.55, maxW / widest) : fitSx;
-    if (opts && opts.fitStats) opts.fitStats.push({ kind: 'figure', ratio: fs / baseFs, squeeze, over: widest * squeeze > maxW + 0.5, tall: lines.length * lineH > Math.max(boxH * 1.05, lineH), text: f.translated.slice(0, 40) });
-    if (squeeze < 1) {
+    if (opts && opts.fitStats) {
+      opts.fitStats.push({
+        kind: isRotated ? 'figure-rotated' : 'figure',
+        ratio: fs / baseFs,
+        squeeze,
+        over: widest * squeeze > maxW + 0.5,
+        tall: lines.length * lineH > Math.max(spanH * 1.05, lineH),
+        text: f.translated.slice(0, 40)
+      });
+    }
+
+    if (isRotated) {
       ctx.save();
-      ctx.translate(drawX, 0);
-      ctx.scale(squeeze, 1);
-      lines.forEach((l, i) => ctx.fillText(l, 0, startY + i * lineH));
+      ctx.translate(cx, cy);
+      ctx.rotate((angleDeg * Math.PI) / 180);
+      if (squeeze < 1) ctx.scale(squeeze, 1);
+      const localStartY = -totalH / 2;
+      lines.forEach((l, i) => ctx.fillText(l, 0, localStartY + i * lineH));
       ctx.restore();
     } else {
-      lines.forEach((l, i) => ctx.fillText(l, drawX, startY + i * lineH));
+      const startY = y0 + boxH / 2 - totalH / 2;
+      const half = Math.min(maxW, W - 2) / 2;
+      const drawX = align === 'left' ? Math.max(1, x0) : Math.min(W - 1 - half, Math.max(half + 1, cx));
+      if (squeeze < 1) {
+        ctx.save();
+        ctx.translate(drawX, 0);
+        ctx.scale(squeeze, 1);
+        lines.forEach((l, i) => ctx.fillText(l, 0, startY + i * lineH));
+        ctx.restore();
+      } else {
+        lines.forEach((l, i) => ctx.fillText(l, drawX, startY + i * lineH));
+      }
     }
   }
   return canvas.toDataURL('image/png');

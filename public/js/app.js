@@ -479,10 +479,10 @@ function getTargetFigureUrl(block, originalUrl) {
   return figImgCache.get(figureCacheKey(block)) || originalUrl;
 }
 
-async function warmFigureCache(doc) {
-  if (!doc || !Array.isArray(doc.blocks)) return;
+async function warmFigureCache(doc, concurrency = 4) {
+  if (!doc || !Array.isArray(doc.blocks)) return false;
   const stack = getDocFontStack(doc) || undefined;
-  let changed = false;
+  const jobs = [];
   for (const b of doc.blocks) {
     if (!figureNeedsComposition(b)) continue;
     const key = figureCacheKey(b);
@@ -490,19 +490,30 @@ async function warmFigureCache(doc) {
     const { imageUrl } = getBlockAsset(b, doc.id);
     if (!imageUrl) continue;
     figImgPending.add(key);
-    try {
-      const url = await composeTranslatedFigure(imageUrl, b.figTexts, stack, { tableMode: Boolean(b.isTableImage) });
-      figImgCache.set(key, url);
-      changed = true;
-      document.querySelectorAll('img[data-fig-id]').forEach((img) => {
-        if (img.dataset.figId === b.id) img.src = url;
-      });
-    } catch {
-      // keep original figure if composition fails
-    } finally {
-      figImgPending.delete(key);
-    }
+    jobs.push({ b, key, imageUrl });
   }
+  if (!jobs.length) return false;
+
+  let changed = false;
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < jobs.length) {
+      const { b, key, imageUrl } = jobs[cursor++];
+      try {
+        const url = await composeTranslatedFigure(imageUrl, b.figTexts, stack, { tableMode: Boolean(b.isTableImage) });
+        figImgCache.set(key, url);
+        changed = true;
+        document.querySelectorAll('img[data-fig-id]').forEach((img) => {
+          if (img.dataset.figId === b.id) img.src = url;
+        });
+      } catch {
+        // keep original figure if composition fails
+      } finally {
+        figImgPending.delete(key);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, worker));
   return changed;
 }
 
@@ -2465,61 +2476,77 @@ async function translateBlocksProgressively(blocks, options, onProgress = null) 
     await Promise.all(Array.from({ length: Math.min(2, retryBatches.length) }, () => retryWorker()));
   }
 
-  // Translate the words inside native tables (grid and numbers stay; only the cell text changes)
-  if (options.sourceLang !== options.targetLang && out.some((b) => b.type === 'table')) {
-    if (onProgress) onProgress(totalChunks, totalChunks, total, total, 'Đang dịch nội dung trong các bảng...');
-    try {
-      const withTables = await translateTableCells(out, async (fake) => {
-        const r = await api.translateBlocks({ blocks: fake, ...options, forceRetranslateFromSource: true });
-        return r.blocks;
-      });
-      out.splice(0, out.length, ...withTables);
-    } catch (err) {
-      if (err?.status === 401) throw err;
-    }
-  }
-
-  // Words inside transcribed equations (\text{if}, \text{retro} ...) are translated; symbols and structure stay
-  if (out.some((b) => b.type === 'figure' && b.mathTex)) {
-    try {
-      const withMath = options.sourceLang !== options.targetLang
-        ? await translateMathWords(out, async (fake) => {
-            const r = await api.translateBlocks({ blocks: fake, ...options, forceRetranslateFromSource: true });
-            return r.blocks;
-          })
-        : out;
-      out.splice(0, out.length, ...withMath);
-    } catch (err) {
-      if (err?.status === 401) throw err;
-    }
-  }
-
-  // Translate the text labels inside figures (artwork stays; only labels are replaced)
+  // Parallel multi-threaded stage: run Native Table translation, Math-word translation, and Figure OCR + Label translation CONCURRENTLY!
   const srcById = new Map(blocks.map((b) => [b.id, b]));
-  let withFig = out.map((b) =>
+  const preparedBlocks = out.map((b) =>
     b.type === 'figure' && !b.figTexts && srcById.get(b.id)?.figTexts ? { ...b, figTexts: srcById.get(b.id).figTexts } : b
   );
-  // Raster figures (photos / scans / screenshots): read their pixel text with Gemini Vision OCR
-  if (options.sourceLang !== options.targetLang && withFig.some((b) => b.type === 'figure' && !b.figOcr && !b.figTexts)) {
-    if (onProgress) onProgress(totalChunks, totalChunks, total, total, 'Đang đọc chữ trong ảnh chụp bằng Gemini Vision (OCR)...');
-    try {
-      withFig = await ocrRasterFigures(withFig, (b) => getBlockAsset(b).imageUrl, (url) => api.ocrFigure(url));
-    } catch (err) {
-      if (err?.status === 401) throw err;
+
+  if (options.sourceLang !== options.targetLang && !quotaExhausted) {
+    const hasTables = preparedBlocks.some((b) => b.type === 'table');
+    const hasMath = preparedBlocks.some((b) => b.type === 'figure' && b.mathTex);
+    const hasRasterFigs = preparedBlocks.some((b) => b.type === 'figure' && !b.figOcr && !b.figTexts);
+    const hasFigTexts = preparedBlocks.some((b) => b.type === 'figure' && b.figTexts);
+
+    if ((hasTables || hasMath || hasRasterFigs || hasFigTexts) && onProgress) {
+      onProgress(totalChunks, totalChunks, total, total, 'Đang dịch song song bảng biểu, công thức và chữ trong sơ đồ/hình ảnh...');
     }
+
+    const translateSlice = async (fake) => {
+      const r = await api.translateBlocks({ blocks: fake, ...options, forceRetranslateFromSource: true });
+      return r.blocks;
+    };
+
+    const [tableBlocks, mathBlocks, figBlocks] = await Promise.all([
+      hasTables
+        ? translateTableCells(preparedBlocks, translateSlice, 40, 3).catch((err) => {
+            if (err?.status === 401) throw err;
+            return preparedBlocks;
+          })
+        : Promise.resolve(preparedBlocks),
+      hasMath
+        ? translateMathWords(preparedBlocks, translateSlice).catch((err) => {
+            if (err?.status === 401) throw err;
+            return preparedBlocks;
+          })
+        : Promise.resolve(preparedBlocks),
+      (async () => {
+        let cur = preparedBlocks;
+        if (hasRasterFigs) {
+          try {
+            cur = await ocrRasterFigures(cur, (b) => getBlockAsset(b).imageUrl, (url) => api.ocrFigure(url), 3, 16);
+          } catch (err) {
+            if (err?.status === 401) throw err;
+          }
+        }
+        if (cur.some((b) => b.type === 'figure' && b.figTexts)) {
+          try {
+            cur = await translateFigureTexts(cur, translateSlice, 30, 3);
+          } catch (err) {
+            if (err?.status === 401) throw err;
+          }
+        }
+        return cur;
+      })()
+    ]);
+
+    // Merge parallel table, math, and figure outputs back into each block cleanly by index
+    return preparedBlocks.map((orig, idx) => {
+      let merged = orig;
+      if (orig.type === 'table' && tableBlocks[idx]?.translated) {
+        merged = { ...merged, translated: tableBlocks[idx].translated };
+      }
+      if (orig.type === 'figure') {
+        const m = mathBlocks[idx];
+        const f = figBlocks[idx];
+        if (m?.mathTexTranslated) merged = { ...merged, mathTexTranslated: m.mathTexTranslated };
+        if (f?.figOcr) merged = { ...merged, figOcr: f.figOcr };
+        if (f?.figTexts) merged = { ...merged, figTexts: f.figTexts };
+      }
+      return merged;
+    });
   }
-  if (options.sourceLang !== options.targetLang && withFig.some((b) => b.type === 'figure' && b.figTexts)) {
-    if (onProgress) onProgress(totalChunks, totalChunks, total, total, 'Đang dịch chữ bên trong hình vẽ, sơ đồ...');
-    try {
-      return await translateFigureTexts(withFig, async (fake) => {
-        const r = await api.translateBlocks({ blocks: fake, ...options, forceRetranslateFromSource: true });
-        return r.blocks;
-      });
-    } catch (err) {
-      if (err?.status === 401) throw err;
-    }
-  }
-  return withFig;
+  return preparedBlocks;
 }
 
 /**
@@ -3414,14 +3441,25 @@ async function handleExport(format) {
     const isBilingual = format === 'pdf-bilingual-inplace';
     showToast(
       isBilingual
-        ? 'Đang tạo PDF song ngữ Gốc | Dịch (MuPDF + pdf-lib)...'
-        : 'Đang tạo PDF vector đè chữ trực tiếp lên file gốc (MuPDF + pdf-lib)...',
+        ? 'Đang tạo PDF song ngữ Gốc | Dịch kèm bảng & sơ đồ đã dịch (MuPDF + pdf-lib)...'
+        : 'Đang tạo PDF vector in-place kèm bảng & sơ đồ đã dịch (MuPDF + pdf-lib)...',
       5000
     );
     try {
+      // Compose all translated figures/charts/table-images in parallel (4 workers) before embedding into the PDF
+      await warmFigureCache(state.activeDoc, 4);
+      const translatedFigures = {};
+      for (const b of state.activeDoc.blocks || []) {
+        if (!figureNeedsComposition(b)) continue;
+        const composed = figImgCache.get(figureCacheKey(b));
+        if (composed && typeof composed === 'string' && composed.startsWith('data:image/')) {
+          translatedFigures[b.id] = composed;
+        }
+      }
       const out = await api.exportInPlacePdf(state.activeDoc, {
         bilingual: isBilingual,
-        fontStyle: state.pdfFontOverride || null
+        fontStyle: state.pdfFontOverride || null,
+        translatedFigures
       });
       const url = URL.createObjectURL(out.blob);
       const a = document.createElement('a');

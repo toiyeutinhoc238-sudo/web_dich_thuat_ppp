@@ -478,7 +478,7 @@ export const api = {
           () => localEngine.explainTerm(phrase, domain)
         ),
 
-  exportInPlacePdf: async (doc, { bilingual = false, fontStyle = null } = {}) => {
+  exportInPlacePdf: async (doc, { bilingual = false, fontStyle = null, translatedFigures = null } = {}) => {
     if (useLocalFallback) {
       throw new Error('Xuất PDF vector in-place cần kết nối máy chủ PPP Translate.');
     }
@@ -489,7 +489,14 @@ export const api = {
         method: 'POST',
         credentials: 'same-origin',
         headers,
-        body: JSON.stringify({ docId: doc.id, document: doc, bilingual, fontStyle, ...(pdfBase64 ? { pdfBase64 } : {}) })
+        body: JSON.stringify({
+          docId: doc.id,
+          document: doc,
+          bilingual,
+          fontStyle,
+          ...(translatedFigures && Object.keys(translatedFigures).length ? { translatedFigures } : {}),
+          ...(pdfBase64 ? { pdfBase64 } : {})
+        })
       });
 
     let res = await send();

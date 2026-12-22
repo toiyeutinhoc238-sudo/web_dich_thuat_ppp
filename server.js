@@ -856,7 +856,7 @@ async function handleApi(req, res, pathname) {
     if (!rl.ok) {
       return sendJson(res, 429, { error: 'Bạn xuất PDF quá nhanh. Vui lòng thử lại sau ít phút.', code: 'RATE_LIMITED' }, { 'Retry-After': String(rl.retryAfterSec) });
     }
-    const body = await readRequestBody(req, 22 * 1024 * 1024);
+    const body = await readRequestBody(req, 36 * 1024 * 1024);
     const doc = body.document || {};
     const docId = String(body.docId || doc.id || '').trim();
     let pdfBuf = docId ? await getDocumentPdf(docId, userId) : null;
@@ -868,7 +868,8 @@ async function handleApi(req, res, pathname) {
     }
     const out = await generateInPlaceTranslatedPdf(pdfBuf, doc, {
       bilingual: Boolean(body.bilingual),
-      fontStyle: body.fontStyle || null
+      fontStyle: body.fontStyle || null,
+      translatedFigures: body.translatedFigures || null
     });
     const asciiFallback = out.filename.replace(/[^\x20-\x7E]+/g, '_');
     res.writeHead(200, {

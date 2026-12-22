@@ -12,9 +12,12 @@
  */
 import { loadOrt, ORT_BASE, getLayoutAiMode } from './layout-ai.js';
 
-const MODEL_URL =
+const MODEL_URLS = [
   (typeof window !== 'undefined' && window.PPP_TABLE_MODEL_URL) ||
-  'https://huggingface.co/PaddlePaddle/SLANet_plus_onnx/resolve/main/inference.onnx';
+    'https://huggingface.co/PaddlePaddle/SLANet_plus_onnx/resolve/main/inference.onnx',
+  'https://hf-mirror.com/PaddlePaddle/SLANet_plus_onnx/resolve/main/inference.onnx'
+];
+const MODEL_URL = MODEL_URLS[0];
 const CACHE_NAME = 'ppp-table-model-v1';
 const SIZE = 488;
 const MEAN = [0.485, 0.456, 0.406];
@@ -39,8 +42,21 @@ async function fetchModelBytes() {
   } catch {
     /* Cache API unavailable (private mode): download every time */
   }
-  const res = await fetch(MODEL_URL);
-  if (!res.ok) throw new Error(`table model download failed (${res.status})`);
+  let res = null;
+  let lastErr = null;
+  for (const url of MODEL_URLS) {
+    try {
+      const r = await fetch(url);
+      if (r.ok) {
+        res = r;
+        break;
+      }
+      lastErr = new Error(`table model download failed (${r.status})`);
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  if (!res) throw lastErr || new Error('table model download failed');
   const buf = await res.arrayBuffer();
   try {
     if (cache) await cache.put(MODEL_URL, new Response(buf.slice(0), { headers: { 'Content-Type': 'application/octet-stream' } }));
