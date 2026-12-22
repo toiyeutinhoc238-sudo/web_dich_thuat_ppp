@@ -24,3 +24,6 @@ Rebuild with scripts/build-examples-cjk.js.
 
 public/js/lang-names.mjs (not a word list)
 Language names from Unicode CLDR (https://github.com/unicode-org/cldr-json), Unicode License v3. Rebuild with scripts/build-lang-names.js.
+
+lemmas-en.json, lemmas-ko.json
+Inflected form -> base form tables derived from Wiktionary through kaikki.org (CC BY-SA 4.0), as above. Rebuild with scripts/build-lemmas.js.

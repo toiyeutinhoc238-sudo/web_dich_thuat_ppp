@@ -26,6 +26,17 @@ function load(pair) {
 
 const base = (c) => String(c || '').toLowerCase().split('-')[0];
 
+const lemmaLists = new Map();
+/** Base form of an inflected word (went -> go, 갔다 -> 가다) from the bundled table; '' when the word is not a known inflected form. English and Korean. */
+export async function offlineLemma(word, lang) {
+  const l = base(lang);
+  if (l !== 'en' && l !== 'ko') return '';
+  if (!lemmaLists.has(l)) lemmaLists.set(l, readList(`lemmas-${l}.json`).catch(() => null));
+  const list = await lemmaLists.get(l);
+  const w = l === 'en' ? String(word || '').trim().toLowerCase() : String(word || '').trim();
+  return list && Object.prototype.hasOwnProperty.call(list, w) ? String(list[w]) : '';
+}
+
 /** Translations of one word (en -> vi or vi -> en) from the bundled list; [] when unsupported, unknown or unavailable. */
 export async function offlineTranslations(word, sourceLang, targetLang, max = 6) {
   const sl = base(sourceLang);
@@ -35,7 +46,10 @@ export async function offlineTranslations(word, sourceLang, targetLang, max = 6)
   const list = await load(pair);
   if (!list) return [];
   const w = String(word || '').trim().toLowerCase().replace(/\s+/g, ' ');
-  return (Object.prototype.hasOwnProperty.call(list, w) ? list[w] : []).slice(0, max);
+  if (Object.prototype.hasOwnProperty.call(list, w)) return list[w].slice(0, max);
+  // not listed as such: try the base form of an inflected word (went -> go)
+  const lemma = await offlineLemma(String(word || '').trim(), sl);
+  return lemma && Object.prototype.hasOwnProperty.call(list, lemma) ? list[lemma].slice(0, max) : [];
 }
 
 const readings = new Map();
