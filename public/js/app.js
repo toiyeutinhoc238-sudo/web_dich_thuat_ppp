@@ -2485,7 +2485,83 @@ async function translateScannedPdf(file, pdfData) {
   };
 }
 
+/**
+ * A paragraph that runs from one column / page into the next is stored as two blocks (`joinNext`): translate the two as ONE paragraph
+ * (a sentence cut in the middle translates badly), then hand each block its own part of the translation.
+ */
+function joinSplitParagraphs(blocks) {
+  const byId = new Map(blocks.map((b) => [b.id, b]));
+  const joined = new Map(); // head id -> tail block
+  for (const b of blocks) {
+    const tail = b.joinNext ? byId.get(b.joinNext) : null;
+    if (tail && typeof b.source === 'string' && typeof tail.source === 'string' && !joined.has(b.id) && ![...joined.values()].includes(tail)) joined.set(b.id, tail);
+  }
+  if (!joined.size) return { blocks, expand: (x) => x };
+  const tails = new Set(joined.values());
+  const merged = blocks
+    .filter((b) => !tails.has(b))
+    .map((b) => {
+      const t = joined.get(b.id);
+      if (!t) return b;
+      // keep a hyphenated word break ("trans-" + "lation") in one piece
+      const src = /[A-Za-zÀ-ỹ]-$/.test(b.source) ? b.source.slice(0, -1) + t.source.trim() : `${b.source.trim()} ${t.source.trim()}`;
+      return { ...b, source: src, translated: undefined, _lenA: b.source.trim().length, _lenB: t.source.trim().length };
+    });
+  const splitText = (text, lenA, lenB) => {
+    const T = String(text || '');
+    if (!T.trim()) return ['', ''];
+    const target = (T.length * lenA) / Math.max(1, lenA + lenB);
+    let best = -1;
+    let bestD = Infinity;
+    for (let i = 1; i < T.length - 1; i++) {
+      if (T[i] !== ' ') continue;
+      // never cut inside a protected ⟦…⟧ token or a **bold** / *italic* run
+      const before = T.slice(0, i);
+      if ((before.match(/⟦/g) || []).length !== (before.match(/⟧/g) || []).length) continue;
+      if ((before.match(/\*/g) || []).length % 2) continue;
+      const d = Math.abs(i - target) - (/[.!?;:,]$/.test(before) ? 6 : 0);
+      if (d < bestD) { bestD = d; best = i; }
+    }
+    if (best < 0) return [T, ''];
+    return [T.slice(0, best).trim(), T.slice(best + 1).trim()];
+  };
+  const expand = (arr) => {
+    const out = [];
+    const reorder = (list) => {
+      const m = new Map(list.map((x) => [x.id, x]));
+      return blocks.map((o) => m.get(o.id) || o);
+    };
+    for (const b of arr) {
+      if (!b || !joined.has(b.id)) {
+        out.push(b);
+        continue;
+      }
+      const tail = joined.get(b.id);
+      const { _lenA, _lenB, ...head } = b;
+      const done = typeof b.translated === 'string' && b.translated.trim() && b.translated !== b.source;
+      if (!done) {
+        out.push({ ...head, source: blocks.find((x) => x.id === b.id).source }, tail);
+        continue;
+      }
+      const [pa, pb] = splitText(b.translated, _lenA || 1, _lenB || 1);
+      const orig = blocks.find((x) => x.id === b.id);
+      out.push({ ...head, source: orig.source, translated: pa }, { ...tail, translated: pb, edited: false });
+    }
+    return reorder(out);
+  };
+  return { blocks: merged, expand };
+}
+
 async function translateBlocksProgressively(blocks, options, onProgress = null) {
+  const { blocks: merged, expand } = joinSplitParagraphs(blocks);
+  if (merged === blocks) return translateBlocksCore(blocks, options, onProgress);
+  const userChunk = options && typeof options.onChunkUpdate === 'function' ? options.onChunkUpdate : null;
+  const opts = { ...options, ...(userChunk ? { onChunkUpdate: (arr, done, total) => userChunk(expand(arr), done, total) } : {}) };
+  const res = await translateBlocksCore(merged, opts, onProgress);
+  return expand(res);
+}
+
+async function translateBlocksCore(blocks, options, onProgress = null) {
   // Always honor the Reflection (Andrew Ng 3-step self-critique) toggle unless explicitly overridden
   options = { reflection: Boolean(els.reflectionToggle?.checked), ...options };
   const signal = options.signal || null;

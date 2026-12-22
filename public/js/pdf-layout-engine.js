@@ -4358,9 +4358,42 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
 /**
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
+/**
+ * A paragraph that runs from the bottom of one column (or page) to the top of the next is stored as two blocks (their positions must stay
+ * separate for the layout-preserving exports). Link them (`joinNext` on the first) so the translator reads them as ONE paragraph.
+ */
+function linkSplitParagraphs(blocks) {
+  const END_RE = /[.!?…:;。！？”"')\]]\s*$/;
+  const skip = new Set(['affiliation', 'note-line', 'caption', 'figure', 'table']);
+  const taken = new Set();
+  for (let i = 0; i < blocks.length; i++) {
+    const a = blocks[i];
+    const la = a.pdfLayout;
+    if (a.type !== 'paragraph' || typeof a.source !== 'string' || !la || a.source.length < 40 || END_RE.test(a.source) || /^\s*\[\d+\]/.test(a.source)) continue;
+    // it must be the last line of text of its column
+    if (blocks.some((o) => o !== a && o.pdfLayout && o.pdfLayout.page === la.page && (o.pdfLayout.colIndex ?? -1) === (la.colIndex ?? -1) && o.pdfLayout.yPct > la.yPct + 0.5 && ['paragraph', 'heading', 'bullet', 'reference'].includes(o.type))) continue;
+    for (let j = i + 1; j < Math.min(blocks.length, i + 5); j++) {
+      const b = blocks[j];
+      if (b.type === 'paragraph' && typeof b.source === 'string' && b.pdfLayout) {
+        const lb = b.pdfLayout;
+        const nextCol = lb.page === la.page && (lb.colIndex ?? -1) > (la.colIndex ?? -1) && la.colIndex >= 0;
+        const nextPage = lb.page === la.page + 1;
+        // the continuation is the first line of text of its column (figures / footnotes may sit above it)
+        const topOfColumn = !blocks.some((o) => o !== b && o.pdfLayout && o.pdfLayout.page === lb.page && (o.pdfLayout.colIndex ?? -1) === (lb.colIndex ?? -1) && o.pdfLayout.yPct < lb.yPct - 0.5 && ['paragraph', 'heading', 'bullet', 'reference'].includes(o.type));
+        if (!taken.has(b.id) && (nextCol || nextPage) && topOfColumn && !lb.hasIndent && /^\p{Ll}/u.test(b.source.trim())) {
+          a.joinNext = b.id;
+          taken.add(b.id);
+        }
+        break;
+      }
+      if (!skip.has(b.type)) break;
+    }
+  }
+}
+
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
 const INK_BOLD_RATIO = 1.22;
-export const EXTRACT_VERSION = 35;
+export const EXTRACT_VERSION = 36;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();
@@ -4553,6 +4586,7 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
     }
     for (let i = allBlocks.length - 1; i >= 0; i--) if (furniture.removeIds.has(allBlocks[i].id)) allBlocks.splice(i, 1);
   }
+  linkSplitParagraphs(allBlocks);
 
   const docFontStyle = serifChars > sansChars * 1.15 ? 'serif' : 'sans';
   // Dominant REAL font family of the source (e.g. Times New Roman) so the translation keeps the same typeface
