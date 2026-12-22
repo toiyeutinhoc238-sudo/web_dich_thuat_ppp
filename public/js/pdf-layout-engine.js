@@ -474,11 +474,11 @@ function isTableTrustworthy(src) {
   return true;
 }
 
-function detectTableGrid(pagePixels, canvasW, canvasH, region) {
+function detectTableGrid(pagePixels, canvasW, canvasH, region, extraTop = 26) {
   // Scan full page width horizontally so short rightmost cells never miss the table's right border
   const scanX0 = 14;
   const scanX1 = canvasW - 15;
-  const y0 = Math.max(0, Math.floor(region.y - 26));
+  const y0 = Math.max(0, Math.floor(region.y - extraTop));
   const y1 = Math.min(canvasH - 1, Math.ceil(region.bottom + 28));
   const minLineSpan = Math.max(160, canvasW * 0.38);
 
@@ -1337,7 +1337,7 @@ function resolveRealFontMeta(page, item, styleObj = {}) {
     /times|cambria|georgia|garamond|palatino|charter|cmr|computer\s?modern|nimbus\s?rom|mincho|baskerville|book\s?antiqua/i.test(realName);
 
   const isSerif = !isMono && explicitlySerif && !explicitlySans;
-  return { isBold, isItalic, isMono, isSerif, family: mapToSafeFontFamily(realName, styleFamily) };
+  return { isBold, isItalic, isMono, isSerif, realName, family: mapToSafeFontFamily(realName, styleFamily) };
 }
 
 /**
@@ -1373,7 +1373,7 @@ const BULLET_GLYPH_RE = /^[•●▪▫◦‣⁃■□▸▹►◆◇➢�
 const BULLET_LINE_RE = /^([•●▪▫◦‣⁃■□▸▹►◆◇➢➤➔»¾]\s*|[-–—*]\s+|[-–—](?=[A-ZÀ-Ỹ][a-zà-ỹ])|\([a-z0-9]+\)\s+)/;
 const NUMBERED_STEP_RE = /^\d{1,2}\.\s+[A-ZÀ-Ỹ]/;
 const REF_TAG_ONLY_RE = /^(?:\[\d{1,3}\]\.?|\d{1,3}\.)$/;
-const REF_HEADING_RE = /^(\d+(\.\d+)*\.?\s*)?(References|Bibliography|Works\s+Cited|Reference\s+List|Tài\s+liệu\s+tham\s+khảo|参\s*考\s*文\s*献)\s*$/i;
+const REF_HEADING_RE = /^(\d+(\.\d+)*\.?\s*)?(References|Bibliography|Works\s+Cited|Reference\s+List|Tài\s+liệu\s+tham\s+khảo|参\s*考\s*文\s*献)\s*[:：]?\s*$/i;
 const ENDNOTES_HEADING_RE = /^(Endnotes|Notes|Footnotes|Appendix|Appendices|Phụ\s+lục|Chú\s+thích)\b/i;
 const REF_START_RE = /^(\[\d{1,3}\]\.?\s+|\d{1,3}\.\s+[A-ZÀ-Ỹ]|[A-ZÀ-Ỹ][A-Za-zÀ-ỹ'’\-]+,\s+[A-Z]\.|[-—–]{2,}\.\s*\d{4})/;
 const FIG_CAPTION_RE = /^(?:(?:Figure|Fig\.?|Chart|Diagram|Hình)\s+\d+(?:\.\d+)*|图\s*\d+)(?:\s*[.:：\-–—]|\s+(?=[A-ZÀ-Ỹ0-9“"(\u3400-\u9fff])|$)/;
@@ -1654,8 +1654,57 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       width,
       height,
       fontSize,
+      fontName: item.fontName,
       ...fontMeta
     });
+  }
+
+  // Fonts with scrambled names ("FEFF1407CDC") carry no bold flag: a heavier font prints visibly more ink than the body font of the same page
+  {
+    const scrambled = (n) => /^[0-9A-F]{7,}$/i.test(String(n || '').replace(/^[A-Z]{6}\+/, ''));
+    const byFont = new Map();
+    for (const it of rawItems) {
+      if (!it.fontName || it.isBulletGlyph || it.str.trim().length < 3) continue;
+      const x0 = Math.max(0, Math.floor(it.x)), x1 = Math.min(pageW, Math.ceil(it.right));
+      const y0 = Math.max(0, Math.floor(it.y + it.fontSize * 0.15)), y1 = Math.min(pageH, Math.ceil(it.y + it.fontSize * 1.0));
+      if (x1 - x0 < 6 || y1 - y0 < 4) continue;
+      let dark = 0, tot = 0;
+      for (let yy = y0; yy < y1; yy++) {
+        for (let xx = x0; xx < x1; xx++) {
+          const p = (yy * pageW + xx) * 4;
+          if ((pagePixels[p] + pagePixels[p + 1] + pagePixels[p + 2]) / 3 < 150) dark++;
+          tot++;
+        }
+      }
+      // slant: do strokes line up better when the row k lines higher is moved to the right? (italic leans right going up)
+      const k = Math.max(3, Math.round(it.fontSize * 0.22)), sh = Math.max(1, Math.round(k * 0.21));
+      let a0 = 0, a1 = 0;
+      for (let yy = y0; yy + k < y1; yy += 1) {
+        for (let xx = x0 + sh; xx < x1 - sh; xx++) {
+          const p = ((yy + k) * pageW + xx) * 4;
+          if ((pagePixels[p] + pagePixels[p + 1] + pagePixels[p + 2]) / 3 >= 150) continue;
+          const q0 = (yy * pageW + xx) * 4, q1 = (yy * pageW + xx + sh) * 4;
+          if ((pagePixels[q0] + pagePixels[q0 + 1] + pagePixels[q0 + 2]) / 3 < 150) a0++;
+          if ((pagePixels[q1] + pagePixels[q1 + 1] + pagePixels[q1 + 2]) / 3 < 150) a1++;
+        }
+      }
+      const g = byFont.get(it.fontName) || { dark: 0, tot: 0, chars: 0, a0: 0, a1: 0, scr: scrambled(it.realName), bold: it.isBold, italic: it.isItalic };
+      g.dark += dark; g.tot += tot; g.chars += it.str.trim().length; g.a0 += a0; g.a1 += a1;
+      byFont.set(it.fontName, g);
+    }
+    let body = null;
+    for (const g of byFont.values()) if (!body || g.chars > body.chars) body = g;
+    if (body && body.chars >= 120 && body.tot > 0) {
+      const bodyDensity = body.dark / body.tot;
+      const bodySlant = body.a1 / Math.max(1, body.a0);
+      for (const [fn, g] of byFont) {
+        if (!g.scr || g.bold || g === body || g.chars < 6 || !g.tot) continue;
+        const slant = g.a1 / Math.max(1, g.a0);
+        const isB = g.dark / g.tot >= bodyDensity * INK_BOLD_RATIO;
+        const isI = !g.italic && slant >= 1.0 && slant >= bodySlant * 1.6;
+        if (isB || isI) for (const it of rawItems) if (it.fontName === fn) { if (isB) it.isBold = true; if (isI) it.isItalic = true; }
+      }
+    }
   }
 
   // Pre-scan vertically-scoped white-space channels across arbitrary N columns so Step 1 NEVER merges text across ANY column gutter!
@@ -2570,7 +2619,20 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
   const rejectedTableRegions = []; // reconstructed grids that looked unreliable: kept as pixel-exact images instead
 
   for (const grp of tableGroups) {
-    const { rowLines, colLines } = detectTableGrid(pagePixels, pageW, pageH, grp);
+    let { rowLines, colLines } = detectTableGrid(pagePixels, pageW, pageH, grp);
+    // A centred header row ("Tiêu chí | GitHub Copilot | ...") has no cell border near its text, so it was not counted as part of the group:
+    // when the grid has one more rule just above the rows we found, that rule is the table's real top edge
+    if (rowLines.length >= 3) {
+      const wide = detectTableGrid(pagePixels, pageW, pageH, grp, Math.max(80, pageH * 0.045));
+      const firstRule = rowLines[0];
+      const above = wide.rowLines.filter((y) => y < firstRule - 8);
+      const topRule = above.length ? above[above.length - 1] : null;
+      if (topRule !== null && firstRule - topRule <= Math.max(80, pageH * 0.045)) {
+        const hasText = cleanLines.some((ln) => ln.y + ln.height * 0.5 > topRule && ln.y + ln.height * 0.5 < firstRule && ln.text.trim());
+        const captionBetween = cleanLines.some((ln) => ln.bottom > topRule && ln.y < firstRule && TABLE_CAPTION_RE.test(ln.text));
+        if (hasText && !captionBetween) rowLines = [topRule, ...rowLines];
+      }
+    }
     if (rowLines.length >= 3 && colLines.length >= 3) {
       const numRows = rowLines.length - 1;
       const numCols = colLines.length - 1;
@@ -3579,7 +3641,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         prev.text.length < 140 &&
         /^\d+(?:\.\d+)*\.?\s+/.test(prev.text) &&
         !/^\d+(?:\.\d+)*\.?\s+/.test(ln.text) &&
-        ln.x >= prev.firstLineX - 4 &&
+        // an indented heading wraps back to the column's left edge ("2.1.1. Từ tự động hóa cơ bản đến hệ" / "thống thông minh")
+        ln.x >= Math.min(prev.firstLineX, prevBodyLeft) - Math.max(4, prev.fontSize * 3.2) &&
         ln.x - prev.firstLineX <= prev.fontSize * 4.8;
 
       const isHangingStepCont =
@@ -4296,7 +4359,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
-export const EXTRACT_VERSION = 34;
+const INK_BOLD_RATIO = 1.22;
+export const EXTRACT_VERSION = 35;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();
