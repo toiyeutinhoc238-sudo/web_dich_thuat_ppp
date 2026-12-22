@@ -229,16 +229,21 @@ function readRequestBody(req, maxBytes = 15 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
+    let tooLarge = false;
     req.on('data', (chunk) => {
       size += chunk.length;
       if (size > maxBytes) {
-        reject(new Error('Payload too large'));
-        req.destroy();
+        tooLarge = true;
+        chunks.length = 0;
         return;
       }
       chunks.push(chunk);
     });
     req.on('end', () => {
+      if (tooLarge) {
+        reject(Object.assign(new Error('Dữ liệu gửi lên quá lớn (vượt ' + Math.round(maxBytes / 1048576) + ' MB). Hãy thử lại với tài liệu nhỏ hơn.'), { statusCode: 413 }));
+        return;
+      }
       try {
         const raw = Buffer.concat(chunks).toString('utf8');
         resolve(raw ? JSON.parse(raw) : {});
@@ -959,7 +964,7 @@ const server = http.createServer(async (req, res) => {
       serveStatic(req, res, urlObj.pathname);
     }
   } catch (err) {
-    sendJson(res, 500, { error: err.message || 'Internal Server Error' });
+    sendJson(res, err?.statusCode >= 400 && err.statusCode < 500 ? err.statusCode : 500, { error: err.message || 'Internal Server Error' });
   }
 });
 
