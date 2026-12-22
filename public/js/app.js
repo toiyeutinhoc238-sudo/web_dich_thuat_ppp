@@ -2519,17 +2519,23 @@ function joinSplitParagraphs(blocks) {
     const target = (T.length * lenA) / Math.max(1, lenA + lenB);
     let best = -1;
     let bestD = Infinity;
+    // Chinese / Japanese / Thai have no spaces between words: cut between any two characters that are not inside a Latin word, number or [n] citation
+    const noSpaces = (T.match(/ /g) || []).length < T.length / 30;
+    const WORDCH = /[A-Za-z0-9\[\]+#.\-–_/%]/;
     for (let i = 1; i < T.length - 1; i++) {
-      if (T[i] !== ' ') continue;
+      if (noSpaces) {
+        if (WORDCH.test(T[i - 1]) && WORDCH.test(T[i])) continue;
+        if (/[，。；：！？、）」』》”’,.;:!?)]/.test(T[i])) continue; // closing punctuation never starts a part
+      } else if (T[i] !== ' ') continue;
       // never cut inside a protected ⟦…⟧ token or a **bold** / *italic* run
       const before = T.slice(0, i);
       if ((before.match(/⟦/g) || []).length !== (before.match(/⟧/g) || []).length) continue;
       if ((before.match(/\*/g) || []).length % 2) continue;
-      const d = Math.abs(i - target) - (/[.!?;:,]$/.test(before) ? 6 : 0);
+      const d = Math.abs(i - target) - (/[.!?;:,，。；：！？、]$/.test(before) ? 6 : 0);
       if (d < bestD) { bestD = d; best = i; }
     }
     if (best < 0) return [T, ''];
-    return [T.slice(0, best).trim(), T.slice(best + 1).trim()];
+    return noSpaces ? [T.slice(0, best).trim(), T.slice(best).trim()] : [T.slice(0, best).trim(), T.slice(best + 1).trim()];
   };
   const expand = (arr) => {
     const out = [];
