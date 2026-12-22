@@ -345,6 +345,33 @@ function extractProtectedTokens(text) {
   };
 }
 
+/** Digits of other scripts (Arabic-Indic, Devanagari, Bengali, Thai, full-width, Chinese 〇一二三…) and full-width brackets/commas as plain ASCII, so a number or [n] citation written natively still matches the source. */
+function asciiDigits(text) {
+  const zero = [0x0660, 0x06f0, 0x0966, 0x09e6, 0x0e50, 0xff10];
+  let t = String(text || '').replace(/[\u0660-\u0669\u06f0-\u06f9\u0966-\u096f\u09e6-\u09ef\u0e50-\u0e59\uff10-\uff19]/g, (c) => {
+    const cp = c.codePointAt(0);
+    const z = zero.find((b) => cp >= b && cp <= b + 9);
+    return String(cp - z);
+  });
+  // a run of Chinese digit characters (二〇二五年) read digit by digit; only runs of 3+ so that 一 / 二 in prose stay words
+  const CN = '〇一二三四五六七八九';
+  t = t.replace(/[〇一二三四五六七八九]{3,}/g, (m) => [...m].map((c) => CN.indexOf(c)).join(''));
+  return t.replace(/[［【]/g, '[').replace(/[］】]/g, ']').replace(/[，、]/g, ',');
+}
+/** Numbers cited by the citation markers of a text: "[11]", "[11, 12]", "[11–13]" -> 11, 12, 13. */
+function citedNumbers(text) {
+  const out = new Set();
+  for (const m of String(text || '').matchAll(/\[(\d+(?:\s*[,–—-]\s*\d+)*)\]/g)) {
+    const parts = m[1].split(/\s*,\s*/);
+    for (const p of parts) {
+      const r2 = /^(\d+)\s*[–—-]\s*(\d+)$/.exec(p);
+      if (r2 && Number(r2[2]) - Number(r2[1]) < 50) for (let i = Number(r2[1]); i <= Number(r2[2]); i++) out.add(i);
+      else for (const q of p.split(/\s*[–—-]\s*/)) if (/^\d+$/.test(q)) out.add(Number(q));
+    }
+  }
+  return out;
+}
+
 export function runQualityAudit(doc, glossary = []) {
   const blocks = doc?.blocks || [];
   const issues = [];
@@ -363,6 +390,7 @@ export function runQualityAudit(doc, glossary = []) {
     }
     const src = String(block.source || '');
     const trg = String(block.translated || '');
+    const trgAscii = asciiDigits(trg);
     if (!src.trim()) return;
 
     // 1. LaTeX Math & Citation Integrity
@@ -394,7 +422,14 @@ export function runQualityAudit(doc, glossary = []) {
 
     if (srcProt.cites.length > 0) {
       totalChecks++;
-      const missingCites = srcProt.cites.filter((c) => !trg.includes(c));
+      // [11] also counts as present when written [11, 12], [11–13], 【11】 or with native digits
+      const trgCited = citedNumbers(trgAscii);
+      const missingCites = srcProt.cites.filter((c) => {
+        if (trg.includes(c)) return false;
+        if (!c.startsWith('[')) return true;
+        const need = citedNumbers(c);
+        return ![...need].every((n) => trgCited.has(n));
+      });
       if (missingCites.length > 0) {
         issues.push({
           blockId: block.id,
@@ -412,8 +447,8 @@ export function runQualityAudit(doc, glossary = []) {
     const srcNums = extractNumbers(src);
     if (srcNums.length > 0 && block.type === 'paragraph') {
       totalChecks++;
-      const trgKeys = new Set((trg.match(/\d+(?:[.,]\d+)*/g) || []).flatMap((x) => [numKey(x), x.replace(/[.,]/g, '')]));
-      const missingNums = srcNums.filter((n) => !numberAppears(n, trgKeys, trg));
+      const trgKeys = new Set((trgAscii.match(/\d+(?:[.,]\d+)*/g) || []).flatMap((x) => [numKey(x), x.replace(/[.,]/g, '')]));
+      const missingNums = srcNums.filter((n) => !numberAppears(n, trgKeys, trgAscii));
       if (missingNums.length > 0) {
         issues.push({
           blockId: block.id,
