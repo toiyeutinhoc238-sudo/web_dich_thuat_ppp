@@ -39,17 +39,27 @@ function latexToTypstMath(tex) {
     .trim();
 }
 
-/** Convert academic text containing $...$ inline LaTeX into valid Typst markup */
+/** Convert academic text containing $...$ inline LaTeX and **bold** / *italic* into valid Typst markup */
 function formatRichTypst(text) {
   const s = String(text || '').trim();
-  const parts = s.split(/(\$\$[\s\S]+?\$\$|\$[^$\n]+?\$)/g);
+  const parts = s.split(/(\$\$[\s\S]+?\$\$|\$[^$\n]+?\$|\*\*\*(?=\S)[^*\n]*?\S\*\*\*|\*\*(?=\S)[^*\n]*?\S\*\*|(?<![*\w])\*(?=[^\s*])[^*\n]*?[^\s*]\*(?![*\w]))/g);
   return parts
     .map((p) => {
+      if (!p) return '';
       if (p.startsWith('$$') && p.endsWith('$$')) {
         return `\n$ ${latexToTypstMath(p.slice(2, -2))} $\n`;
       }
       if (p.startsWith('$') && p.endsWith('$')) {
         return `$${latexToTypstMath(p.slice(1, -1))}$`;
+      }
+      if (p.startsWith('***') && p.endsWith('***')) {
+        return `#strong[#emph[${escapeTypstText(p.slice(3, -3))}]]`;
+      }
+      if (p.startsWith('**') && p.endsWith('**')) {
+        return `#strong[${escapeTypstText(p.slice(2, -2))}]`;
+      }
+      if (p.startsWith('*') && p.endsWith('*') && p.length > 2) {
+        return `#emph[${escapeTypstText(p.slice(1, -1))}]`;
       }
       return escapeTypstText(p);
     })

@@ -1095,6 +1095,10 @@ function renderWorkspacePanes() {
    ========================================================================== */
 function formatLeadInRichText(text, glossary = [], highlightGlossary = true) {
   const s = String(text || '').trim();
+  // If the text already carries explicit inline bold/italic markup at the start, respect the exact original styling
+  if (/^\*{2,3}/.test(s)) {
+    return renderRichAcademicText(s, glossary, highlightGlossary);
+  }
   // Bold concise lead-in labels before ':' (e.g. "Ánh xạ trực tiếp: ...", "Tài trợ: ...", "Tác giả liên hệ: ...")
   const colonIdx = s.indexOf(':');
   if (colonIdx > 1 && colonIdx <= 68 && !/^https?$/i.test(s.slice(0, colonIdx))) {
@@ -1291,7 +1295,8 @@ function buildPaperBlockInnerHtml(block, glossary = [], highlightGlossary = true
     return `<div class="paper-info-bar">${renderRichAcademicText(val, glossary, highlightGlossary)}</div>`;
   }
   if (block.type === 'heading') {
-    return `<h2 class="paper-heading">${renderRichAcademicText(val, glossary, highlightGlossary)}</h2>`;
+    const hStyle = block.pdfLayout?.isItalic && !block.pdfLayout?.isBold ? ' style="font-style:italic;font-weight:600;"' : block.pdfLayout?.isItalic ? ' style="font-style:italic;"' : '';
+    return `<h2 class="paper-heading"${hStyle}>${renderRichAcademicText(val, glossary, highlightGlossary)}</h2>`;
   }
   if (block.type === 'caption') {
     return `<div class="paper-caption">${renderRichAcademicText(val, glossary, highlightGlossary)}</div>`;
@@ -1316,7 +1321,15 @@ function buildPaperBlockInnerHtml(block, glossary = [], highlightGlossary = true
     return `<p class="paper-paragraph">${diff.html}</p>`;
   }
   const indented = block.pdfLayout?.hasIndent ? 'indented' : '';
-  return `<p class="paper-paragraph ${indented}">${renderRichAcademicText(val, glossary, highlightGlossary)}</p>`;
+  const hasInlineStar = typeof val === 'string' && /\*/.test(val);
+  const pStyle = !hasInlineStar && block.pdfLayout?.isItalic && block.pdfLayout?.isBold
+    ? ' style="font-weight:700;font-style:italic;"'
+    : !hasInlineStar && block.pdfLayout?.isBold
+      ? ' style="font-weight:700;"'
+      : !hasInlineStar && block.pdfLayout?.isItalic
+        ? ' style="font-style:italic;"'
+        : '';
+  return `<p class="paper-paragraph ${indented}"${pStyle}>${renderRichAcademicText(val, glossary, highlightGlossary)}</p>`;
 }
 
 /** Resolve deterministic column index (-1 for full-width, 0..N-1 for column N) */

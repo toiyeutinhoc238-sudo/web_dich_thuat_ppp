@@ -182,7 +182,7 @@ const DROP_WITH_ARG = [
   'pagecolor', 'setcounter', 'addcontentsline', 'markboth', 'markright', 'stepcounter'
 ];
 const UNWRAP = [
-  'textbf', 'textit', 'emph', 'textsc', 'texttt', 'textsf', 'textrm', 'textnormal', 'underline', 'mbox', 'hbox', 'textsl', 'uppercase',
+  'textsc', 'texttt', 'textsf', 'textrm', 'textnormal', 'underline', 'mbox', 'hbox', 'uppercase',
   'lowercase', 'MakeUppercase', 'MakeLowercase', 'textup', 'textmd', 'acr', 'ac', 'acrshort', 'acf', 'sloppy', 'boldsymbol_', 'bf', 'it',
   'textsuperscript', 'textsubscript', 'underbar', 'xspace', 'sout', 'uline', 'hl', 'mathbf_'
 ];
@@ -243,8 +243,18 @@ function makeInlineCleaner(ctx) {
     s = replaceCommand(s, 'colorbox', 2, (a) => a[1]);
     for (const name of DROP_WITH_ARG) s = replaceCommand(s, name, 1, () => '');
     s = s.replace(/\\includegraphics\s*(\[[^\]]*\])?\s*\{[^}]*\}/g, '');
+    const wrapEmph = (txt, marker) => {
+      const m = String(txt || '').match(/^(\s*)([\s\S]*?)(\s*)$/);
+      return m && m[2] ? `${m[1]}${marker}${m[2]}${marker}${m[3]}` : txt;
+    };
+    s = replaceCommand(s, 'textbf', 1, (a) => wrapEmph(a[0], '**'));
+    s = replaceCommand(s, 'textit', 1, (a) => wrapEmph(a[0], '*'));
+    s = replaceCommand(s, 'emph', 1, (a) => wrapEmph(a[0], '*'));
+    s = replaceCommand(s, 'textsl', 1, (a) => wrapEmph(a[0], '*'));
     for (const name of UNWRAP) s = replaceCommand(s, name, 1, (a) => a[0]);
-    s = s.replace(/\{\\(?:bf|it|em|sc|tt|sf|rm|sl|bfseries|itshape|scshape|ttfamily|sffamily|rmfamily|slshape|mdseries|upshape)\s+([^{}]*)\}/g, '$1');
+    s = s.replace(/\{\\(?:bf|bfseries)\s+([^{}]*)\}/g, (_, t) => wrapEmph(t, '**'));
+    s = s.replace(/\{\\(?:it|em|itshape|sl|slshape)\s+([^{}]*)\}/g, (_, t) => wrapEmph(t, '*'));
+    s = s.replace(/\{\\(?:sc|tt|sf|rm|scshape|ttfamily|sffamily|rmfamily|mdseries|upshape)\s+([^{}]*)\}/g, '$1');
     s = fixAccents(s);
     s = s.replace(/\\\\(\[[^\]]*\])?/g, ' ').replace(/\\(?:newline|quad|qquad|enspace|;|,|:|!|\s)/g, ' ').replace(/\\-/g, '');
     s = s.replace(/``/g, '“').replace(/''/g, '”').replace(/---/g, '—').replace(/--/g, '–').replace(/~/g, ' ');

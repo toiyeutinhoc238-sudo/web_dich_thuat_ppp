@@ -144,10 +144,41 @@ export async function extractDocxFile(file) {
   const xmlDoc = parser.parseFromString(xmlText, 'application/xml');
   const paragraphs = [...xmlDoc.getElementsByTagName('w:p')];
 
+  const isPropOn = (rPr, tagName) => {
+    if (!rPr) return false;
+    const el = rPr.getElementsByTagName(tagName)[0];
+    if (!el) return false;
+    const val = (el.getAttribute('w:val') || '').toLowerCase();
+    return val !== '0' && val !== 'false' && val !== 'none';
+  };
+
   const lines = paragraphs
     .map((p) => {
-      const texts = [...p.getElementsByTagName('w:t')].map((t) => t.textContent || '');
-      return texts.join('').trim();
+      const runs = [...p.getElementsByTagName('w:r')];
+      if (!runs.length) return '';
+      const groups = [];
+      for (const r of runs) {
+        const txt = [...r.getElementsByTagName('w:t')].map((t) => t.textContent || '').join('');
+        if (!txt) continue;
+        const rPr = r.getElementsByTagName('w:rPr')[0];
+        const b = isPropOn(rPr, 'w:b');
+        const it = isPropOn(rPr, 'w:i');
+        const style = b && it ? 'bi' : b ? 'b' : it ? 'i' : 'n';
+        const last = groups[groups.length - 1];
+        if (last && last.style === style) last.text += txt;
+        else groups.push({ style, text: txt });
+      }
+      const hasPlain = groups.some((g) => g.style === 'n' && /\S/.test(g.text));
+      return groups
+        .map((g) => {
+          if (g.style === 'n' || !hasPlain) return g.text;
+          const m = g.text.match(/^(\s*)([\s\S]*?)(\s*)$/);
+          if (!m || !m[2]) return g.text;
+          const mk = g.style === 'bi' ? '***' : g.style === 'b' ? '**' : '*';
+          return `${m[1]}${mk}${m[2]}${mk}${m[3]}`;
+        })
+        .join('')
+        .trim();
     })
     .filter(Boolean);
 

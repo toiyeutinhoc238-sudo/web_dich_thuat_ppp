@@ -18,14 +18,21 @@ function tokenize(str) {
     .filter((t) => t.length >= 2);
 }
 
+function stripInlineStyleMarks(s) {
+  return String(s || '')
+    .replace(/\*\*\*([^*\n]+)\*\*\*/g, '$1')
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/(?<![*\w])\*([^*\n]+)\*(?![*\w])/g, '$1');
+}
+
 function blockTextPair(block) {
   const src = typeof block.source === 'string'
-    ? block.source
+    ? stripInlineStyleMarks(block.source)
     : block.source && Array.isArray(block.source.headers)
       ? [...block.source.headers, ...(block.source.rows || []).flat()].join(' ')
       : '';
   const trg = typeof block.translated === 'string'
-    ? block.translated
+    ? stripInlineStyleMarks(block.translated)
     : block.translated && Array.isArray(block.translated.headers)
       ? [...block.translated.headers, ...(block.translated.rows || []).flat()].join(' ')
       : '';

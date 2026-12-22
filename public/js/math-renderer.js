@@ -257,6 +257,24 @@ export function renderRichAcademicText(rawText, glossary = [], highlightGlossary
     return `@@RICH_TOK_${idx}@@`;
   });
 
+  // 2b. Preserve inline typography: ***bold italic***, **bold**, *italic*
+  // (Inline $...$ math is already protected inside @@RICH_TOK_n@@, so math '*' operators are untouched)
+  working = working.replace(/\*\*\*(?=\S)([^*\n]*?\S)\*\*\*/g, (_, inner) => {
+    const idx = tokens.length;
+    tokens.push(`<strong><em>${inner}</em></strong>`);
+    return `@@RICH_TOK_${idx}@@`;
+  });
+  working = working.replace(/\*\*(?=\S)([^*\n]*?\S)\*\*/g, (_, inner) => {
+    const idx = tokens.length;
+    tokens.push(`<strong>${inner}</strong>`);
+    return `@@RICH_TOK_${idx}@@`;
+  });
+  working = working.replace(/(?<![*\w])\*(?=[^\s*])([^*\n]*?[^\s*])\*(?![*\w])/g, (_, inner) => {
+    const idx = tokens.length;
+    tokens.push(`<em>${inner}</em>`);
+    return `@@RICH_TOK_${idx}@@`;
+  });
+
   // 3. Highlight active glossary terms in translation pane
   if (highlightGlossary && Array.isArray(glossary) && glossary.length > 0) {
     const termsToMatch = [];

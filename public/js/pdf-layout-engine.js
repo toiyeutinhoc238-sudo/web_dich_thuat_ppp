@@ -1896,9 +1896,21 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     }
     let built = '';
     let prevIt = null;
+    // Also build inline-styled text (**bold**, *italic*, ***bold italic***) preserving per-word emphasis!
+    const styledRuns = [];
+    const pushStyledPiece = (piece, isBold, isItalic) => {
+      if (!piece) return;
+      const style = isBold && isItalic ? 'bi' : isBold ? 'b' : isItalic ? 'i' : 'n';
+      const last = styledRuns[styledRuns.length - 1];
+      if (last && last.style === style) last.text += piece;
+      else styledRuns.push({ style, text: piece });
+    };
     for (const it of ln.items) {
+      const itBold = Boolean(it.isBold) && !it.isBulletGlyph;
+      const itItalic = Boolean(it.isItalic) && !it.isBulletGlyph;
       if (!prevIt) {
         built = it.str;
+        pushStyledPiece(it.str, itBold, itItalic);
       } else {
         const prevIsBullet = prevIt.isBulletGlyph;
         const prevIsRef = prevIt.isRefTagOnly;
@@ -1914,11 +1926,36 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
             !it.str.startsWith(' ') &&
             !it.str.startsWith(',') &&
             (prevIsSup || gap > Math.min(it.fontSize, prevIt.fontSize) * 0.14));
-        built += (needSpace ? ' ' : '') + it.str;
+        if (needSpace) {
+          built += ' ';
+          // Keep separator space in same style only when both sides share that style; otherwise plain space
+          const prevStyle = styledRuns.length ? styledRuns[styledRuns.length - 1].style : 'n';
+          const curStyle = itBold && itItalic ? 'bi' : itBold ? 'b' : itItalic ? 'i' : 'n';
+          pushStyledPiece(' ', prevStyle === curStyle && itBold, prevStyle === curStyle && itItalic);
+        }
+        built += it.str;
+        pushStyledPiece(it.str, itBold, itItalic);
       }
       prevIt = it;
     }
     ln.text = built.replace(/\s+/g, ' ').replace(/\s+,/g, ',').trim();
+    ln.richText = styledRuns
+      .map((r) => {
+        const cleanSeg = r.text.replace(/\s+/g, ' ');
+        if (r.style === 'n' || !/[A-Za-zÀ-ỹ0-9\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]/.test(cleanSeg)) {
+          return cleanSeg;
+        }
+        const mLead = cleanSeg.match(/^(\s*)/)[1];
+        const mTrail = cleanSeg.match(/(\s*)$/)[1];
+        const core = cleanSeg.slice(mLead.length, cleanSeg.length - mTrail.length);
+        if (!core || /^\*+$/.test(core)) return cleanSeg;
+        const wrap = r.style === 'bi' ? '***' : r.style === 'b' ? '**' : '*';
+        return `${mLead}${wrap}${core}${wrap}${mTrail}`;
+      })
+      .join('')
+      .replace(/\s+/g, ' ')
+      .replace(/\s+,/g, ',')
+      .trim();
     ln.fontSize = ln.fontSizeSum / Math.max(1, ln.totalChars);
     ln.width = Math.max(4, ln.right - ln.x);
     ln.height = Math.max(ln.fontSize * 1.15, ln.bottom - ln.y);
@@ -3512,6 +3549,17 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       }
       const joinHyphen = candidate.text.endsWith('-') && /^[a-z]/.test(ln.text);
       candidate.text = (joinHyphen ? candidate.text.slice(0, -1) + ln.text : `${candidate.text} ${ln.text}`).replace(/\s+/g, ' ').trim();
+      const candRich = candidate.richText || candidate.text;
+      const lnRich = ln.richText || ln.text;
+      const joinedRich = joinHyphen
+        ? candRich.replace(/-(\*{0,3})$/, '$1') + lnRich
+        : `${candRich} ${lnRich}`;
+      candidate.richText = joinedRich
+        .replace(/\*{3}\s+\*{3}/g, ' ')
+        .replace(/\*{2}\s+\*{2}/g, ' ')
+        .replace(/(?<!\*)\*\s+\*(?!\*)/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
       candidate.x = Math.min(candidate.x, ln.x);
       candidate.right = Math.max(candidate.right, ln.right);
       candidate.lastLineRight = ln.right;
@@ -3519,8 +3567,12 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       candidate.width = candidate.right - candidate.x;
       candidate.height = candidate.bottom - candidate.y;
       candidate.fontSizeSum = (candidate.fontSizeSum || candidate.fontSize * candidate.totalChars) + ln.fontSizeSum;
+      candidate.boldChars = (candidate.boldChars || 0) + (ln.boldChars || 0);
+      candidate.italicChars = (candidate.italicChars || 0) + (ln.italicChars || 0);
       candidate.totalChars += ln.totalChars;
       candidate.fontSize = candidate.fontSizeSum / Math.max(1, candidate.totalChars);
+      candidate.isBold = candidate.boldChars / Math.max(1, candidate.totalChars) > 0.65;
+      candidate.isItalic = candidate.italicChars / Math.max(1, candidate.totalChars) > 0.65;
       candidate.lineCount++;
     } else {
       grouped.push({
@@ -3764,6 +3816,32 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     }
 
     const skipTrans = type === 'authors' || type === 'masthead';
+    // Apply per-word inline **bold** / *italic* / ***bold italic*** markup for prose-bearing blocks
+    // (skip wholly-bold headings/titles/tags and wholly-italic affiliations so we don't double-wrap their base CSS style)
+    const richCandidate = String(b.richText || '').trim();
+    const isWholeBlockStyledType =
+      type === 'title' ||
+      type === 'section-tag' ||
+      type === 'authors' ||
+      type === 'masthead' ||
+      (type === 'heading' && b.isBold && !b.isItalic) ||
+      (type === 'affiliation' && b.isItalic && !b.isBold);
+    if (!isWholeBlockStyledType && richCandidate && /\*/.test(richCandidate)) {
+      let styled = richCandidate;
+      if (type === 'reference' && refNumber) {
+        const escRef = refNumber.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        styled = styled.replace(new RegExp(`^\\*{0,3}${escRef}\\*{0,3}\\s+`), '').trim();
+      } else if (type === 'bullet') {
+        styled = styled.replace(/^\*{0,3}[•●▪▫◦‣⁃■□▸▹►◆◇➢➤➔»¾]\*{0,3}\s*/, '').trim();
+      }
+      // Guard: keep inline rich markup only if stripping its markers matches the cleaned plain sourceText
+      const strippedCheck = styled.replace(/\*{1,3}/g, '').replace(/\s+/g, ' ').trim();
+      const plainCheck = sourceText.replace(/\s+/g, ' ').trim();
+      if (strippedCheck === plainCheck && styled.length <= plainCheck.length + 260) {
+        sourceText = styled;
+      }
+    }
+
     pageItems.push({
       sortY: b.y,
       sortZone: b.zone || 0,
@@ -3999,7 +4077,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
-export const EXTRACT_VERSION = 29;
+export const EXTRACT_VERSION = 30;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();

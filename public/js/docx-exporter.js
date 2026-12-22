@@ -681,7 +681,7 @@ function buildRichAcademicRuns(rawText, fontName, baseOpts = {}, highlightCitati
   const text = String(rawText ?? '');
   if (!text) return '';
 
-  const tokenRe = /(\$\$[^$]+?\$\$|\$(?=\S)[^$\n]*?\S\$(?!\d)|\*\*(?=\S)[^*\n]*?\S\*\*|(?<![*\w])\*(?=[^\s*])[^*\n]*?[^\s*]\*(?![*\w])|\[\d+(?:[\s,–-]+\d+)*\])/g;
+  const tokenRe = /(\$\$[^$]+?\$\$|\$(?=\S)[^$\n]*?\S\$(?!\d)|\*\*\*(?=\S)[^*\n]*?\S\*\*\*|\*\*(?=\S)[^*\n]*?\S\*\*|(?<![*\w])\*(?=[^\s*])[^*\n]*?[^\s*]\*(?![*\w])|\[\d+(?:[\s,–-]+\d+)*\])/g;
   const out = [];
   let last = 0;
   let m;
@@ -700,6 +700,8 @@ function buildRichAcademicRuns(rawText, fontName, baseOpts = {}, highlightCitati
       const isProse = (!hasMarker && /[A-Za-zÀ-ỹ]{2,}/.test(bare)) || /(?:^|[\s(])[A-Za-zÀ-ỹ]{3,}\s+[A-Za-zÀ-ỹ]{3,}(?:[\s).,]|$)/.test(bare);
       if (isProse) out.push(makeTextRun(tok, fontName, baseOpts));
       else out.push(makeMathRuns(inner, fontName, baseOpts, display ? '$$' : '$'));
+    } else if (tok.startsWith('***') && tok.endsWith('***')) {
+      out.push(makeTextRun(tok.slice(3, -3), fontName, { ...baseOpts, bold: true, italic: true }));
     } else if (tok.startsWith('**') && tok.endsWith('**')) {
       out.push(makeTextRun(tok.slice(2, -2), fontName, { ...baseOpts, bold: true }));
     } else if (tok.startsWith('*') && tok.endsWith('*')) {

@@ -183,7 +183,13 @@ export class PaperSpeechReader {
       .filter((b) => !['figure', 'math', 'table', 'masthead', 'copyright'].includes(b.type))
       .map((b) => ({
         id: b.id,
-        text: String(b.translated || b.source || '').replace(/\$[^$]+\$/g, ' công thức ').replace(/\s+/g, ' ').trim()
+        text: String(b.translated || b.source || '')
+          .replace(/\$[^$]+\$/g, ' công thức ')
+          .replace(/\*\*\*([^*\n]+)\*\*\*/g, '$1')
+          .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+          .replace(/(?<![*\w])\*([^*\n]+)\*(?![*\w])/g, '$1')
+          .replace(/\s+/g, ' ')
+          .trim()
       }))
       .filter((x) => x.text.length >= 4);
 
