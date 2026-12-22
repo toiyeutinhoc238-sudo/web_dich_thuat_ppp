@@ -110,12 +110,12 @@ function cacheStaticBuffer(key, buf) {
 function securityHeaders(req) {
   const csp = [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://accounts.google.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com",
-    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com",
+    "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: https://accounts.google.com https://*.gstatic.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com https://*.gstatic.com",
     "font-src 'self' data: https://fonts.gstatic.com https://cdn.jsdelivr.net",
     "img-src 'self' data: blob: https:",
-    "connect-src 'self' data: blob: https://accounts.google.com https://cdn.jsdelivr.net https://huggingface.co https://*.huggingface.co https://*.hf.co https://api.crossref.org https://api.openalex.org https://*.wikipedia.org https://*.wiktionary.org https://www.wikidata.org https://freedictionaryapi.com https://api.dictionaryapi.dev https://generativelanguage.googleapis.com https://aiplatform.googleapis.com",
-    "worker-src 'self' blob: https://cdn.jsdelivr.net https://cdnjs.cloudflare.com",
+    "connect-src 'self' data: blob: https:",
+    "worker-src 'self' blob: data: https://cdn.jsdelivr.net https://cdnjs.cloudflare.com",
     "frame-src 'self' https://accounts.google.com",
     "object-src 'none'",
     "base-uri 'self'"

@@ -1,25 +1,13 @@
 /**
- * PPP Translate PWA Service Worker (Instant Launch + Offline Reading + Clean Cache Updates)
+ * PPP Translate PWA Service Worker (Safe, Non-Blocking Asset Cache + Clean Updates)
+ * Only caches immutable vendor/asset files; HTML/JS/CSS & API always bypass straight to the network
+ * so Render redeploys never serve mismatched modules or hang on stale fetches.
  */
 
-const CACHE_VERSION = 'ppp-translate-v2026-12-22';
-const APP_SHELL = [
-  '/',
-  '/index.html',
-  '/manifest.json',
-  '/css/styles.css',
-  '/assets/logo-3d-mark.jpg',
-  '/assets/hero-3d-paper.jpg',
-  '/vendor/katex/katex.min.css',
-  '/vendor/katex/katex.min.js'
-];
+const CACHE_VERSION = 'ppp-translate-v2026-12-22-r2';
 
-self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_VERSION)
-      .then((cache) => cache.addAll(APP_SHELL).catch(() => {}))
-      .then(() => self.skipWaiting())
-  );
+self.addEventListener('install', () => {
+  self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
@@ -36,10 +24,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Never serve stale /api/ endpoints from SW cache (offline fallback handled by IndexedDB/localEngine)
-  if (url.pathname.startsWith('/api/')) return;
-
-  // Immutable vendor assets & images: Cache-First
+  // Only cache immutable vendor libraries (KaTeX/MathJax) & static brand assets — NEVER intercept HTML, JS, CSS, or /api/!
   if (url.pathname.startsWith('/vendor/') || url.pathname.startsWith('/assets/')) {
     event.respondWith(
       caches.match(req).then((cached) => {
@@ -53,19 +38,5 @@ self.addEventListener('fetch', (event) => {
         });
       })
     );
-    return;
   }
-
-  // HTML, JS, CSS: Network-First so Render redeploys update immediately, falling back to cache offline
-  event.respondWith(
-    fetch(req)
-      .then((res) => {
-        if (res && res.ok) {
-          const copy = res.clone();
-          caches.open(CACHE_VERSION).then((c) => c.put(req, copy)).catch(() => {});
-        }
-        return res;
-      })
-      .catch(() => caches.match(req).then((c) => c || caches.match('/index.html')))
-  );
 });

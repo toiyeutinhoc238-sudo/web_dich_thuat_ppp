@@ -1,31 +1,32 @@
 /**
  * Windowed Lazy PDF Page Image Manager (RAM Guard for 50-150 Page Theses & Books)
- * Keeps high-DPI page bitmaps mounted only for the currently visible pages ± buffer window,
- * swapping distant offscreen pages to a 1x1 transparent placeholder while preserving exact layout dimensions.
+ * Locks exact aspect-ratio on each page sheet BEFORE swapping offscreen page bitmaps to a placeholder,
+ * preventing any scroll jump or IntersectionObserver feedback loop while slashing mobile RAM usage.
  */
 
 const BLANK_PIXEL = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
 
 let activeObserver = null;
 
-export function attachWindowedPdfImageManager(paneEl, { minPagesToActivate = 10, rootMarginPx = 2200 } = {}) {
+export function attachWindowedPdfImageManager(paneEl, { minPagesToActivate = 14, rootMarginPx = 2400 } = {}) {
   if (activeObserver) {
     activeObserver.disconnect();
     activeObserver = null;
   }
   if (!paneEl || typeof IntersectionObserver === 'undefined') return;
 
-  const imgs = Array.from(paneEl.querySelectorAll('.pdf-page-sheet > img.pdf-page-img'));
+  const imgs = Array.from(paneEl.querySelectorAll('.pdf-page-sheet > img.pdf-page-bg'));
   if (imgs.length < minPagesToActivate) return;
 
   for (let i = 0; i < imgs.length; i++) {
     const img = imgs[i];
+    const sheet = img.parentElement;
+    // Lock exact aspect-ratio on the sheet so dehydrating an offscreen image NEVER collapses height!
+    if (sheet && !sheet.style.aspectRatio && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      sheet.style.aspectRatio = `${img.naturalWidth} / ${img.naturalHeight}`;
+    }
     if (!img.dataset.realSrc && img.getAttribute('src') && img.getAttribute('src') !== BLANK_PIXEL) {
       img.dataset.realSrc = img.getAttribute('src');
-    }
-    // Keep first 4 pages hydrated immediately; dehydrate far pages until scrolled near
-    if (i >= 4 && img.dataset.realSrc) {
-      img.setAttribute('src', BLANK_PIXEL);
     }
   }
 
@@ -34,12 +35,14 @@ export function attachWindowedPdfImageManager(paneEl, { minPagesToActivate = 10,
       for (const entry of entries) {
         const img = entry.target;
         const realSrc = img.dataset.realSrc;
+        const sheet = img.parentElement;
         if (!realSrc) continue;
         if (entry.isIntersecting) {
           if (img.getAttribute('src') !== realSrc) {
             img.setAttribute('src', realSrc);
           }
-        } else if (img.getAttribute('src') !== BLANK_PIXEL) {
+        } else if (sheet?.style.aspectRatio && img.getAttribute('src') !== BLANK_PIXEL) {
+          // Only dehydrate once the sheet's exact aspect-ratio is locked (guarantees zero layout shift)
           img.setAttribute('src', BLANK_PIXEL);
         }
       }

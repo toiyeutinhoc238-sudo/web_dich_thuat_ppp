@@ -2825,7 +2825,23 @@ async function translateActiveDocument(forceRetranslateFromSource = true) {
 
   const ctl = new AbortController();
   state.translateAbortController = ctl;
-  let lastStreamRender = 0;
+
+  // Lightweight in-place DOM patcher for live streaming (ZERO full re-render / ZERO layout thrash!)
+  const patchTranslatedBlocksInPlace = (partialBlocks) => {
+    if (!state.activeDoc || !Array.isArray(partialBlocks)) return;
+    const isVisual = els.targetPane.classList.contains('pdf-visual-mode');
+    for (const b of partialBlocks) {
+      if (!b || !b.id || typeof b.translated !== 'string' || !b.translated.trim()) continue;
+      const el = els.targetPane.querySelector(
+        isVisual ? `.paper-block[data-block-id="${b.id}"]` : `.doc-block[data-block-id="${b.id}"]`
+      );
+      if (!el || el.dataset.streamSig === b.translated) continue;
+      el.dataset.streamSig = b.translated;
+      el.innerHTML = isVisual
+        ? buildPaperBlockInnerHtml(b, state.glossary, true)
+        : renderBlockInner(b, 'target');
+    }
+  };
 
   try {
     els.translateBtn.disabled = true;
@@ -2846,11 +2862,7 @@ async function translateActiveDocument(forceRetranslateFromSource = true) {
         onChunkUpdate: (partialBlocks) => {
           if (!state.activeDoc) return;
           state.activeDoc.blocks = partialBlocks;
-          const now = Date.now();
-          if (now - lastStreamRender > 420) {
-            lastStreamRender = now;
-            renderWorkspacePanes();
-          }
+          requestAnimationFrame(() => patchTranslatedBlocksInPlace(partialBlocks));
         }
       },
       (chunkIdx, totalChunks, doneBlocks, totalBlocks, customMsg) => {
