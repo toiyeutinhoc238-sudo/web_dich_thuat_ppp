@@ -52,7 +52,7 @@ const DOMAIN_CLUSTERS = [
   [/^(physics|chemistry|biology|earth-env|materials-chem-eng|engineering|electrical-eng|mechanical-eng|civil-arch|energy-aero|textile-garment)$/, 'Natural-science / engineering papers: methods and results in the objective passive past ("samples were annealed at 500 °C", "peaks were observed at"); general laws and conclusions in the present; keep units, chemical formulas, symbols and sample codes untouched.'],
   [/^(biomed|pharmacy|public-health|neuroscience|nursing-dentistry|agriculture|veterinary|food-science|forestry)$/, 'Medical / life-science papers: methods and results in the past tense ("patients were randomised", "mortality was lower"), interpretation hedged in the present ("may indicate"); keep drug names (INN), gene/protein symbols, abbreviations and statistics (p, CI, OR, HR) exactly.'],
   [/^(economics|finance-banking|business-mgmt|tourism-hospitality|real-estate|trade-logistics)$/, 'Economics / business papers: hypotheses and theory in the present, data description and estimation in the past; keep model names, variable names and ticker / index names; "significant" means statistically significant only where a test is reported.'],
-  [/^(education|psychology|law|sociology|media-comm)$/, 'Social-science / education / law papers: the study design, sample and procedure in the past tense, findings in the past, discussion in the present; keep instrument and scale names (e.g. TAM, SUS), legal citations and article numbers exactly; keep participants anonymised as in the source.'],
+  [/^(education|psychology|law|sociology|media-comm)$/, 'Social-science / education / law papers (into Vietnamese, "engagement" of learners is "sự tham gia" / "mức độ gắn kết", never "đính hôn"): the study design, sample and procedure in the past tense, findings in the past, discussion in the present; keep instrument and scale names (e.g. TAM, SUS), legal citations and article numbers exactly; keep participants anonymised as in the source.'],
   [/^(linguistics|literature-culture|history-philosophy|arts-design)$/, 'Humanities papers: argumentative present tense for claims, past tense for historical events; keep quotations, titles of works and foreign-language terms (translate them only in brackets if the source does).']
 ];
 export function getDomainStyleNote(domain) {
@@ -144,6 +144,10 @@ function checkGrammar(src, dst, targetLang) {
     const m = clean.match(VI_COLLOQUIAL);
     if (m && !new RegExp('\\b' + m[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'i').test(src)) {
       out.push({ kind: 'register', level: 'error', msg: `remove the colloquial word "${m[1]}": use formal academic Vietnamese (no particles such as nhé/nè/ạ, no "mình", no "các bạn")` });
+    }
+    // a classic false friend: "engagement" (learner involvement) is "sự tham gia / gắn kết", never "đính hôn" (betrothal)
+    if (/đính hôn/i.test(clean) && /engage/i.test(src) && !/\b(?:engaged to|fianc|wedding|marriage|marry|married)\b/i.test(src)) {
+      out.push({ kind: 'falsefriend', level: 'error', msg: '"engagement" here means involvement / participation: translate it as "sự tham gia" or "mức độ gắn kết", not "đính hôn"' });
     }
     const r = clean.match(VI_REPEAT);
     if (r) out.push({ kind: 'repeat', level: 'error', msg: `the word "${r[1]}" is repeated twice in a row: fix the grammar` });

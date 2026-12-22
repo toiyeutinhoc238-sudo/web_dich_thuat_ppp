@@ -3553,9 +3553,25 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
     blocksByPage.get(p).push(b);
   }
 
+  // A paragraph cut by a column break (joinNext) is printed as ONE paragraph that flows from column to column
+  const flowedIds = new Set();
+  const joinText = (a, b) => (/[A-Za-zÀ-ỹ]-$/.test(a) ? a.slice(0, -1) + b : `${a} ${b}`).replace(/\s+/g, ' ').trim();
+  const mergedForPrint = (list) => {
+    const byId = new Map(list.map((x) => [x.id, x]));
+    const tails = new Set();
+    const out = list.map((b) => {
+      const t = b.joinNext ? byId.get(b.joinNext) : null;
+      if (!t || typeof b.source !== 'string' || typeof t.source !== 'string' || tails.has(t.id)) return b;
+      tails.add(t.id);
+      flowedIds.add(b.id);
+      return { ...b, source: joinText(b.source, t.source), translated: b.translated && t.translated ? joinText(String(b.translated), String(t.translated)) : b.translated || '' };
+    });
+    return out.filter((b) => !tails.has(b.id));
+  };
+
   const sheetsHtml = visualPages
     .map((page, idx) => {
-      const pBlocks = (blocksByPage.get(page.pageNum) || []).filter((b) => !page.hiddenBlockIds || !page.hiddenBlockIds.has(b.id));
+      const pBlocks = mergedForPrint((blocksByPage.get(page.pageNum) || []).filter((b) => !page.hiddenBlockIds || !page.hiddenBlockIds.has(b.id)));
       const hasExplicitCols = pBlocks.some((b) => resolveBlockColIndex(b) >= 0);
       let bodyHtml = '';
       if (!hasExplicitCols) {
@@ -3593,6 +3609,13 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
             const gridTpl = buildGridTemplateFromBucket(colCount, bucket.colWidthsPct);
             const colDivs = [];
             let hasAny = false;
+            if (colCount === 2 && [...bucket.cols.values()].some((arr) => arr.some((b) => flowedIds.has(b.id)))) {
+              const flowHtml = [0, 1]
+                .map((c) => (bucket.cols.get(c) || []).map((b) => buildPaperBlockInnerHtml(b, state.glossary, false)).filter(Boolean).join('\n'))
+                .join('\n');
+              if (flowHtml) parts.push(`<div class="paper-two-col-band paper-flow-band" data-cols="2">${flowHtml}</div>`);
+              continue;
+            }
             for (let c = 0; c < colCount; c++) {
               const colHtml = (bucket.cols.get(c) || [])
                 .map((b) => buildPaperBlockInnerHtml(b, state.glossary, false))
@@ -3682,6 +3705,8 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
       .paper-multi-col-band[data-cols="5"],
       .paper-multi-col-band[data-cols="6"] { gap: 8px; }
       .paper-col, .paper-col-left, .paper-col-right { min-width: 0; overflow-wrap: break-word; }
+      .paper-flow-band { display: block; column-count: 2; column-gap: 16px; column-fill: balance; }
+      .paper-flow-band .paper-heading { break-after: avoid; }
       .paper-multi-col-band[data-cols="3"] .paper-paragraph,
       .paper-multi-col-band[data-cols="3"] .paper-bullet,
       .paper-multi-col-band[data-cols="3"] .paper-ref-row { font-size: calc(8.4pt * var(--fit-scale)); line-height: 1.4; text-align: left; }
