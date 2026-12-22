@@ -93,15 +93,20 @@ const VNI_PAIRS = [
   ['ô', 'ơ'], ['Ô', 'Ơ'], ['ö', 'ư'], ['Ö', 'Ư'], ['ñ', 'đ'], ['Ñ', 'Đ']
 ];
 
+const VNI_MAP = new Map(VNI_PAIRS);
+// Single-pass regex: 2-char sequences first, then 1-char sequences so converted Unicode chars are NEVER re-converted!
+const VNI_SINGLE_PASS_RE = new RegExp(
+  VNI_PAIRS.map(([k]) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'),
+  'g'
+);
+
 const VNI_SIG_RE = /(?:[aAeEoOuUyY][ùøûõïáàåãäâéèúüëê]|[ôÔöÖ][ùøûõï]|ñ[aAeEoOuUiIyY])/g;
+// Only codepoints > U+00FF (Vietnamese Extended: ă, đ, ơ, ư, and all tone-marked 1EA0-1EF9) — impossible in Latin-1 TCVN3/VNI!
+const MODERN_VI_UNICODE_RE = /[\u0102\u0103\u0110\u0111\u01a0\u01a1\u01af\u01b0\u1ea0-\u1ef9]/;
 
 export function vniToUnicode(str) {
   if (!str) return '';
-  let out = String(str);
-  for (const [from, to] of VNI_PAIRS) {
-    if (out.includes(from)) out = out.split(from).join(to);
-  }
-  return out.normalize('NFC');
+  return String(str).replace(VNI_SINGLE_PASS_RE, (m) => VNI_MAP.get(m) ?? m).normalize('NFC');
 }
 
 export function detectLegacyFontEncoding(fontFamily = '', sampleText = '') {
@@ -116,14 +121,14 @@ export function detectLegacyFontEncoding(fontFamily = '', sampleText = '') {
   // Heuristic fallback when PDF strips/obfuscates the font name (e.g. "ABCDEF+F1")
   const txt = String(sampleText || '');
   if (txt.length >= 20) {
-    const hasModernUnicodeVi = /[ăâđêôơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]/i.test(txt);
-    if (!hasModernUnicodeVi) {
+    if (!MODERN_VI_UNICODE_RE.test(txt)) {
+      const wordCount = Math.max(1, txt.split(/\s+/).length);
       const vniHits = (txt.match(VNI_SIG_RE) || []).length;
-      if (vniHits >= 4 && vniHits / Math.max(1, txt.split(/\s+/).length) >= 0.14) {
+      if (vniHits >= 4 && vniHits / wordCount >= 0.14) {
         return { encoding: 'vni', isAllCaps: false };
       }
       const tcvnHits = (txt.match(TCVN3_SIG_RE) || []).length;
-      if (tcvnHits >= 5 && tcvnHits / Math.max(1, txt.split(/\s+/).length) >= 0.16) {
+      if (tcvnHits >= 5 && tcvnHits / wordCount >= 0.16) {
         return { encoding: 'tcvn3', isAllCaps: false };
       }
     }
@@ -202,7 +207,7 @@ export function computeGarbledScore(text) {
   }
   const badRatio = badChars / compact.length;
   const letterRatio = letterOrDigit / compact.length;
-  const isGarbled = (compact.length >= 30 && badRatio >= 0.16) || (compact.length >= 60 && letterRatio < 0.35 && badRatio >= 0.08);
+  const isGarbled = (compact.length >= 20 && badChars >= 4 && badRatio >= 0.16) || (compact.length >= 60 && letterRatio < 0.35 && badRatio >= 0.08);
   return {
     score: Math.round(badRatio * 1000) / 1000,
     letterRatio: Math.round(letterRatio * 1000) / 1000,
