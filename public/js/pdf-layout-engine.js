@@ -3454,8 +3454,33 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
   };
 
   proseLines.sort((a, b) => a.y - b.y || a.x - b.x);
+  // A row of short items spread over the columns right above their text ("Nhận bài | Phản biện | Duyệt đăng", dates, keywords) is ONE full-width row:
+  // otherwise its left item is read with the left column, its right item with the right column and the middle one before both
+  const forcedFull = new Set();
+  if (isMultiCol && multiColBands.length) {
+    for (let i = 0; i < multiColBands.length; i++) {
+      const mb = multiColBands[i];
+      const inBand = proseLines.filter((l) => (l.y + l.bottom) * 0.5 >= mb.y && (l.y + l.bottom) * 0.5 <= mb.bottom);
+      const minColW = Math.min(...(mb.colInfo.colWidthsPct || [40]).map((w) => (w / 100) * pageW));
+      const firstLong = inBand.filter((l) => l.width >= minColW * 0.6).reduce((m, l) => Math.min(m, l.y), Infinity);
+      const rows = [];
+      for (const l of inBand) {
+        if (l.y >= firstLong - 1) continue;
+        const row = rows.find((r) => Math.abs(r.y - l.y) <= Math.max(3, (l.bottom - l.y) * 0.5));
+        if (row) row.lines.push(l);
+        else rows.push({ y: l.y, lines: [l] });
+      }
+      for (const r of rows) {
+        const cols = new Set(r.lines.map((l) => classifyBoxColumn(l.x, l.right, l.width, mb.colInfo)).map((c) => (c.isFull ? 'F' : c.colIdx)));
+        const short = r.lines.every((l) => l.width < minColW * 0.75);
+        if (r.lines.length >= 3 && cols.size >= 2 && short) r.lines.forEach((l) => forcedFull.add(l));
+      }
+    }
+  }
   for (const ln of proseLines) {
-    const bc = assignBandAndCol(ln.x, ln.right, ln.y, ln.bottom, ln.width);
+    const bc = forcedFull.has(ln)
+      ? { bandIndex: multiColBands.findIndex((mb) => (ln.y + ln.bottom) * 0.5 <= mb.bottom) * 2, colZone: 'full', colIndex: -1, colCount: 1, colWidthsPct: [100], colOrder: 0 }
+      : assignBandAndCol(ln.x, ln.right, ln.y, ln.bottom, ln.width);
     ln.bandIndex = bc.bandIndex;
     ln.colZone = bc.colZone;
     ln.colIndex = bc.colIndex;
@@ -3489,6 +3514,17 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
   const grouped = [];
   let inReferences = Boolean(initialInRefs);
 
+  const startsBodyColumn = (ln) => {
+    if (ln.text.trim().length < 35) return false;
+    if (Math.abs(ln.fontSize - earlyMedianFs) > earlyMedianFs * 0.12) return false;
+    const next = proseLines.find(
+      (o) => o !== ln && o.y > ln.y + 1 && o.y - ln.y < ln.fontSize * 1.9 && Math.min(o.right, ln.right) - Math.max(o.x, ln.x) > Math.min(o.right - o.x, ln.right - ln.x) * 0.6
+    );
+    if (!next || Math.abs(next.fontSize - ln.fontSize) > ln.fontSize * 0.15 || next.text.trim().length < 20) return false;
+    // a header row has nothing but a gap above it; body text continues a column: there must be no other line directly above at the same pitch
+    return true;
+  };
+
   for (const ln of proseLines) {
     if (!ln.text) continue;
 
@@ -3500,7 +3536,9 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       ln.fontSize < earlyMedianFs * 1.25 &&
       // a table / figure caption sitting right under the running header is content, not furniture
       !/^(?:Table|Tab\.|Figure|Fig\.|Bảng|Hình|表|図)\s*\d/i.test(ln.text.trim()) &&
-      !(ln.isBold && ln.fontSize >= earlyMedianFs * 1.05 && /^\d+(?:\.\d+)*\.?\s+[A-ZÀ-Ỹ]/.test(ln.text))
+      !(ln.isBold && ln.fontSize >= earlyMedianFs * 1.05 && /^\d+(?:\.\d+)*\.?\s+[A-ZÀ-Ỹ]/.test(ln.text)) &&
+      // the first line of a column that starts right under a thin running header is body text: it is followed by the next line of the same column at the normal line pitch
+      !startsBodyColumn(ln)
     ) {
       runningHeader = runningHeader ? `${runningHeader}  ${ln.text}` : ln.text;
       noteHdr(ln);
@@ -4460,7 +4498,7 @@ function linkSplitParagraphs(blocks) {
 
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
 const INK_BOLD_RATIO = 1.22;
-export const EXTRACT_VERSION = 41;
+export const EXTRACT_VERSION = 42;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();
