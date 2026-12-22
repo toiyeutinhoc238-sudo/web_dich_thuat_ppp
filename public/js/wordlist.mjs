@@ -49,29 +49,33 @@ export async function offlineReading(word, lang) {
   return list && Object.prototype.hasOwnProperty.call(list, w) ? String(list[w]) : '';
 }
 
-let examplesPromise = null;
-/** Example sentence pairs [[en, vi], ...] (Tatoeba, CC BY 2.0 FR), shortest first. */
-function loadExamples() {
-  if (!examplesPromise) examplesPromise = readList('examples-en-vi.json').catch(() => null);
-  return examplesPromise;
+const examples = new Map();
+/** Example sentence pairs [[en, other], ...] (Tatoeba, CC BY 2.0 FR), shortest first; other = vi, zh, ja or ko. */
+function loadExamples(other) {
+  if (!examples.has(other)) examples.set(other, readList(`examples-en-${other}.json`).catch(() => null));
+  return examples.get(other);
 }
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const CJK_RE = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
 
 /**
  * Up to `max` real example sentences that contain the word (whole word, any case): [{ text, translation }] with `text` in the
- * language of the word. Only English <-> Vietnamese; [] otherwise.
+ * language of the word. English <-> Vietnamese/Chinese/Japanese/Korean; [] otherwise.
  */
 export async function offlineExamples(word, sourceLang, targetLang, max = 2) {
   const sl = base(sourceLang);
   const tl = base(targetLang);
-  if (!((sl === 'en' && tl === 'vi') || (sl === 'vi' && tl === 'en'))) return [];
+  const other = sl === 'en' ? tl : tl === 'en' ? sl : '';
+  if (!['vi', 'zh', 'ja', 'ko'].includes(other)) return [];
   const w = String(word || '').trim();
-  if (w.length < 3) return [];
-  const pairs = await loadExamples();
+  const cjkWord = CJK_RE.test(w);
+  if (w.length < (cjkWord ? 1 : 3)) return [];
+  const pairs = await loadExamples(other);
   if (!pairs) return [];
   const idx = sl === 'en' ? 0 : 1;
-  const re = new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRe(w)}(?![\\p{L}\\p{N}])`, 'iu');
+  // CJK text has no spaces between words: a plain substring match is the best that can be done there
+  const re = cjkWord ? new RegExp(escapeRe(w)) : new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRe(w)}(?![\\p{L}\\p{N}])`, 'iu');
   const hits = [];
   for (const p of pairs) {
     if (re.test(p[idx])) {
@@ -79,6 +83,7 @@ export async function offlineExamples(word, sourceLang, targetLang, max = 2) {
       if (hits.length >= 12) break; // pairs are sorted shortest first: take a few short ones and pick well-sized ones among them
     }
   }
-  hits.sort((a, b) => Math.abs(a[idx].length - 55) - Math.abs(b[idx].length - 55));
+  const target = cjkWord ? 25 : 55;
+  hits.sort((a, b) => Math.abs(a[idx].length - target) - Math.abs(b[idx].length - target));
   return hits.slice(0, max).map((p) => ({ text: p[idx], translation: p[1 - idx] }));
 }

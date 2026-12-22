@@ -1,6 +1,7 @@
 // Admin panel (read-only). Visible only when the server marks the signed-in user as admin (isAdmin).
 // Every request goes to /api/admin/*, which the server rejects with 403 for everyone else.
 import { getSavedSessionToken } from './api.js';
+import { languageName } from './lang-names.mjs';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = (iso) => {
@@ -70,7 +71,7 @@ function frame(title, back) {
 }
 
 function langName(c) {
-  return c || '—';
+  return c ? languageName(c, 'vi') : '—';
 }
 
 async function showUsers() {
@@ -134,7 +135,7 @@ async function showDoc(sub, docId) {
     const shown = blocks.slice(0, 400);
     body.innerHTML = `<div class="adm-meta">
       <span>Tiêu đề: <b>${esc(d.title)}</b></span><span>File: <b>${esc(d.sourceMeta?.fileName || '—')}</b></span>
-      <span>Trang: <b>${d.sourceMeta?.pages ?? '—'}</b></span><span>Ngôn ngữ: <b>${esc(d.sourceLang)} → ${esc(d.targetLang)}</b></span>
+      <span>Trang: <b>${d.sourceMeta?.pages ?? '—'}</b></span><span>Ngôn ngữ: <b>${esc(langName(d.sourceLang))} → ${esc(langName(d.targetLang))}</b></span>
       <span>Chuyên ngành: <b>${esc(d.domain)}</b></span><span>Văn phong: <b>${esc(d.tone)}</b></span>
       <span>Cập nhật: <b>${fmt(d.updatedAt)}</b></span><span>Số khối: <b>${blocks.length}</b></span>
       <button class="adm-link" id="admPdf">Tải PDF gốc</button></div>

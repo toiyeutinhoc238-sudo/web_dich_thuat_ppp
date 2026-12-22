@@ -17,3 +17,10 @@ Japanese: JMdict (c) Electronic Dictionary Research and Development Group, CC BY
 (https://www.edrdg.org/edrdg/licence.html), via the JMdict-simplified conversion.
 Korean and the Vietnamese pairs: Wiktionary through kaikki.org (CC BY-SA 4.0), as above; Korean-Vietnamese pairs are pivoted through the English gloss (scripts/build-ko-wordlist.js).
 Rebuild with scripts/build-cjk-wordlist.js and scripts/build-cjk-merge.js (usage at the top of each file).
+
+examples-en-{zh,ja,ko}.json
+English-Chinese/Japanese/Korean sentence pairs from Tatoeba (https://tatoeba.org), CC BY 2.0 FR - credit: Tatoeba contributors.
+Rebuild with scripts/build-examples-cjk.js.
+
+public/js/lang-names.mjs (not a word list)
+Language names from Unicode CLDR (https://github.com/unicode-org/cldr-json), Unicode License v3. Rebuild with scripts/build-lang-names.js.
