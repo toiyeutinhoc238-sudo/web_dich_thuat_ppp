@@ -1304,6 +1304,52 @@ function detectPageColumns(bodyLines, pageW) {
 /* ==========================================================================
    3. EMBEDDED FONT DESCRIPTOR EXTRACTION
    ========================================================================== */
+/**
+ * Fonts whose names are scrambled ("FEFF1407CDC") carry no serif flag. Serif letters need many more outline points than sans ones
+ * (a plain "l" or "I" is a 4-point rectangle in a sans font, 20+ points with its feet in a serif font), so the median point count of the
+ * single-contour glyphs of the embedded TrueType program tells them apart (Times ~24-35, Segoe/Arial ~16).
+ */
+const serifGuessCache = new WeakMap();
+function guessSerifFromGlyphs(fontObj) {
+  if (!fontObj || !fontObj.data || !fontObj.data.length) return null;
+  if (serifGuessCache.has(fontObj)) return serifGuessCache.get(fontObj);
+  let res = null;
+  try {
+    const d = fontObj.data;
+    const dv = new DataView(d.buffer, d.byteOffset, d.byteLength);
+    const tag = dv.getUint32(0);
+    if (tag === 0x00010000 || tag === 0x74727565) {
+      const n = dv.getUint16(4);
+      const T = {};
+      for (let i = 0; i < n; i++) {
+        const o = 12 + i * 16;
+        T[String.fromCharCode(dv.getUint8(o), dv.getUint8(o + 1), dv.getUint8(o + 2), dv.getUint8(o + 3))] = { off: dv.getUint32(o + 8) };
+      }
+      if (T.glyf && T.loca && T.head && T.maxp) {
+        const longLoca = dv.getInt16(T.head.off + 50);
+        const ng = dv.getUint16(T.maxp.off + 4);
+        const loca = (i) => (longLoca ? dv.getUint32(T.loca.off + i * 4) : dv.getUint16(T.loca.off + i * 2) * 2);
+        const pts = [];
+        for (let g = 0; g < ng; g++) {
+          const a = loca(g);
+          if (loca(g + 1) <= a) continue;
+          const o = T.glyf.off + a;
+          if (dv.getInt16(o) !== 1) continue;
+          pts.push(dv.getUint16(o + 10) + 1);
+        }
+        if (pts.length >= 12) {
+          pts.sort((x, y) => x - y);
+          res = pts[Math.floor(pts.length / 2)] >= 21;
+        }
+      }
+    }
+  } catch {
+    res = null;
+  }
+  serifGuessCache.set(fontObj, res);
+  return res;
+}
+
 function resolveRealFontMeta(page, item, styleObj = {}) {
   let fontObj = null;
   try {
@@ -1336,7 +1382,9 @@ function resolveRealFontMeta(page, item, styleObj = {}) {
     /\bserif\b/i.test(styleFamily) && !/sans-serif/i.test(styleFamily) ||
     /times|cambria|georgia|garamond|palatino|charter|cmr|computer\s?modern|nimbus\s?rom|mincho|baskerville|book\s?antiqua/i.test(realName);
 
-  const isSerif = !isMono && explicitlySerif && !explicitlySans;
+  const scrambledName = /^[0-9A-F]{7,}$/i.test(realName);
+  const serifGuess = !explicitlySerif && (scrambledName || !explicitlySans) && !isMono ? guessSerifFromGlyphs(fontObj) : null;
+  const isSerif = !isMono && ((explicitlySerif && !explicitlySans) || serifGuess === true);
   return { isBold, isItalic, isMono, isSerif, realName, family: mapToSafeFontFamily(realName, styleFamily) };
 }
 
@@ -4412,7 +4460,7 @@ function linkSplitParagraphs(blocks) {
 
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
 const INK_BOLD_RATIO = 1.22;
-export const EXTRACT_VERSION = 40;
+export const EXTRACT_VERSION = 41;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();
@@ -4420,7 +4468,7 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
 
   const arrayBuffer = await file.arrayBuffer();
   // Clone bytes before passing to PDF.js worker so the original arrayBuffer remains intact for cloud/IndexedDB storage!
-  const pdf = await pdfjs.getDocument({ data: new Uint8Array(arrayBuffer.slice(0)), cMapUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/cmaps/', cMapPacked: true, standardFontDataUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/standard_fonts/' }).promise;
+  const pdf = await pdfjs.getDocument({ data: new Uint8Array(arrayBuffer.slice(0)), fontExtraProperties: true, cMapUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/cmaps/', cMapPacked: true, standardFontDataUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/standard_fonts/' }).promise;
   const maxPages = Math.min(pdf.numPages, 80);
   const RENDER_SCALE = pdf.numPages > 15 ? 1.5 : 1.75;
 
