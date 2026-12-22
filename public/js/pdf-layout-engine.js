@@ -4143,6 +4143,14 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       isBold: b.isBold,
       isItalic: b.isItalic,
       hasIndent: (b.firstLineIndentPx || 0) > 10,
+      // original type size and line pitch: the exports reuse them so the translated page keeps the same rhythm
+      fontPx: b.fontSize,
+      linePitchPx: (() => {
+        const n = b.lineCount || 1;
+        if (n < 2 || !(b.fontSize > 0)) return undefined;
+        const p = (b.height - b.fontSize * 1.15) / (n - 1);
+        return p >= b.fontSize * 1.0 && p <= b.fontSize * 2.6 ? p : undefined;
+      })(),
       bbox: { x: b.x, y: b.y, w: b.width, h: b.height }
     });
   }
@@ -4323,6 +4331,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       isBold: Boolean(it.isBold),
       isItalic: Boolean(it.isItalic),
       hasIndent: Boolean(it.hasIndent),
+      ...(it.fontPx > 0 ? { fsPct: (it.fontPx / pageH) * 100 } : {}),
+      ...(it.linePitchPx > 0 ? { linePct: (it.linePitchPx / pageH) * 100 } : {}),
       isAllCaps: it.type === 'section-tag',
       isTwoColPage: isTwoCol,
       pageColCount: maxPageCols,
@@ -4402,7 +4412,7 @@ function linkSplitParagraphs(blocks) {
 
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
 const INK_BOLD_RATIO = 1.22;
-export const EXTRACT_VERSION = 39;
+export const EXTRACT_VERSION = 40;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();
