@@ -4096,3 +4096,271 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
 .toast-action-btn:hover {
   background: rgba(255, 255, 255, 0.28);
 }
+
+/* ==========================================================================
+   LEVEL 1–3 UPGRADES: 0-100% Live Streaming Progress, AI Tools Menu,
+   Cross-Paper Search, Glossary CSV, Batch Queue
+   ========================================================================== */
+.progress-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.progress-bar-row .progress-bar-wrap {
+  flex: 1;
+  margin: 0;
+}
+.loader-pct {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--accent);
+  min-width: 42px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Non-Blocking Live Streaming Progress Bar */
+.live-translate-bar {
+  padding: 8px 18px 10px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  z-index: 15;
+}
+.live-translate-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.live-translate-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+.live-translate-pct {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--accent);
+  background: var(--accent-soft);
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+.live-translate-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.btn-cancel-translate {
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.08);
+  color: #dc2626;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 11px;
+  border-radius: 999px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.15s ease;
+}
+.btn-cancel-translate:hover {
+  background: #dc2626;
+  color: #ffffff;
+}
+.live-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-muted);
+  overflow: hidden;
+}
+.live-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent) 0%, #6366f1 100%);
+  transition: width 0.25s ease;
+}
+
+/* Consolidated AI Tools Dropdown */
+.ai-tools-menu {
+  width: 330px;
+  right: 0;
+}
+.ai-tools-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #10b981;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.25);
+}
+.menu-badge {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+}
+.dropdown-toggle-item {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+}
+.dropdown-toggle-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.menu-switch-input { display: none; }
+.menu-switch-track {
+  width: 34px;
+  height: 19px;
+  border-radius: 999px;
+  background: var(--border);
+  position: relative;
+  flex-shrink: 0;
+  transition: background 0.18s ease;
+}
+.menu-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #ffffff;
+  transition: transform 0.18s ease;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+}
+.menu-switch-input:checked + .menu-switch-track {
+  background: var(--accent);
+}
+.menu-switch-input:checked + .menu-switch-track .menu-switch-thumb {
+  transform: translateX(15px);
+}
+
+/* Glossary CSV Import/Export Footer */
+.glossary-drawer-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.glossary-io-row {
+  display: flex;
+  gap: 8px;
+}
+.glossary-io-row button {
+  flex: 1;
+}
+
+/* Cross-Paper Search Scope Tabs */
+.search-scope-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  background: var(--bg-muted);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.search-scope-tab {
+  flex: 1;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.search-scope-tab.active {
+  background: var(--bg-surface);
+  color: var(--accent);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+/* Batch Multi-File Queue Modal */
+.batch-modal-card { max-width: 620px; }
+.batch-dropzone {
+  padding: 20px 16px;
+  margin-bottom: 12px;
+}
+.batch-overall {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-muted);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.batch-overall-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+}
+.batch-queue-list {
+  list-style: none;
+  margin: 0 0 14px;
+  padding: 0;
+  max-height: 240px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.batch-item {
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.batch-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.batch-item-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.batch-item-status {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.batch-item.is-done .batch-item-status { color: var(--success); font-weight: 600; }
+.batch-item.is-error .batch-item-status { color: var(--danger); font-weight: 600; }
+.batch-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}

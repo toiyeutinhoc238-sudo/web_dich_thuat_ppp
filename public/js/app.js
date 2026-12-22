@@ -41,6 +41,9 @@ import {
   PaperSpeechReader
 } from './browser-ai.js';
 import { exportTypstPublication } from './typst-exporter.js';
+import { lookupTmBlocks, storeTmBlocks, exportGlossaryCsv, parseGlossaryImport } from './translation-memory.js';
+import { createZipBlob } from './batch-zip.js';
+import { attachWindowedPdfImageManager } from './pdf-lazy-canvas.js';
 
 const SESSION_EXP_STORAGE_KEY = 'ppp_last_session_exp';
 const DEFAULT_SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
@@ -86,7 +89,11 @@ const state = {
   citationFormats: null,
   activeCiteFormat: 'apa',
   semanticReranker: null,
-  speechReader: null
+  speechReader: null,
+  translateAbortController: null,
+  searchScope: 'doc', // 'doc' | 'library'
+  batchQueue: [],
+  batchRunning: false
 };
 
 // DOM References
@@ -139,6 +146,13 @@ const els = {
   toneSelect: $('toneSelect'),
   openAuditBtn: $('openAuditBtn'),
   auditBadgeText: $('auditBadgeText'),
+  aiToolsDropdown: $('aiToolsDropdown'),
+  aiToolsMenuBtn: $('aiToolsMenuBtn'),
+  aiToolsActiveDot: $('aiToolsActiveDot'),
+  openSummaryBtn: $('openSummaryBtn'),
+  openGlossaryBtn: $('openGlossaryBtn'),
+  glossaryCountBadge: $('glossaryCountBadge'),
+  openBatchModalBtn: $('openBatchModalBtn'),
   reflectionToggle: $('reflectionToggle'),
   openChatDrawerBtn: $('openChatDrawerBtn'),
   openCiteModalBtn: $('openCiteModalBtn'),
@@ -147,6 +161,28 @@ const els = {
   offlineTranslateBtn: $('offlineTranslateBtn'),
   viewModeSwitch: $('viewModeSwitch'),
   toggleDiffBtn: $('toggleDiffBtn'),
+  liveTranslateBar: $('liveTranslateBar'),
+  liveTranslatePct: $('liveTranslatePct'),
+  liveTranslateText: $('liveTranslateText'),
+  liveTranslateFill: $('liveTranslateFill'),
+  cancelTranslateBtn: $('cancelTranslateBtn'),
+  loaderPercent: $('loaderPercent'),
+  exportGlossaryCsvBtn: $('exportGlossaryCsvBtn'),
+  importGlossaryBtn: $('importGlossaryBtn'),
+  importGlossaryFileInput: $('importGlossaryFileInput'),
+  searchScopeTabs: $('searchScopeTabs'),
+  batchModal: $('batchModal'),
+  closeBatchModalBtn: $('closeBatchModalBtn'),
+  batchDropzone: $('batchDropzone'),
+  batchFileInput: $('batchFileInput'),
+  batchOverallWrap: $('batchOverallWrap'),
+  batchOverallText: $('batchOverallText'),
+  batchOverallPct: $('batchOverallPct'),
+  batchOverallFill: $('batchOverallFill'),
+  batchQueueList: $('batchQueueList'),
+  clearBatchBtn: $('clearBatchBtn'),
+  downloadBatchZipBtn: $('downloadBatchZipBtn'),
+  startBatchBtn: $('startBatchBtn'),
   auditDrawer: $('auditDrawer'),
   closeAuditDrawerBtn: $('closeAuditDrawerBtn'),
   auditDrawerBody: $('auditDrawerBody'),
@@ -339,8 +375,26 @@ function setSaveStatus(status) {
 }
 
 /* ==========================================================================
-   HEAVY PDF MULTI-STAGE LOADING ANIMATION
+   HEAVY PDF MULTI-STAGE LOADING ANIMATION (0% -> 100% Live Percentage)
    ========================================================================== */
+function setLoaderProgress(pct, subtitle = null, { allowReset = false } = {}) {
+  const clamped = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+  const cur = parseFloat(els.loaderProgressBar?.style.width || '0') || 0;
+  const next = allowReset ? clamped : Math.max(cur, clamped);
+  if (els.loaderProgressBar) els.loaderProgressBar.style.width = `${next}%`;
+  if (els.loaderPercent) els.loaderPercent.textContent = `${next}%`;
+  if (subtitle && els.loaderSubtitle) els.loaderSubtitle.textContent = subtitle;
+}
+
+function setLiveTranslateProgress(pct, text = '', visible = true) {
+  if (!els.liveTranslateBar) return;
+  els.liveTranslateBar.classList.toggle('hidden', !visible);
+  const clamped = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+  if (els.liveTranslatePct) els.liveTranslatePct.textContent = `${clamped}%`;
+  if (els.liveTranslateFill) els.liveTranslateFill.style.width = `${clamped}%`;
+  if (text && els.liveTranslateText) els.liveTranslateText.textContent = text;
+}
+
 async function runHeavyLoader(title, subtitle, asyncTask) {
   els.loaderTitle.textContent = title;
   els.loaderSubtitle.textContent = subtitle;
@@ -348,29 +402,29 @@ async function runHeavyLoader(title, subtitle, asyncTask) {
 
   const steps = [...els.loaderSteps.querySelectorAll('li')];
   const updateStage = (stageIdx, minPct) => {
-    const curPct = parseFloat(els.loaderProgressBar.style.width || '0');
-    if (minPct > curPct) els.loaderProgressBar.style.width = `${minPct}%`;
+    setLoaderProgress(minPct);
     steps.forEach((li, i) => {
       li.classList.toggle('done', i < stageIdx);
       li.classList.toggle('active', i === stageIdx);
     });
   };
 
-  els.loaderProgressBar.style.width = '10%';
-  updateStage(0, 12);
-  const t1 = setTimeout(() => updateStage(1, 24), 450);
-  const t2 = setTimeout(() => updateStage(2, 34), 1000);
+  setLoaderProgress(0, subtitle, { allowReset: true });
+  const t0 = setTimeout(() => updateStage(0, 8), 80);
+  const t1 = setTimeout(() => updateStage(1, 20), 450);
+  const t2 = setTimeout(() => updateStage(2, 32), 1000);
   const t3 = setTimeout(() => updateStage(3, 42), 1800);
 
   try {
     const [result] = await Promise.all([
       asyncTask(),
-      new Promise((r) => setTimeout(r, 1280))
+      new Promise((r) => setTimeout(r, 900))
     ]);
     updateStage(4, 100);
-    await new Promise((r) => setTimeout(r, 180));
+    await new Promise((r) => setTimeout(r, 220));
     return result;
   } finally {
+    clearTimeout(t0);
     clearTimeout(t1);
     clearTimeout(t2);
     clearTimeout(t3);
@@ -1695,6 +1749,8 @@ function renderVisualPdfPanes(doc, visualPages) {
   }
 
   scheduleFitPaperSheets();
+  // Windowed RAM guard for long PDFs (10–150+ pages on mobile/iPad/desktop)
+  attachWindowedPdfImageManager(els.sourcePane);
 }
 
 let paperSheetObserver = null;
@@ -1912,6 +1968,7 @@ function setupSplitResizer() {
    GLOSSARY MANAGER & CONTEXTUAL TERM LOOKUP POPOVER
    ========================================================================== */
 function renderGlossary() {
+  if (els.glossaryCountBadge) els.glossaryCountBadge.textContent = String(state.glossary.length || 0);
   const q = state.glossaryFilter.trim().toLowerCase();
   const list = state.glossary.filter(
     (g) =>
@@ -2362,8 +2419,8 @@ async function translateScannedPdf(file, pdfData) {
       }
     },
     (chunkIdx, totalChunks, doneBlocks, totalBlocks, customMsg) => {
-      els.loaderProgressBar.style.width = `${Math.min(96, Math.round(35 + (chunkIdx / Math.max(1, totalChunks)) * 60))}%`;
-      els.loaderSubtitle.textContent = customMsg || `Đang dịch phần ${chunkIdx}/${totalChunks} (${doneBlocks}/${totalBlocks} đoạn)...`;
+      const pct = Math.min(96, Math.round(35 + (chunkIdx / Math.max(1, totalChunks)) * 60));
+      setLoaderProgress(pct, customMsg || `Đang dịch phần ${chunkIdx}/${totalChunks} (${doneBlocks}/${totalBlocks} đoạn)...`);
     }
   );
   const firstTitle = translated.find((b) => b.type === 'title' || b.type === 'heading')?.source;
@@ -2389,11 +2446,41 @@ async function translateScannedPdf(file, pdfData) {
 async function translateBlocksProgressively(blocks, options, onProgress = null) {
   // Always honor the Reflection (Andrew Ng 3-step self-critique) toggle unless explicitly overridden
   options = { reflection: Boolean(els.reflectionToggle?.checked), ...options };
+  const signal = options.signal || null;
+  const onChunkUpdate = typeof options.onChunkUpdate === 'function' ? options.onChunkUpdate : null;
+
+  const isAborted = () => Boolean(signal && signal.aborted);
+
+  // Translation Memory (TM): lookup exact cached segments BEFORE calling cloud API!
+  let tmHits = new Map();
+  let tmHitCount = 0;
+  if (blocks.length > 0 && options.sourceLang !== options.targetLang && !options.skipTm) {
+    try {
+      const tm = await lookupTmBlocks(blocks, options);
+      tmHits = tm.hits;
+      tmHitCount = tm.hitCount;
+    } catch {
+      // TM is optional
+    }
+  }
+
+  // If 100% of translatable prose blocks hit Translation Memory (and no OCR/beforeTranslate hook), skip consuming cloud quota!
+  const needsRemoteProse = blocks.some(
+    (b) => !isClientSkippedBlock(b) && typeof b.source === 'string' && b.source.trim() && !tmHits.has(b.id)
+  );
+  const needsRemoteMedia = blocks.some(
+    (b) => b.type === 'table' || (b.type === 'figure' && (b.mathTex || b.figTexts || !b.figOcr))
+  );
+  if (tmHitCount > 0 && !needsRemoteProse && !needsRemoteMedia && !options.beforeTranslate) {
+    if (onProgress) onProgress(1, 1, blocks.length, blocks.length, `Khớp Bộ nhớ dịch (TM) 100% (${tmHitCount} đoạn · 0ms, 0 tốn lượt dịch)!`);
+    return blocks.map((b) => (tmHits.has(b.id) ? { ...b, translated: tmHits.get(b.id), edited: false } : b));
+  }
+
   // Daily limit per account (5 translation runs/day): consumed once per translation job; throws a clear 429 message when exhausted
   const quota = await api.beginTranslationRun();
   showToast(
-    `Lượt dịch hôm nay: ${quota.used}/${quota.limit} (còn ${quota.remaining})${options.reflection ? ' · Chế độ Phản biện AI' : ''}`,
-    3800
+    `Lượt dịch hôm nay: ${quota.used}/${quota.limit} (còn ${quota.remaining})${options.reflection ? ' · Phản biện AI' : ''}${tmHitCount ? ` · Bộ nhớ dịch khớp ${tmHitCount} đoạn` : ''}`,
+    4000
   );
   const MAX_BLOCKS_PER_REQ = 18;
   const MAX_CHARS_PER_REQ = 6500;
@@ -2406,25 +2493,35 @@ async function translateBlocksProgressively(blocks, options, onProgress = null) 
   }
   const total = blocks.length;
 
-  // Build character-aware chunks so dense long papers never hit HTTP timeouts
+  // Apply TM hits up front so they render immediately during streaming and are skipped from Gemini chunks
+  const workingBlocks = blocks.map((b) =>
+    tmHits.has(b.id) ? { ...b, translated: tmHits.get(b.id), edited: false, _tmHit: true } : b
+  );
+  if (tmHitCount > 0 && onChunkUpdate) {
+    onChunkUpdate(workingBlocks.map(({ _tmHit, ...rest }) => rest), tmHitCount, total);
+  }
+
+  // Build character-aware chunks ONLY for uncached blocks (preserving exact original indices)
   const chunks = [];
   let cur = [];
   let curChars = 0;
-  for (const b of blocks) {
+  for (let idx = 0; idx < workingBlocks.length; idx++) {
+    const b = workingBlocks[idx];
+    if (b._tmHit) continue;
     const len = typeof b.source === 'string' && !isClientSkippedBlock(b) ? b.source.length : 60;
     if (cur.length > 0 && (cur.length >= MAX_BLOCKS_PER_REQ || curChars + len > MAX_CHARS_PER_REQ)) {
       chunks.push(cur);
       cur = [];
       curChars = 0;
     }
-    cur.push(b);
+    cur.push({ idx, block: b });
     curChars += len;
   }
   if (cur.length > 0) chunks.push(cur);
 
   // Proper names get ONE fixed spelling for the whole document (the chunks below are translated in separate requests)
-  if (options.sourceLang !== options.targetLang && chunks.length >= 2) {
-    if (onProgress) onProgress(0, chunks.length, 0, total, 'Đang thống nhất cách viết tên riêng trong toàn bộ bài...');
+  if (options.sourceLang !== options.targetLang && chunks.length >= 2 && !isAborted()) {
+    if (onProgress) onProgress(0, chunks.length, tmHitCount, total, 'Đang thống nhất cách viết tên riêng trong toàn bộ bài...');
     const names = await api.extractNames({ blocks, sourceLang: options.sourceLang, targetLang: options.targetLang });
     if (names.length) {
       const have = new Set((options.glossary || []).map((g) => String(g.source || '').toLowerCase()));
@@ -2433,14 +2530,16 @@ async function translateBlocksProgressively(blocks, options, onProgress = null) 
   }
 
   const totalChunks = chunks.length;
-  const chunkResults = new Array(totalChunks);
-  const CONCURRENCY = Math.min(3, totalChunks);
+  const CONCURRENCY = Math.min(3, Math.max(1, totalChunks));
   let nextChunkIdx = 0;
   let completedChunks = 0;
-  let completedBlocks = 0;
+  let completedBlocks = tmHitCount;
   let fatalError = null;
   let quotaExhausted = false;
   let rateLimitedUntil = 0;
+
+  // Strip non-serializable callbacks/signal before sending JSON over /api/translate
+  const { signal: _sig, onChunkUpdate: _cb, beforeTranslate: _bt, skipTm: _stm, ...apiOptions } = options;
 
   async function waitRateWindow() {
     const waitMs = rateLimitedUntil - Date.now();
@@ -2448,96 +2547,109 @@ async function translateBlocksProgressively(blocks, options, onProgress = null) 
   }
 
   async function translateChunkWorker() {
-    while (!fatalError) {
+    while (!fatalError && !isAborted()) {
       const c = nextChunkIdx++;
       if (c >= totalChunks) break;
-      const slice = chunks[c];
-      if (quotaExhausted) {
-        chunkResults[c] = slice;
-        completedChunks += 1;
-        completedBlocks += slice.length;
-        if (onProgress) onProgress(completedChunks, totalChunks, Math.min(completedBlocks, total), total);
-        continue;
-      }
+      const items = chunks[c];
+      const slice = items.map((it) => it.block);
+      let resolvedSlice = slice;
 
-      await waitRateWindow();
-      try {
-        const res = await api.translateBlocks({ blocks: slice, ...options });
-        chunkResults[c] = res.blocks || slice;
-      } catch (err) {
-        if (err?.status === 401) {
-          fatalError = err;
-          return;
-        }
-        if (err?.status === 429) {
-          if (err?.code === 'DAILY_LIMIT' || err?.code === 'RUN_REQUIRED') {
-            quotaExhausted = true;
-            chunkResults[c] = slice;
-          } else {
-            // Transient Gemini RPM burst: pause all workers briefly, then retry this chunk once
-            rateLimitedUntil = Math.max(rateLimitedUntil, Date.now() + 2500);
-            await waitRateWindow();
+      if (!quotaExhausted && !isAborted()) {
+        await waitRateWindow();
+        if (isAborted()) break;
+        try {
+          const res = await api.translateBlocks({ blocks: slice, ...apiOptions });
+          resolvedSlice = res.blocks || slice;
+        } catch (err) {
+          if (err?.status === 401) {
+            fatalError = err;
+            return;
+          }
+          if (err?.status === 429) {
+            if (err?.code === 'DAILY_LIMIT' || err?.code === 'RUN_REQUIRED') {
+              quotaExhausted = true;
+            } else {
+              rateLimitedUntil = Math.max(rateLimitedUntil, Date.now() + 2500);
+              await waitRateWindow();
+              if (!isAborted()) {
+                try {
+                  const retryRes = await api.translateBlocks({ blocks: slice, ...apiOptions });
+                  resolvedSlice = retryRes.blocks || slice;
+                } catch (retryErr) {
+                  if (retryErr?.status === 401) {
+                    fatalError = retryErr;
+                    return;
+                  }
+                }
+              }
+            }
+          } else if (!isAborted()) {
+            await new Promise((r) => setTimeout(r, 900));
             try {
-              const retryRes = await api.translateBlocks({ blocks: slice, ...options });
-              chunkResults[c] = retryRes.blocks || slice;
+              const retryRes = await api.translateBlocks({ blocks: slice, ...apiOptions });
+              resolvedSlice = retryRes.blocks || slice;
             } catch (retryErr) {
               if (retryErr?.status === 401) {
                 fatalError = retryErr;
                 return;
               }
-              chunkResults[c] = slice;
             }
-          }
-        } else {
-          await new Promise((r) => setTimeout(r, 900));
-          try {
-            const retryRes = await api.translateBlocks({ blocks: slice, ...options });
-            chunkResults[c] = retryRes.blocks || slice;
-          } catch (retryErr) {
-            if (retryErr?.status === 401) {
-              fatalError = retryErr;
-              return;
-            }
-            chunkResults[c] = slice;
           }
         }
       }
 
+      for (let j = 0; j < items.length; j++) {
+        const origIdx = items[j].idx;
+        const tb = resolvedSlice[j] || items[j].block;
+        workingBlocks[origIdx] = isClientSkippedBlock(tb) ? { ...tb, translated: tb.source } : tb;
+      }
+
       completedChunks += 1;
-      completedBlocks += slice.length;
+      completedBlocks += items.length;
+      if (onChunkUpdate && !isAborted()) {
+        onChunkUpdate(workingBlocks.map(({ _tmHit, ...rest }) => rest), Math.min(completedBlocks, total), total);
+      }
       if (onProgress) {
-        onProgress(completedChunks, totalChunks, Math.min(completedBlocks, total), total);
+        onProgress(completedChunks, Math.max(1, totalChunks), Math.min(completedBlocks, total), total);
       }
     }
   }
 
-  if (onProgress && totalChunks > 0) {
-    onProgress(0, totalChunks, 0, total, `Đang dịch song song ${CONCURRENCY} luồng (${totalChunks} phần)...`);
+  if (totalChunks > 0 && !isAborted()) {
+    if (onProgress) {
+      onProgress(
+        0,
+        totalChunks,
+        tmHitCount,
+        total,
+        tmHitCount > 0
+          ? `Bộ nhớ dịch khớp ${tmHitCount} đoạn · Đang dịch song song ${CONCURRENCY} luồng (${totalChunks} phần còn lại)...`
+          : `Đang dịch song song ${CONCURRENCY} luồng (${totalChunks} phần)...`
+      );
+    }
+    await Promise.all(Array.from({ length: CONCURRENCY }, () => translateChunkWorker()));
   }
-  await Promise.all(Array.from({ length: CONCURRENCY }, () => translateChunkWorker()));
   if (fatalError) throw fatalError;
 
-  const out = [];
-  for (let c = 0; c < totalChunks; c++) {
-    out.push(...(chunkResults[c] || chunks[c]));
-  }
+  const out = workingBlocks.map(({ _tmHit, ...b }) =>
+    isClientSkippedBlock(b) ? { ...b, translated: b.source } : b
+  );
 
-  // Ensure visual/table blocks preserve original verbatim
-  for (let i = 0; i < out.length; i++) {
-    if (isClientSkippedBlock(out[i])) {
-      out[i] = { ...out[i], translated: out[i].source };
-    }
+  // If user clicked Cancel, return partial progress cleanly so nothing completed so far is lost!
+  if (isAborted()) {
+    storeTmBlocks(out, apiOptions).catch(() => {});
+    return out;
   }
 
   // Targeted audit & retry pass for ANY missed or partially-English prose block
   const missedIndices = [];
   out.forEach((b, idx) => {
-    if (isClientBlockUnderTranslated(b, options)) missedIndices.push(idx);
+    if (isClientBlockUnderTranslated(b, apiOptions)) missedIndices.push(idx);
   });
 
-  if (missedIndices.length > 0 && options.sourceLang !== options.targetLang && !quotaExhausted) {
+  if (missedIndices.length > 0 && apiOptions.sourceLang !== apiOptions.targetLang && !quotaExhausted && !isAborted()) {
     if (onProgress) {
-      onProgress(totalChunks, totalChunks, total, total, `Đang rà soát & dịch bổ sung ${missedIndices.length} câu/đoạn còn sót...`);
+      onProgress(totalChunks, Math.max(1, totalChunks), total, total, `Đang rà soát & dịch bổ sung ${missedIndices.length} câu/đoạn còn sót...`);
     }
     const retryBatches = [];
     for (let i = 0; i < missedIndices.length; i += 6) {
@@ -2545,11 +2657,11 @@ async function translateBlocksProgressively(blocks, options, onProgress = null) 
     }
     let nextBatch = 0;
     const retryWorker = async () => {
-      while (nextBatch < retryBatches.length) {
+      while (nextBatch < retryBatches.length && !isAborted()) {
         const idxBatch = retryBatches[nextBatch++];
         const sub = idxBatch.map((idx) => out[idx]);
         try {
-          const res = await api.translateBlocks({ blocks: sub, ...options, forceRetranslateFromSource: true });
+          const res = await api.translateBlocks({ blocks: sub, ...apiOptions, forceRetranslateFromSource: true });
           (res.blocks || []).forEach((tb, j) => {
             if (idxBatch[j] !== undefined) out[idxBatch[j]] = tb;
           });
@@ -2561,24 +2673,27 @@ async function translateBlocksProgressively(blocks, options, onProgress = null) 
     await Promise.all(Array.from({ length: Math.min(2, retryBatches.length) }, () => retryWorker()));
   }
 
+  // Persist freshly translated prose blocks into Translation Memory (IndexedDB)
+  storeTmBlocks(out, apiOptions).catch(() => {});
+
   // Parallel multi-threaded stage: run Native Table translation, Math-word translation, and Figure OCR + Label translation CONCURRENTLY!
   const srcById = new Map(blocks.map((b) => [b.id, b]));
   const preparedBlocks = out.map((b) =>
     b.type === 'figure' && !b.figTexts && srcById.get(b.id)?.figTexts ? { ...b, figTexts: srcById.get(b.id).figTexts } : b
   );
 
-  if (options.sourceLang !== options.targetLang && !quotaExhausted) {
+  if (apiOptions.sourceLang !== apiOptions.targetLang && !quotaExhausted && !isAborted()) {
     const hasTables = preparedBlocks.some((b) => b.type === 'table');
     const hasMath = preparedBlocks.some((b) => b.type === 'figure' && b.mathTex);
     const hasRasterFigs = preparedBlocks.some((b) => b.type === 'figure' && !b.figOcr && !b.figTexts);
     const hasFigTexts = preparedBlocks.some((b) => b.type === 'figure' && b.figTexts);
 
     if ((hasTables || hasMath || hasRasterFigs || hasFigTexts) && onProgress) {
-      onProgress(totalChunks, totalChunks, total, total, 'Đang dịch song song bảng biểu, công thức và chữ trong sơ đồ/hình ảnh...');
+      onProgress(totalChunks, Math.max(1, totalChunks), total, total, 'Đang dịch song song bảng biểu, công thức và chữ trong sơ đồ/hình ảnh...');
     }
 
     const translateSlice = async (fake) => {
-      const r = await api.translateBlocks({ blocks: fake, ...options, forceRetranslateFromSource: true });
+      const r = await api.translateBlocks({ blocks: fake, ...apiOptions, forceRetranslateFromSource: true });
       return r.blocks;
     };
 
@@ -2597,14 +2712,14 @@ async function translateBlocksProgressively(blocks, options, onProgress = null) 
         : Promise.resolve(preparedBlocks),
       (async () => {
         let cur = preparedBlocks;
-        if (hasRasterFigs) {
+        if (hasRasterFigs && !isAborted()) {
           try {
             cur = await ocrRasterFigures(cur, (b) => getBlockAsset(b).imageUrl, (url) => api.ocrFigure(url), 3, 16);
           } catch (err) {
             if (err?.status === 401) throw err;
           }
         }
-        if (cur.some((b) => b.type === 'figure' && b.figTexts)) {
+        if (cur.some((b) => b.type === 'figure' && b.figTexts) && !isAborted()) {
           try {
             cur = await translateFigureTexts(cur, translateSlice, 30, 3);
           } catch (err) {
@@ -2691,9 +2806,16 @@ async function translateActiveDocument(forceRetranslateFromSource = true) {
   state.activeDoc.domain = els.domainSelect.value;
   state.activeDoc.tone = els.toneSelect.value;
 
-  const isHeavy = (state.activeDoc.sourceMeta?.pages || 1) >= 4 || (state.activeDoc.blocks?.length || 0) > 24;
-  const run = async () => {
+  const ctl = new AbortController();
+  state.translateAbortController = ctl;
+  let lastStreamRender = 0;
+
+  try {
+    els.translateBtn.disabled = true;
+    setLiveTranslateProgress(0, 'Đang chuẩn bị dịch cuốn chiếu (0%) — bạn có thể đọc ngay khi từng phần hoàn tất...', true);
     await refreshOutdatedPdfExtraction(state.activeDoc);
+    setLiveTranslateProgress(8, 'Đang kiểm tra Bộ nhớ dịch (TM) & phân luồng dịch song song...', true);
+
     const translatedBlocks = await translateBlocksProgressively(
       state.activeDoc.blocks,
       {
@@ -2702,35 +2824,46 @@ async function translateActiveDocument(forceRetranslateFromSource = true) {
         domain: state.activeDoc.domain,
         tone: state.activeDoc.tone,
         glossary: state.glossary,
-        forceRetranslateFromSource
+        forceRetranslateFromSource,
+        signal: ctl.signal,
+        onChunkUpdate: (partialBlocks) => {
+          if (!state.activeDoc) return;
+          state.activeDoc.blocks = partialBlocks;
+          const now = Date.now();
+          if (now - lastStreamRender > 420) {
+            lastStreamRender = now;
+            renderWorkspacePanes();
+          }
+        }
       },
       (chunkIdx, totalChunks, doneBlocks, totalBlocks, customMsg) => {
-        const pct = Math.min(96, Math.round(20 + (chunkIdx / totalChunks) * 75));
-        els.loaderProgressBar.style.width = `${pct}%`;
-        els.loaderSubtitle.textContent =
-          customMsg || `Đang dịch từng phần ${chunkIdx}/${totalChunks} (${doneBlocks}/${totalBlocks} khối văn bản)...`;
+        const ratio = totalChunks > 0 ? chunkIdx / totalChunks : 1;
+        const pct = Math.min(98, Math.max(10, Math.round(12 + ratio * 84)));
+        setLiveTranslateProgress(
+          pct,
+          customMsg || `Đang dịch cuốn chiếu ${chunkIdx}/${totalChunks} phần (${doneBlocks}/${totalBlocks} khối) — đã hiện bản dịch bên dưới...`,
+          true
+        );
       }
     );
+
     state.activeDoc.blocks = translatedBlocks;
     state.aiBlockOriginals.clear();
     await persistActiveDocument();
     renderWorkspacePanes();
-    return translatedBlocks;
-  };
 
-  try {
-    els.translateBtn.disabled = true;
-    if (isHeavy) {
-      await runHeavyLoader(
-        'Đang biên dịch toàn bộ tài liệu học thuật...',
-        `Áp dụng chuyên ngành & ${state.glossary.length} quy tắc Glossary`,
-        run
-      );
+    if (ctl.signal.aborted) {
+      setLiveTranslateProgress(100, 'Đã dừng dịch theo yêu cầu — các phần đã dịch xong vẫn được lưu lại.', true);
+      showToast('Đã dừng dịch — giữ nguyên các phần đã hoàn thành');
     } else {
-      await run();
+      setLiveTranslateProgress(100, 'Hoàn tất 100% dịch toàn bộ tài liệu & bảo toàn định dạng!', true);
+      showToast('Đã hoàn tất 100% dịch tài liệu & lưu Bộ nhớ dịch (TM)');
     }
-    showToast('Đã hoàn tất dịch toàn bộ tài liệu & bảo toàn định dạng');
+    setTimeout(() => {
+      if (state.translateAbortController === null) setLiveTranslateProgress(0, '', false);
+    }, 1800);
   } catch (err) {
+    setLiveTranslateProgress(0, '', false);
     if (err?.status === 429 && err?.code === 'DAILY_LIMIT') {
       showActionToast(
         `${err.message}`,
@@ -2742,6 +2875,7 @@ async function translateActiveDocument(forceRetranslateFromSource = true) {
       showToast(`Lỗi dịch: ${err.message}`);
     }
   } finally {
+    state.translateAbortController = null;
     els.translateBtn.disabled = false;
   }
 }
@@ -2807,10 +2941,11 @@ async function handleFileUpload(file) {
                 forceRetranslateFromSource: true
               },
               (chunkIdx, totalChunks, doneBlocks, totalBlocks, customMsg) => {
-                const pct = Math.min(96, Math.round(35 + (chunkIdx / totalChunks) * 60));
-                els.loaderProgressBar.style.width = `${pct}%`;
-                els.loaderSubtitle.textContent =
-                  customMsg || `Đang dịch phần ${chunkIdx}/${totalChunks} (${doneBlocks}/${totalBlocks} khối trên ${pdfData.visualPages.length} trang)...`;
+                const pct = Math.min(96, Math.round(35 + (chunkIdx / Math.max(1, totalChunks)) * 60));
+                setLoaderProgress(
+                  pct,
+                  customMsg || `Đang dịch phần ${chunkIdx}/${totalChunks} (${doneBlocks}/${totalBlocks} khối trên ${pdfData.visualPages.length} trang)...`
+                );
               }
             );
 
@@ -2898,10 +3033,11 @@ async function handleFileUpload(file) {
             forceRetranslateFromSource: true
           },
           (chunkIdx, totalChunks, doneBlocks, totalBlocks, customMsg) => {
-            const pct = Math.min(96, Math.round(30 + (chunkIdx / totalChunks) * 65));
-            els.loaderProgressBar.style.width = `${pct}%`;
-            els.loaderSubtitle.textContent =
-              customMsg || `Đang dịch phần ${chunkIdx}/${totalChunks} (${doneBlocks}/${totalBlocks} đoạn)...`;
+            const pct = Math.min(96, Math.round(30 + (chunkIdx / Math.max(1, totalChunks)) * 65));
+            setLoaderProgress(
+              pct,
+              customMsg || `Đang dịch phần ${chunkIdx}/${totalChunks} (${doneBlocks}/${totalBlocks} đoạn)...`
+            );
           }
         );
 
@@ -4746,9 +4882,8 @@ async function runOfflineBrowserTranslation() {
           sourceLang: srcLang,
           targetLang: tgtLang,
           onProgress: (done, total, msg) => {
-            const pct = total > 0 ? Math.min(96, Math.round(12 + (done / total) * 84)) : 20;
-            els.loaderProgressBar.style.width = `${pct}%`;
-            if (msg) els.loaderSubtitle.textContent = msg;
+            const pct = total > 0 ? Math.min(96, Math.round(10 + (done / total) * 86)) : 18;
+            setLoaderProgress(pct, msg);
           }
         });
         state.activeDoc.sourceLang = srcLang;
@@ -4935,6 +5070,103 @@ function showInlineCitationTooltip(pillEl) {
 }
 
 function bindFourPillarEvents() {
+  // 0. Live Cancel Button & Consolidated AI Tools Menu
+  els.cancelTranslateBtn?.addEventListener('click', () => {
+    if (state.translateAbortController) {
+      state.translateAbortController.abort();
+      setLiveTranslateProgress(
+        parseInt(els.liveTranslatePct?.textContent || '0', 10) || 0,
+        'Đang dừng an toàn và giữ lại các phần đã dịch xong...',
+        true
+      );
+    }
+  });
+
+  const syncAiToolsDot = () => {
+    const active = Boolean(els.reflectionToggle?.checked || state.speechReader?.speaking);
+    els.aiToolsActiveDot?.classList.toggle('hidden', !active);
+  };
+
+  els.aiToolsMenuBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    els.exportDropdown?.classList.remove('open');
+    els.aiToolsDropdown?.classList.toggle('open');
+  });
+  document.addEventListener('click', (e) => {
+    if (els.aiToolsDropdown && !els.aiToolsDropdown.contains(e.target)) {
+      els.aiToolsDropdown.classList.remove('open');
+    }
+  });
+  els.reflectionToggle?.addEventListener('change', () => {
+    syncAiToolsDot();
+    showToast(
+      els.reflectionToggle.checked
+        ? 'Đã bật Chế độ Phản biện AI (3 bước: Dịch nháp → Phản biện → Hiệu đính)'
+        : 'Đã tắt Chế độ Phản biện AI (chế độ dịch nhanh chuẩn)'
+    );
+  });
+
+  els.openSummaryBtn?.addEventListener('click', () => {
+    els.aiToolsDropdown?.classList.remove('open');
+    if (!state.activeDoc) {
+      showToast('Vui lòng mở một bài báo để Tóm tắt nhanh AI.');
+      return;
+    }
+    els.chatPaperDrawer?.classList.add('hidden');
+    els.auditDrawer?.classList.add('hidden');
+    openAiSummary();
+  });
+
+  els.openGlossaryBtn?.addEventListener('click', () => {
+    els.aiToolsDropdown?.classList.remove('open');
+    els.summaryDrawer?.classList.add('hidden');
+    els.chatPaperDrawer?.classList.add('hidden');
+    els.auditDrawer?.classList.add('hidden');
+    els.glossaryDrawer?.classList.remove('hidden');
+    renderGlossary();
+  });
+
+  // Glossary CSV/JSON Export & Import
+  els.exportGlossaryCsvBtn?.addEventListener('click', () => {
+    if (!state.glossary.length) {
+      showToast('Từ điển Glossary hiện đang trống.');
+      return;
+    }
+    const csv = exportGlossaryCsv(state.glossary);
+    triggerDownload('PPP_Translate_Glossary.csv', csv, 'text/csv;charset=utf-8');
+    showToast(`Đã xuất ${state.glossary.length} thuật ngữ ra file CSV`);
+  });
+
+  els.importGlossaryBtn?.addEventListener('click', () => {
+    if (!requireAuth('nhập Từ điển thuật ngữ (Glossary)')) return;
+    els.importGlossaryFileInput?.click();
+  });
+
+  els.importGlossaryFileInput?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const raw = await file.text();
+      const parsed = parseGlossaryImport(raw);
+      if (!parsed.length) {
+        showToast('Không tìm thấy thuật ngữ hợp lệ trong file (cột: source,mode,target,domain).');
+        return;
+      }
+      let added = 0;
+      for (const item of parsed.slice(0, 200)) {
+        const saved = await api.addGlossaryTerm(item);
+        upsertLocalGlossary(saved);
+        added++;
+      }
+      renderGlossary();
+      renderWorkspacePanes();
+      showToast(`Đã nhập thành công ${added} thuật ngữ vào Glossary!`);
+    } catch (err) {
+      showToast(`Lỗi nhập Glossary: ${err.message}`);
+    }
+  });
+
   // 1. 3-Mode Bilingual View Switch (2 cột / Xen kẽ / Chỉ dịch)
   els.viewModeSwitch?.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-view-mode]');
@@ -4956,6 +5188,7 @@ function bindFourPillarEvents() {
 
   // 3. Offline Browser AI Translation (Transformers.js ONNX, 0 quota)
   els.offlineTranslateBtn?.addEventListener('click', () => {
+    els.aiToolsDropdown?.classList.remove('open');
     runOfflineBrowserTranslation();
   });
 
@@ -4973,12 +5206,16 @@ function bindFourPillarEvents() {
     onStateChange: (speaking, current, total) => {
       els.speechReadBtn?.classList.toggle('is-active', speaking);
       if (els.speechReadLabel) {
-        els.speechReadLabel.textContent = speaking ? `Dừng (${current}/${total})` : 'Đọc to';
+        els.speechReadLabel.textContent = speaking
+          ? `Dừng đọc to (${current}/${total})`
+          : 'Đọc to bản dịch (Giọng nói TTS)';
       }
+      syncAiToolsDot();
     }
   });
 
   els.speechReadBtn?.addEventListener('click', () => {
+    els.aiToolsDropdown?.classList.remove('open');
     if (!state.speechReader?.isSupported()) {
       showToast('Trình duyệt hiện tại không hỗ trợ đọc giọng nói (Web Speech API).');
       return;
@@ -4995,10 +5232,10 @@ function bindFourPillarEvents() {
     if (!ok) showToast('Không có đoạn văn bản phù hợp để đọc to.');
   });
 
-  // 5. Chat with Paper & Sub-ms Full-Text Search Drawer (+ Ctrl+K shortcut)
+  // 5. Chat with Paper & Sub-ms Full-Text Search (Current Paper + Cross-Paper Library Search)
   const openChatDrawer = () => {
-    if (!state.activeDoc) {
-      showToast('Vui lòng mở một bài báo để tìm kiếm & hỏi đáp.');
+    if (!state.activeDoc && !state.documents.length) {
+      showToast('Chưa có tài liệu nào để tìm kiếm hoặc hỏi đáp.');
       return;
     }
     els.summaryDrawer?.classList.add('hidden');
@@ -5013,30 +5250,78 @@ function bindFourPillarEvents() {
 
   document.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-      if (state.activeDoc) {
+      if (state.activeDoc || state.documents.length) {
         e.preventDefault();
         openChatDrawer();
       }
     } else if (e.key === 'Escape') {
       els.citationTooltip?.classList.add('hidden');
       els.citationModal?.classList.add('hidden');
+      els.batchModal?.classList.add('hidden');
+      els.aiToolsDropdown?.classList.remove('open');
     }
   });
 
-  els.docSearchInput?.addEventListener('input', () => {
-    const q = els.docSearchInput.value.trim();
+  const runLiveSearch = () => {
+    const q = (els.docSearchInput?.value || '').trim();
     if (!q) {
       els.docSearchResults?.classList.add('hidden');
       if (els.docSearchCount) els.docSearchCount.textContent = '';
       return;
     }
     const t0 = performance.now();
+    if (!els.docSearchResults) return;
+    els.docSearchResults.innerHTML = '';
+
+    if (state.searchScope === 'library') {
+      const qFold = q.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, 'd');
+      const libHits = [];
+      for (const doc of state.documents) {
+        const titleFold = String(doc.title || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, 'd');
+        const citeFold = String(doc.sourceMeta?.citationId || '').toLowerCase();
+        if (titleFold.includes(qFold) || citeFold.includes(qFold)) {
+          libHits.push({ doc, blockId: null, page: 1, snippet: `Tiêu đề: ${doc.title}`, score: 10 });
+        }
+        if (Array.isArray(doc.blocks) && doc.blocks.length) {
+          const idx = buildDocSearchIndex(doc);
+          const docHits = searchDocIndex(idx, q, 3);
+          for (const h of docHits) {
+            libHits.push({ doc, blockId: h.blockId, page: h.page, snippet: h.trg, score: h.score });
+          }
+        }
+      }
+      libHits.sort((a, b) => b.score - a.score);
+      const top = libHits.slice(0, 18);
+      const ms = Math.max(0.1, performance.now() - t0).toFixed(1);
+      if (els.docSearchCount) els.docSearchCount.textContent = `${top.length} kết quả · ${ms}ms`;
+      if (!top.length) {
+        els.docSearchResults.innerHTML = `<div class="doc-search-hit" style="color:var(--text-muted);cursor:default;">Không tìm thấy "${escapeHtml(q)}" trong thư viện</div>`;
+      } else {
+        for (const h of top) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'doc-search-hit';
+          const shortTitle = String(h.doc.title || 'Tài liệu').slice(0, 42);
+          const snippet = h.snippet.length > 130 ? `${h.snippet.slice(0, 130)}…` : h.snippet;
+          btn.innerHTML = `<span class="doc-search-hit-page">${escapeHtml(shortTitle)} · Tr.${h.page}</span>${escapeHtml(snippet)}`;
+          btn.addEventListener('click', async () => {
+            if (state.activeDoc?.id !== h.doc.id) {
+              selectDocument(h.doc);
+              await ensureDocumentLoaded(h.doc);
+            }
+            setTimeout(() => scrollToBlockOrPage(h.blockId, h.page), 120);
+          });
+          els.docSearchResults.appendChild(btn);
+        }
+      }
+      els.docSearchResults.classList.remove('hidden');
+      return;
+    }
+
     const index = getActiveDocSearchIndex();
     const hits = searchDocIndex(index, q, 14);
     const ms = Math.max(0.1, performance.now() - t0).toFixed(1);
     if (els.docSearchCount) els.docSearchCount.textContent = `${hits.length} kết quả · ${ms}ms`;
-    if (!els.docSearchResults) return;
-    els.docSearchResults.innerHTML = '';
     if (!hits.length) {
       els.docSearchResults.innerHTML = `<div class="doc-search-hit" style="color:var(--text-muted);cursor:default;">Không tìm thấy đoạn chứa "${escapeHtml(q)}"</div>`;
     } else {
@@ -5051,7 +5336,25 @@ function bindFourPillarEvents() {
       }
     }
     els.docSearchResults.classList.remove('hidden');
+  };
+
+  els.searchScopeTabs?.addEventListener('click', (e) => {
+    const tab = e.target.closest('[data-scope]');
+    if (!tab) return;
+    state.searchScope = tab.dataset.scope;
+    els.searchScopeTabs.querySelectorAll('.search-scope-tab').forEach((b) => {
+      b.classList.toggle('active', b.dataset.scope === state.searchScope);
+    });
+    if (els.docSearchInput) {
+      els.docSearchInput.placeholder =
+        state.searchScope === 'library'
+          ? 'Tìm xuyên suốt toàn bộ bài báo trong thư viện...'
+          : 'Tìm nhanh trong bài (có/không dấu)...';
+    }
+    runLiveSearch();
   });
+
+  els.docSearchInput?.addEventListener('input', runLiveSearch);
 
   els.chatQuickPrompts?.addEventListener('click', (e) => {
     const chip = e.target.closest('[data-prompt]');
@@ -5075,7 +5378,10 @@ function bindFourPillarEvents() {
   });
 
   // 6. Citation Generator Modal (APA / IEEE / Chicago / Vancouver / BibTeX)
-  els.openCiteModalBtn?.addEventListener('click', openCitationModal);
+  els.openCiteModalBtn?.addEventListener('click', () => {
+    els.aiToolsDropdown?.classList.remove('open');
+    openCitationModal();
+  });
   els.closeCitationModalBtn?.addEventListener('click', () => els.citationModal?.classList.add('hidden'));
   els.citationModal?.addEventListener('click', (e) => {
     if (e.target === els.citationModal) els.citationModal.classList.add('hidden');
@@ -5107,7 +5413,7 @@ function bindFourPillarEvents() {
     showToast(`Đã tải xuống ${base}.bib`);
   });
 
-  // 7. Interactive Inline [n] Citation Tooltip (click or hover on .cite-pill)
+  // 7. Interactive Inline [n] Citation Tooltip (click on .cite-pill)
   const handleCiteEvent = (e) => {
     const pill = e.target.closest('.cite-pill');
     if (pill) {
@@ -5124,6 +5430,214 @@ function bindFourPillarEvents() {
       els.citationTooltip.classList.add('hidden');
     }
   });
+
+  // 8. Batch Multi-File Translation Queue (0% -> 100% per file + overall + .ZIP download)
+  const renderBatchQueue = () => {
+    if (!els.batchQueueList) return;
+    els.batchQueueList.innerHTML = '';
+    if (!state.batchQueue.length) {
+      els.batchQueueList.innerHTML = `<li style="text-align:center;color:var(--text-muted);font-size:12.5px;padding:12px;">Chưa có file nào trong hàng đợi</li>`;
+      els.batchOverallWrap?.classList.add('hidden');
+      els.downloadBatchZipBtn?.classList.add('hidden');
+      return;
+    }
+    const doneCount = state.batchQueue.filter((it) => it.status === 'done').length;
+    const avgPct = Math.round(state.batchQueue.reduce((s, it) => s + (it.pct || 0), 0) / state.batchQueue.length);
+    els.batchOverallWrap?.classList.remove('hidden');
+    if (els.batchOverallText) els.batchOverallText.textContent = `Tổng tiến độ (${doneCount}/${state.batchQueue.length} file xong)`;
+    if (els.batchOverallPct) els.batchOverallPct.textContent = `${avgPct}%`;
+    if (els.batchOverallFill) els.batchOverallFill.style.width = `${avgPct}%`;
+    els.downloadBatchZipBtn?.classList.toggle('hidden', doneCount === 0);
+
+    for (const item of state.batchQueue) {
+      const li = document.createElement('li');
+      li.className = `batch-item ${item.status === 'done' ? 'is-done' : item.status === 'error' ? 'is-error' : ''}`;
+      li.innerHTML = `
+        <div class="batch-item-top">
+          <span class="batch-item-name">${escapeHtml(item.file.name)}</span>
+          <span class="batch-item-status">${escapeHtml(item.label || `${item.pct || 0}%`)}</span>
+        </div>
+        <div class="live-progress-track">
+          <div class="live-progress-fill" style="width:${Math.max(0, Math.min(100, Math.round(item.pct || 0)))}%"></div>
+        </div>
+      `;
+      els.batchQueueList.appendChild(li);
+    }
+  };
+
+  const enqueueBatchFiles = (fileList) => {
+    const files = Array.from(fileList || []).filter((f) => /\.(pdf|docx|txt|md|tex)$/i.test(f.name));
+    if (!files.length) return;
+    for (const f of files) {
+      state.batchQueue.push({ file: f, status: 'pending', pct: 0, label: 'Chờ dịch · 0%', doc: null });
+    }
+    renderBatchQueue();
+  };
+
+  els.openBatchModalBtn?.addEventListener('click', () => {
+    els.aiToolsDropdown?.classList.remove('open');
+    if (!requireAuth('sử dụng Dịch hàng loạt nhiều file')) return;
+    renderBatchQueue();
+    els.batchModal?.classList.remove('hidden');
+  });
+  els.closeBatchModalBtn?.addEventListener('click', () => els.batchModal?.classList.add('hidden'));
+  els.batchDropzone?.addEventListener('click', () => els.batchFileInput?.click());
+  els.batchDropzone?.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    els.batchDropzone.classList.add('dragover');
+  });
+  els.batchDropzone?.addEventListener('dragleave', () => els.batchDropzone.classList.remove('dragover'));
+  els.batchDropzone?.addEventListener('drop', (e) => {
+    e.preventDefault();
+    els.batchDropzone.classList.remove('dragover');
+    enqueueBatchFiles(e.dataTransfer?.files);
+  });
+  els.batchFileInput?.addEventListener('change', (e) => {
+    enqueueBatchFiles(e.target.files);
+    e.target.value = '';
+  });
+  els.clearBatchBtn?.addEventListener('click', () => {
+    if (state.batchRunning) return;
+    state.batchQueue = [];
+    renderBatchQueue();
+  });
+
+  els.startBatchBtn?.addEventListener('click', async () => {
+    if (state.batchRunning || !state.batchQueue.length) return;
+    if (!requireAuth('dịch hàng loạt tài liệu')) return;
+    state.batchRunning = true;
+    if (els.startBatchBtn) els.startBatchBtn.disabled = true;
+
+    try {
+      for (const item of state.batchQueue) {
+        if (item.status === 'done') continue;
+        item.status = 'running';
+        item.pct = 5;
+        item.label = 'Đang đọc file · 5%';
+        renderBatchQueue();
+        try {
+          const f = item.file;
+          let blocks = [];
+          let title = f.name.replace(/\.[^.]+$/, '');
+          let sourceType = 'text';
+          let sourceMeta = { fileName: f.name, pages: 1, layout: 'single-column' };
+
+          if (/\.pdf$/i.test(f.name)) {
+            const pdfData = await extractPdfWithVisualLayout(f, null, await pdfExtractOptions());
+            const { leanBlocks } = extractAndStripPdfAssets(pdfData.blocks);
+            blocks = leanBlocks;
+            title = pdfData.title || title;
+            sourceType = pdfData.sourceType;
+            sourceMeta = pdfData.sourceMeta;
+          } else if (/\.docx$/i.test(f.name)) {
+            const ex = await extractDocxFile(f);
+            const parsed = await api.uploadFile({ fileName: f.name, mimeType: f.type, plainText: ex.plainText, pages: ex.pages, layout: ex.layout });
+            blocks = parsed.blocks || [];
+            title = parsed.title || title;
+            sourceType = 'docx';
+          } else {
+            const text = await f.text();
+            const parsed = await api.uploadFile({ fileName: f.name, mimeType: f.type, plainText: text });
+            blocks = parsed.blocks || [];
+            title = parsed.title || title;
+            sourceType = /\.tex$/i.test(f.name) ? 'tex' : /\.md$/i.test(f.name) ? 'md' : 'txt';
+          }
+
+          item.pct = 20;
+          item.label = `Đang dịch (${blocks.length} khối) · 20%`;
+          renderBatchQueue();
+
+          const translated = await translateBlocksProgressively(
+            blocks,
+            {
+              sourceLang: els.sourceLangSelect.value,
+              targetLang: els.targetLangSelect.value,
+              domain: els.domainSelect.value,
+              tone: els.toneSelect.value,
+              glossary: state.glossary,
+              forceRetranslateFromSource: true
+            },
+            (chunkIdx, totalChunks) => {
+              item.pct = Math.min(96, Math.round(20 + (chunkIdx / Math.max(1, totalChunks)) * 75));
+              item.label = `Đang dịch · ${item.pct}%`;
+              renderBatchQueue();
+            }
+          );
+
+          const saved = await api.saveDocument({
+            title,
+            folderId: state.activeFolderId || 'all',
+            sourceType,
+            sourceMeta,
+            sourceLang: els.sourceLangSelect.value,
+            targetLang: els.targetLangSelect.value,
+            domain: els.domainSelect.value,
+            tone: els.toneSelect.value,
+            blocks: translated
+          });
+          state.documents.unshift(saved);
+          item.doc = saved;
+          item.pct = 100;
+          item.status = 'done';
+          item.label = 'Hoàn tất · 100%';
+          renderHistory();
+          renderBatchQueue();
+        } catch (err) {
+          item.status = 'error';
+          item.label = `Lỗi: ${err.message || 'Thất bại'}`;
+          renderBatchQueue();
+          if (err?.status === 429 && err?.code === 'DAILY_LIMIT') {
+            showToast(err.message, 5000);
+            break;
+          }
+        }
+      }
+      showToast('Đã xử lý xong hàng đợi dịch hàng loạt! Bạn có thể bấm Tải tất cả (.ZIP).', 4500);
+    } finally {
+      state.batchRunning = false;
+      if (els.startBatchBtn) els.startBatchBtn.disabled = false;
+    }
+  });
+
+  els.downloadBatchZipBtn?.addEventListener('click', async () => {
+    const doneItems = state.batchQueue.filter((it) => it.status === 'done' && it.doc);
+    if (!doneItems.length) return;
+    showToast('Đang đóng gói tất cả bản dịch (.DOCX + .MD) thành 1 file .ZIP...');
+    try {
+      const zipEntries = [];
+      for (const it of doneItems) {
+        const safeBase = String(it.doc.title || it.file.name)
+          .replace(/[^a-zA-Z0-9\u00C0-\u024F\u1E00-\u1EFF _-]+/g, '')
+          .trim()
+          .replace(/\s+/g, '_')
+          .slice(0, 56) || 'document';
+        try {
+          const docx = await generateAcademicDocx(it.doc, {
+            bilingual: false,
+            fontStyleOverride: state.pdfFontOverride,
+            fontNameOverride: state.customFont
+          });
+          const buf = docx.bytes || new Uint8Array(await docx.blob.arrayBuffer());
+          zipEntries.push({ name: `${safeBase}_translated.docx`, data: buf });
+        } catch {
+          const md = (it.doc.blocks || []).map((b) => (typeof b.translated === 'string' ? b.translated : '')).filter(Boolean).join('\n\n');
+          zipEntries.push({ name: `${safeBase}_translated.md`, data: md });
+        }
+      }
+      const zipBlob = createZipBlob(zipEntries);
+      triggerDownload(`PPP_Translate_Batch_${doneItems.length}_files.zip`, zipBlob, 'application/zip');
+      showToast(`Đã tải xuống gói .ZIP gồm ${zipEntries.length} tài liệu đã dịch!`);
+    } catch (err) {
+      showToast(`Lỗi tạo file .ZIP: ${err.message}`);
+    }
+  });
+
+  // 9. Register PWA Service Worker for instant launch & offline reading
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && window.location.protocol !== 'file:') {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    });
+  }
 }
 
 async function init() {

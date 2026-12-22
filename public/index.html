@@ -342,43 +342,62 @@
             <span id="auditBadgeText">Kiểm tra: 100%</span>
           </button>
 
-          <label class="reflection-pill" title="Chế độ Dịch Chuyên Sâu (Andrew Ng Reflection: Dịch nháp → AI phản biện thuật ngữ → Hiệu đính bản cuối)">
-            <input type="checkbox" id="reflectionToggle" />
-            <span class="reflection-dot"></span>
-            <span>Phản biện AI</span>
-          </label>
+          <!-- Consolidated Minimalist AI Academic Tools Menu -->
+          <div class="dropdown" id="aiToolsDropdown">
+            <button type="button" class="btn-tool-pill" id="aiToolsMenuBtn" title="Mở công cụ học thuật AI (Tóm tắt, Glossary, Trích dẫn, Phản biện, Đọc to, Dịch hàng loạt)">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z" />
+              </svg>
+              <span>Công cụ AI</span>
+              <span class="ai-tools-dot hidden" id="aiToolsActiveDot" aria-hidden="true"></span>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </button>
+            <div class="dropdown-menu ai-tools-menu" id="aiToolsMenu">
+              <div class="dropdown-label">Hỗ trợ đọc hiểu &amp; học thuật</div>
+              <button type="button" class="dropdown-item" id="openSummaryBtn">
+                <span class="item-title">Tóm tắt nhanh bài báo (AI Summary)</span>
+                <span class="item-sub">Trích xuất Mục tiêu, Phương pháp, Kết quả &amp; Hạn chế</span>
+              </button>
+              <button type="button" class="dropdown-item" id="openGlossaryBtn">
+                <span class="item-title">Từ điển thuật ngữ (Glossary) <span class="menu-badge" id="glossaryCountBadge">0</span></span>
+                <span class="item-sub">Ghim từ giữ nguyên/dịch cố định &amp; Nhập/Xuất CSV</span>
+              </button>
+              <button type="button" class="dropdown-item" id="openCiteModalBtn">
+                <span class="item-title">Trích dẫn bài báo này (APA / IEEE / BibTeX)</span>
+                <span class="item-sub">Tự động chuẩn hóa qua Crossref DOI &amp; tải file .bib</span>
+              </button>
+              <button type="button" class="dropdown-item" id="speechReadBtn">
+                <span class="item-title" id="speechReadLabel">Đọc to bản dịch (Giọng nói TTS)</span>
+                <span class="item-sub">Đọc nối tiếp từng đoạn &amp; tự động làm nổi bật vị trí</span>
+              </button>
+              <div class="dropdown-divider"></div>
+              <div class="dropdown-label">Chế độ dịch nâng cao &amp; hàng loạt</div>
+              <label class="dropdown-item dropdown-toggle-item" title="Chu trình 3 bước kiểu Andrew Ng: Dịch nháp → AI phản biện thuật ngữ → Hiệu đính bản cuối">
+                <span class="dropdown-toggle-copy">
+                  <span class="item-title">Chế độ Phản biện AI (Reflection)</span>
+                  <span class="item-sub">Tự rà soát thuật ngữ &amp; nâng văn phong chuẩn tạp chí</span>
+                </span>
+                <input type="checkbox" id="reflectionToggle" class="menu-switch-input" />
+                <span class="menu-switch-track"><span class="menu-switch-thumb"></span></span>
+              </label>
+              <button type="button" class="dropdown-item" id="offlineTranslateBtn">
+                <span class="item-title">Dịch cục bộ trên trình duyệt (AI ONNX · 0 quota)</span>
+                <span class="item-sub">Chạy 100% offline trên máy bạn, bảo mật tài liệu nội bộ</span>
+              </button>
+              <button type="button" class="dropdown-item" id="openBatchModalBtn">
+                <span class="item-title">Dịch hàng loạt nhiều file (Batch Queue → .ZIP)</span>
+                <span class="item-sub">Kéo thả nhiều bài báo cùng lúc, theo dõi tiến độ 0–100%</span>
+              </button>
+            </div>
+          </div>
 
-          <button class="btn-tool-pill" id="openChatDrawerBtn" title="Tìm kiếm toàn văn siêu tốc (FlexSearch) & Hỏi đáp với bài báo (Ctrl+K)">
+          <button class="btn-tool-pill" id="openChatDrawerBtn" title="Tìm kiếm toàn văn (trong bài &amp; toàn thư viện) và Hỏi đáp bài báo (Ctrl+K)">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
             </svg>
             <span>Hỏi đáp</span>
-          </button>
-
-          <button class="btn-tool-pill" id="openCiteModalBtn" title="Xuất trích dẫn bài báo này chuẩn APA / IEEE / Chicago / Vancouver / BibTeX">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z" />
-              <path d="M15 21c3 0 7-1 7-8V5c0-1.25-.757-2.017-2-2h-4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2h.75c0 2.25.25 4-2.75 4v3c0 1 0 1 1 1z" />
-            </svg>
-            <span>Trích dẫn</span>
-          </button>
-
-          <button class="btn-tool-pill" id="speechReadBtn" title="Đọc to bản dịch bằng giọng nói (Web Speech API)">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-              <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
-              <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
-            </svg>
-            <span id="speechReadLabel">Đọc to</span>
-          </button>
-
-          <button class="btn-tool-pill" id="offlineTranslateBtn" title="Dịch cục bộ 100% trên trình duyệt bằng AI ONNX (0 tốn quota, bảo mật nội bộ)">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <rect x="4" y="4" width="16" height="16" rx="2" />
-              <rect x="9" y="9" width="6" height="6" />
-              <path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3" />
-            </svg>
-            <span>AI cục bộ</span>
           </button>
         </div>
 
@@ -408,6 +427,21 @@
         <button class="pane-tab active" data-pane="both">Song song</button>
         <button class="pane-tab" data-pane="source">Văn bản gốc</button>
         <button class="pane-tab" data-pane="target">Bản dịch</button>
+      </div>
+
+      <!-- Non-Blocking Live Streaming Translation Progress Bar (0% -> 100% + Cancel) -->
+      <div class="live-translate-bar hidden" id="liveTranslateBar" role="status" aria-live="polite">
+        <div class="live-translate-top">
+          <div class="live-translate-info">
+            <span class="spinner-inline" aria-hidden="true"></span>
+            <span class="live-translate-pct" id="liveTranslatePct">0%</span>
+            <span class="live-translate-text" id="liveTranslateText">Đang khởi tạo tiến trình dịch cuốn chiếu...</span>
+          </div>
+          <button type="button" class="btn-cancel-translate" id="cancelTranslateBtn">Dừng dịch</button>
+        </div>
+        <div class="live-progress-track">
+          <div class="live-progress-fill" id="liveTranslateFill" style="width: 0%"></div>
+        </div>
       </div>
 
       <!-- =========================================================
@@ -530,8 +564,11 @@
                 <p id="loaderSubtitle">Phát hiện bố cục 2 cột & bảo toàn công thức LaTeX</p>
               </div>
             </div>
-            <div class="progress-bar-wrap">
-              <div class="progress-bar-fill" id="loaderProgressBar" style="width: 12%"></div>
+            <div class="progress-bar-row">
+              <div class="progress-bar-wrap">
+                <div class="progress-bar-fill" id="loaderProgressBar" style="width: 0%"></div>
+              </div>
+              <span class="loader-pct" id="loaderPercent">0%</span>
             </div>
             <ul class="loader-steps" id="loaderSteps">
               <li data-step="0" class="active"><span class="step-dot"></span>Phân tích cấu trúc trang & nhận diện cột
@@ -815,9 +852,13 @@
       <ul class="glossary-list" id="glossaryList"></ul>
     </div>
 
-    <div class="drawer-footer">
-      <button class="btn-primary btn-full" id="applyGlossaryRetranslateBtn">Áp dụng Glossary & Dịch lại tài
-        liệu</button>
+    <div class="drawer-footer glossary-drawer-footer">
+      <div class="glossary-io-row">
+        <button type="button" class="btn-outline btn-xs" id="exportGlossaryCsvBtn">Xuất CSV</button>
+        <button type="button" class="btn-outline btn-xs" id="importGlossaryBtn">Nhập CSV / JSON</button>
+        <input type="file" id="importGlossaryFileInput" accept=".csv,.json,text/csv,application/json" hidden />
+      </div>
+      <button class="btn-primary btn-full" id="applyGlossaryRetranslateBtn">Áp dụng Glossary &amp; Dịch lại tài liệu</button>
     </div>
   </aside>
 
@@ -912,6 +953,12 @@
     </div>
 
     <div class="drawer-body chat-drawer-body">
+      <!-- Search Scope Tabs: Current Document vs Entire Library (Cross-Paper Search) -->
+      <div class="search-scope-tabs" id="searchScopeTabs" role="tablist">
+        <button type="button" class="search-scope-tab active" data-scope="doc">Trong bài đang mở</button>
+        <button type="button" class="search-scope-tab" data-scope="library">Toàn bộ thư viện</button>
+      </div>
+
       <!-- Instant Full-Text Search -->
       <div class="doc-search-box">
         <div class="doc-search-input-wrap">
@@ -1001,6 +1048,50 @@
       </button>
     </div>
     <div class="cite-tooltip-body" id="citeTooltipBody"></div>
+  </div>
+
+  <!-- =========================================================
+       MODAL: Batch Multi-File Translation Queue (0-100% + ZIP)
+  ========================================================== -->
+  <div class="modal-backdrop hidden" id="batchModal" role="dialog" aria-modal="true" aria-labelledby="batchModalTitle">
+    <div class="modal-card batch-modal-card">
+      <div class="modal-header">
+        <div>
+          <h3 id="batchModalTitle">Dịch hàng loạt nhiều tài liệu (Batch Queue)</h3>
+          <p>Kéo thả nhiều file PDF, DOCX, TXT, Markdown hoặc .TEX — tự động dịch tuần tự &amp; đóng gói .ZIP</p>
+        </div>
+        <button class="icon-btn" id="closeBatchModalBtn" aria-label="Đóng">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M18 6 6 18M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="dropzone batch-dropzone" id="batchDropzone">
+          <input type="file" id="batchFileInput" accept=".pdf,.docx,.txt,.md,.tex" multiple hidden />
+          <h4>Chọn hoặc kéo thả <strong>nhiều tài liệu</strong> vào đây</h4>
+          <p>Áp dụng cùng cấu hình ngôn ngữ, chuyên ngành, văn phong &amp; Bộ nhớ dịch (TM)</p>
+        </div>
+
+        <div class="batch-overall hidden" id="batchOverallWrap">
+          <div class="batch-overall-head">
+            <span id="batchOverallText">Tổng tiến độ</span>
+            <strong class="loader-pct" id="batchOverallPct">0%</strong>
+          </div>
+          <div class="live-progress-track">
+            <div class="live-progress-fill" id="batchOverallFill" style="width: 0%"></div>
+          </div>
+        </div>
+
+        <ul class="batch-queue-list" id="batchQueueList"></ul>
+
+        <div class="batch-actions">
+          <button type="button" class="btn-outline btn-sm" id="clearBatchBtn">Xóa danh sách</button>
+          <button type="button" class="btn-outline btn-sm hidden" id="downloadBatchZipBtn">Tải tất cả (.ZIP)</button>
+          <button type="button" class="btn-primary btn-sm" id="startBatchBtn">Bắt đầu dịch hàng loạt</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- Toast Notification -->

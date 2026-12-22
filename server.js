@@ -16,6 +16,7 @@ if (fs.existsSync(envPath)) {
 }
 
 const {
+  closeStorage,
   getTranslationUsage,
   takeTranslationRun,
   hasTranslationRun,
@@ -107,11 +108,24 @@ function cacheStaticBuffer(key, buf) {
 }
 
 function securityHeaders(req) {
+  const csp = [
+    "default-src 'self'",
+    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://accounts.google.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com",
+    "font-src 'self' data: https://fonts.gstatic.com https://cdn.jsdelivr.net",
+    "img-src 'self' data: blob: https:",
+    "connect-src 'self' data: blob: https://accounts.google.com https://cdn.jsdelivr.net https://huggingface.co https://*.huggingface.co https://*.hf.co https://api.crossref.org https://api.openalex.org https://*.wikipedia.org https://api.dictionaryapi.dev https://generativelanguage.googleapis.com https://aiplatform.googleapis.com",
+    "worker-src 'self' blob: https://cdn.jsdelivr.net https://cdnjs.cloudflare.com",
+    "frame-src 'self' https://accounts.google.com",
+    "object-src 'none'",
+    "base-uri 'self'"
+  ].join('; ');
   const headers = {
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'strict-origin-when-cross-origin',
     'X-Frame-Options': 'SAMEORIGIN',
-    'Permissions-Policy': 'camera=(), microphone=(), geolocation=()'
+    'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+    'Content-Security-Policy': csp
   };
   if (req && isHttpsRequest(req)) {
     headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains';
@@ -294,6 +308,7 @@ function serveStatic(req, res, pathname) {
       'Cache-Control': cacheControl,
       ETag: etag,
       'Last-Modified': lastModified,
+      ...(normPath.endsWith('/public/sw.js') ? { 'Service-Worker-Allowed': '/' } : {}),
       ...(isCompressible ? { Vary: 'Accept-Encoding' } : {})
     };
 
@@ -947,6 +962,22 @@ if (require.main === module) {
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`PPP Translate Academic Studio running at http://0.0.0.0:${PORT}`);
   });
+
+  // Clean Graceful Shutdown on Render redeploy / SIGTERM / SIGINT
+  let shuttingDown = false;
+  const shutdown = (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[Server] Received ${signal}, shutting down cleanly...`);
+    const forceTimer = setTimeout(() => process.exit(0), 6000);
+    forceTimer.unref();
+    server.close(async () => {
+      await closeStorage();
+      process.exit(0);
+    });
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 module.exports = server;
