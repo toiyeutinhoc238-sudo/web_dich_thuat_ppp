@@ -9,6 +9,7 @@
  *   * Exact spatial bounding boxes preserved on every block for Left <-> Right hover cross-highlighting!
  */
 import { regroupTableTexts } from './table-ai.js';
+import { repairLegacyPdfItems, computeGarbledScore, buildBlocksFromPageOcr, stitchMultipageTables, guardFragmentedMathBlocks } from './pdf-hard-shield.js';
 
 let pdfJsPromise = null;
 
@@ -4560,7 +4561,7 @@ function linkSplitParagraphs(blocks) {
 
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
 const INK_BOLD_RATIO = 1.22;
-export const EXTRACT_VERSION = 45;
+export const EXTRACT_VERSION = 46;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();
@@ -4584,6 +4585,11 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
   let aiPages = 0;
   let tableAiCount = 0;
   let scannedPages = 0; // pages with ink but no text layer (a scan): nothing there for the translator to read
+  let legacyEncoding = null;
+  let legacyRepairedCount = 0;
+  let garbledPages = 0;
+  let ocrRecoveredPages = 0;
+  let mathClustersGuarded = 0;
   let renderedCount = 0;
 
   for (let p = 1; p <= maxPages; p++) {
@@ -4607,19 +4613,39 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
     // Some PDFs map their space glyph to U+0000 (the text then reads "Nguyễn Thị Tố"): treat it as a space
     for (const it of textContent.items || []) if (typeof it.str === 'string' && it.str.includes(' ')) it.str = it.str.replace(/ /g, ' ');
 
-    // Scan detection: a page that shows content but carries (almost) no text layer is a picture of a page
+    // Hard-PDF Shield 1: Repair legacy Vietnamese fonts (TCVN3 .VnTime / VNI-Times) -> Unicode before layout
+    const legacyRep = repairLegacyPdfItems(textContent.items, textContent.styles, page);
+    if (legacyRep.repairedCount > 0) {
+      legacyRepairedCount += legacyRep.repairedCount;
+      legacyEncoding = legacyEncoding || legacyRep.encoding;
+    }
+
+    // Hard-PDF Shield 2: Scan & Garbled-CMap detection (pages with ink but no/broken text layer)
     renderedCount++;
+    let pageNeedsFullOcr = false;
     {
       let textChars = 0;
-      for (const item of textContent.items || []) textChars += (item.str || '').trim().length;
-      if (textChars < 25) {
+      const rawPieces = [];
+      for (const item of textContent.items || []) {
+        const st = (item.str || '').trim();
+        textChars += st.length;
+        if (st) rawPieces.push(st);
+      }
+      const garbled = computeGarbledScore(rawPieces.join(' '));
+      if (garbled.isGarbled) {
+        garbledPages++;
+        pageNeedsFullOcr = true;
+      } else if (textChars < 25) {
         let ink = 0;
         let sampled = 0;
         for (let i = 0; i < pagePixels.length; i += 4 * 17) {
           sampled++;
           if (pagePixels[i] < 200 || pagePixels[i + 1] < 200 || pagePixels[i + 2] < 200) ink++;
         }
-        if (sampled && ink / sampled > 0.02) scannedPages++;
+        if (sampled && ink / sampled > 0.02) {
+          scannedPages++;
+          pageNeedsFullOcr = true;
+        }
       }
     }
 
@@ -4726,6 +4752,23 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
         b.figTexts = b.figTexts.map((t) => ({ ...t, x: Math.round(t.x * r), y: Math.round(t.y * r), w: Math.round(t.w * r), h: Math.round(t.h * r), fs: Math.round((t.fs || 0) * r * 10) / 10 }));
       }
     }
+    // Hard-PDF Shield 2b: Auto Full-Page OCR when page is 100% scanned or has garbled CMap (up to 15 pages/doc)
+    if (pageNeedsFullOcr && ocrRecoveredPages < 15 && options && typeof options.ocrPage === 'function') {
+      try {
+        const pageJpeg = canvas.toDataURL('image/jpeg', 0.85);
+        const ocrRes = await options.ocrPage(pageJpeg);
+        const recovered = buildBlocksFromPageOcr(ocrRes?.blocks, p, docPrefix);
+        if (recovered.length > 0) {
+          blocks.length = 0;
+          blocks.push(...recovered);
+          ocrRecoveredPages++;
+        }
+      } catch {
+        // graceful fallback: keep original extraction if OCR unavailable/quota reached
+      }
+    }
+    // Hard-PDF Shield 4: Protect dense clusters of fragmented math symbol lines (matrices, stacked integrals)
+    mathClustersGuarded += guardFragmentedMathBlocks(blocks);
     // Compose decomposed letters (a + U+0301 -> á) so Vietnamese/accented text is canonical everywhere (display, search, Word)
     for (const b of blocks) b.source = nfcDeep(typeof b.source === 'string' ? fixUrlBreaks(b.source) : b.source);
     allBlocks.push(...blocks);
@@ -4754,6 +4797,7 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
     for (let i = allBlocks.length - 1; i >= 0; i--) if (furniture.removeIds.has(allBlocks[i].id)) allBlocks.splice(i, 1);
   }
   linkSplitParagraphs(allBlocks);
+  const stitchedTables = stitchMultipageTables(allBlocks);
 
   const docFontStyle = serifChars > sansChars * 1.15 ? 'serif' : 'sans';
   // Dominant REAL font family of the source (e.g. Times New Roman) so the translation keeps the same typeface
@@ -4775,6 +4819,12 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
       tableAi: tableAiCount > 0,
       scannedPages,
       scannedRatio: renderedCount ? Math.round((scannedPages / renderedCount) * 100) / 100 : 0,
+      garbledPages,
+      ocrRecoveredPages,
+      legacyEncoding,
+      legacyRepairedCount,
+      stitchedTables,
+      mathClustersGuarded,
       fileName: file.name,
       pages: pdf.numPages,
       renderedPages: maxPages,

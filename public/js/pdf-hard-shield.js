@@ -1,0 +1,370 @@
+/**
+ * Hard-PDF Shield Module (PPP Translate)
+ * Defends the PDF extraction & translation pipeline against 4 notorious academic PDF edge cases:
+ *  1. Legacy Vietnamese font encodings (TCVN3 / .VnTime / .VnArial & VNI-Times / VNI-*) -> canonical NFC Unicode.
+ *  2. Garbled CMap / Type3 mojibake & 100% scanned image pages -> automatic detection & full-page OCR fallback.
+ *  3. Multi-page tables continuing across consecutive pages without repeated column headers -> header inheritance.
+ *  4. Fragmented multi-line math clusters (matrices, stacked fractions, integrals) -> protected unified math blocks.
+ */
+
+// ============================================================================
+// 1. TCVN3 (ABC / .Vn*) -> UNICODE CONVERTER
+// ============================================================================
+const TCVN3_FONT_RE = /(?:^|[\s,+_-])\.?vn(?:time|arial|helve|courier|univ|arabia|bodoni|book|century|present|avant|lincoln|vogue|southern|stamp|mystic|bahamas|brush|commercial|coop|exotic|free|gothic|koala|lucida|park|revue|shelley|technical|wedding)/i;
+const VNI_FONT_RE = /(?:^|[\s,+_-])vni[-_\s]?(?:times|helve|aptima|avo|book|centur|courier|frank|garamond|korin|lither|maria|melli|netbut|palat|park|present|Revue|script|shadow|souvir|swiss|teku|thufap|top|truck|univer|vari|win)/i;
+
+// Standard TCVN3 (ABC) single-byte codepoint -> Unicode mapping
+const TCVN3_MAP = {
+  '\u00b5': 'à', '\u00b8': 'á', '\u00b6': 'ả', '\u00b7': 'ã', '\u00b9': 'ạ',
+  '\u00a8': 'ă', '\u00bb': 'ằ', '\u00be': 'ắ', '\u00bc': 'ẳ', '\u00bd': 'ẵ', '\u00c6': 'ặ',
+  '\u00a9': 'â', '\u00c7': 'ầ', '\u00ca': 'ấ', '\u00c8': 'ẩ', '\u00c9': 'ẫ', '\u00cb': 'ậ',
+  '\u00ae': 'đ',
+  '\u00cc': 'è', '\u00d0': 'é', '\u00ce': 'ẻ', '\u00cf': 'ẽ', '\u00d1': 'ẹ',
+  '\u00aa': 'ê', '\u00d2': 'ề', '\u00d5': 'ế', '\u00d3': 'ể', '\u00d4': 'ễ', '\u00d6': 'ệ',
+  '\u00d7': 'ì', '\u00dd': 'í', '\u00d8': 'ỉ', '\u00dc': 'ĩ', '\u00de': 'ị',
+  '\u00df': 'ò', '\u00e3': 'ó', '\u00e1': 'ỏ', '\u00e2': 'õ', '\u00e4': 'ọ',
+  '\u00ab': 'ô', '\u00e5': 'ồ', '\u00e8': 'ố', '\u00e6': 'ổ', '\u00e7': 'ỗ', '\u00e9': 'ộ',
+  '\u00ac': 'ơ', '\u00ea': 'ờ', '\u00ed': 'ớ', '\u00eb': 'ở', '\u00ec': 'ỡ', '\u00ee': 'ợ',
+  '\u00ef': 'ù', '\u00f3': 'ú', '\u00f1': 'ủ', '\u00f2': 'ũ', '\u00f4': 'ụ',
+  '\u00ad': 'ư', '\u00f5': 'ừ', '\u00f8': 'ứ', '\u00f6': 'ử', '\u00f7': 'ữ', '\u00f9': 'ự',
+  '\u00fa': 'ỳ', '\u00fd': 'ý', '\u00fb': 'ỷ', '\u00fc': 'ỹ', '\u00fe': 'ỵ',
+  // Uppercase TCVN3 base vowels & Đ
+  '\u00a1': 'Ă', '\u00a2': 'Â', '\u00a3': 'Ê', '\u00a4': 'Ô', '\u00a5': 'Ơ', '\u00a6': 'Ư', '\u00a7': 'Đ'
+};
+
+// Heuristic signature: TCVN3 text contains frequent Latin-1 punctuation/symbols inside ASCII words (e.g. "cña", "ng­êi", "nghiªn cøu")
+const TCVN3_SIG_RE = /[A-Za-z][\u00a8-\u00ae\u00b5-\u00be\u00c6-\u00fe]|[\u00a8-\u00ae\u00b5-\u00be\u00c6-\u00fe][A-Za-z]/g;
+
+export function tcvn3ToUnicode(str, isAllCapsFont = false) {
+  if (!str) return '';
+  let out = '';
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    const mapped = TCVN3_MAP[ch];
+    if (mapped) {
+      out += isAllCapsFont ? mapped.toUpperCase() : mapped;
+    } else {
+      out += isAllCapsFont ? ch.toUpperCase() : ch;
+    }
+  }
+  return out.normalize('NFC');
+}
+
+// ============================================================================
+// 2. VNI (VNI-Times / VNI-*) -> UNICODE CONVERTER
+// ============================================================================
+// Order matters: 2-char combined VNI sequences MUST be replaced before 1-char sequences!
+const VNI_PAIRS = [
+  // a + circumflex/breve + tone
+  ['aá', 'ấ'], ['aà', 'ầ'], ['aå', 'ẩ'], ['aã', 'ẫ'], ['aä', 'ậ'], ['aâ', 'â'],
+  ['AÁ', 'Ấ'], ['AÀ', 'Ầ'], ['AÅ', 'Ẩ'], ['AÃ', 'Ẫ'], ['AÄ', 'Ậ'], ['AÂ', 'Â'],
+  ['aé', 'ắ'], ['aè', 'ằ'], ['aú', 'ẳ'], ['aü', 'ẵ'], ['aë', 'ặ'], ['aê', 'ă'],
+  ['AÉ', 'Ắ'], ['AÈ', 'Ằ'], ['AÚ', 'Ẳ'], ['AÜ', 'Ẵ'], ['AË', 'Ặ'], ['AÊ', 'Ă'],
+  // plain a + tone
+  ['aù', 'á'], ['aø', 'à'], ['aû', 'ả'], ['aõ', 'ã'], ['aï', 'ạ'],
+  ['AÙ', 'Á'], ['AØ', 'À'], ['AÛ', 'Ả'], ['AÕ', 'Ã'], ['AÏ', 'Ạ'],
+  // e + circumflex + tone
+  ['eá', 'ế'], ['eà', 'ề'], ['eå', 'ể'], ['eã', 'ễ'], ['eä', 'ệ'], ['eâ', 'ê'],
+  ['EÁ', 'Ế'], ['EÀ', 'Ề'], ['EÅ', 'Ể'], ['EÃ', 'Ễ'], ['EÄ', 'Ệ'], ['EÂ', 'Ê'],
+  // plain e + tone
+  ['eù', 'é'], ['eø', 'è'], ['eû', 'ẻ'], ['eõ', 'ẽ'], ['eï', 'ẹ'],
+  ['EÙ', 'É'], ['EØ', 'È'], ['EÛ', 'Ẻ'], ['EÕ', 'Ẽ'], ['EÏ', 'Ẹ'],
+  // o + circumflex + tone
+  ['oá', 'ố'], ['oà', 'ồ'], ['oå', 'ổ'], ['oã', 'ỗ'], ['oä', 'ộ'], ['oâ', 'ô'],
+  ['OÁ', 'Ố'], ['OÀ', 'Ồ'], ['OÅ', 'Ổ'], ['OÃ', 'Ỗ'], ['OÄ', 'Ộ'], ['OÂ', 'Ô'],
+  // o + horn (ô in VNI = ơ) + tone
+  ['ôù', 'ớ'], ['ôø', 'ờ'], ['ôû', 'ở'], ['ôõ', 'ỡ'], ['ôï', 'ợ'],
+  ['ÔÙ', 'Ớ'], ['ÔØ', 'Ờ'], ['ÔÛ', 'Ở'], ['ÔÕ', 'Ỡ'], ['ÔÏ', 'Ợ'],
+  // plain o + tone
+  ['où', 'ó'], ['oø', 'ò'], ['oû', 'ỏ'], ['oõ', 'õ'], ['oï', 'ọ'],
+  ['OÙ', 'Ó'], ['OØ', 'Ò'], ['OÛ', 'Ỏ'], ['OÕ', 'Õ'], ['OÏ', 'Ọ'],
+  // u + horn (ö in VNI = ư) + tone
+  ['öù', 'ứ'], ['öø', 'ừ'], ['öû', 'ử'], ['öõ', 'ữ'], ['öï', 'ự'],
+  ['ÖÙ', 'Ứ'], ['ÖØ', 'Ừ'], ['ÖÛ', 'Ử'], ['ÖÕ', 'Ữ'], ['ÖÏ', 'Ự'],
+  // plain u + tone
+  ['uù', 'ú'], ['uø', 'ù'], ['uû', 'ủ'], ['uõ', 'ũ'], ['uï', 'ụ'],
+  ['UÙ', 'Ú'], ['UØ', 'Ù'], ['UÛ', 'Ủ'], ['UÕ', 'Ũ'], ['UÏ', 'Ụ'],
+  // y + tone
+  ['yù', 'ý'], ['yø', 'ỳ'], ['yû', 'ỷ'], ['yõ', 'ỹ'], ['î', 'ỵ'],
+  ['YÙ', 'Ý'], ['YØ', 'Ỳ'], ['YÛ', 'Ỷ'], ['YÕ', 'Ỹ'], ['Î', 'Ỵ'],
+  // single-char VNI vowels & đ/Đ
+  ['í', 'í'], ['ì', 'ì'], ['æ', 'ỉ'], ['ó', 'ĩ'], ['ò', 'ị'],
+  ['Í', 'Í'], ['Ì', 'Ì'], ['Æ', 'Ỉ'], ['Ó', 'Ĩ'], ['Ò', 'Ị'],
+  ['ô', 'ơ'], ['Ô', 'Ơ'], ['ö', 'ư'], ['Ö', 'Ư'], ['ñ', 'đ'], ['Ñ', 'Đ']
+];
+
+const VNI_SIG_RE = /(?:[aAeEoOuUyY][ùøûõïáàåãäâéèúüëê]|[ôÔöÖ][ùøûõï]|ñ[aAeEoOuUiIyY])/g;
+
+export function vniToUnicode(str) {
+  if (!str) return '';
+  let out = String(str);
+  for (const [from, to] of VNI_PAIRS) {
+    if (out.includes(from)) out = out.split(from).join(to);
+  }
+  return out.normalize('NFC');
+}
+
+export function detectLegacyFontEncoding(fontFamily = '', sampleText = '') {
+  const ff = String(fontFamily || '');
+  if (TCVN3_FONT_RE.test(ff)) {
+    const isAllCaps = /H\b|H[-_]/i.test(ff);
+    return { encoding: 'tcvn3', isAllCaps };
+  }
+  if (VNI_FONT_RE.test(ff)) {
+    return { encoding: 'vni', isAllCaps: false };
+  }
+  // Heuristic fallback when PDF strips/obfuscates the font name (e.g. "ABCDEF+F1")
+  const txt = String(sampleText || '');
+  if (txt.length >= 20) {
+    const hasModernUnicodeVi = /[ăâđêôơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]/i.test(txt);
+    if (!hasModernUnicodeVi) {
+      const vniHits = (txt.match(VNI_SIG_RE) || []).length;
+      if (vniHits >= 4 && vniHits / Math.max(1, txt.split(/\s+/).length) >= 0.14) {
+        return { encoding: 'vni', isAllCaps: false };
+      }
+      const tcvnHits = (txt.match(TCVN3_SIG_RE) || []).length;
+      if (tcvnHits >= 5 && tcvnHits / Math.max(1, txt.split(/\s+/).length) >= 0.16) {
+        return { encoding: 'tcvn3', isAllCaps: false };
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Inspects PDF.js textContent items on a page and converts any TCVN3 / VNI legacy Vietnamese items
+ * in-place to clean NFC Unicode before line/paragraph construction.
+ * Returns { repairedCount, encoding }.
+ */
+export function repairLegacyPdfItems(items, styles = {}, page = null) {
+  if (!Array.isArray(items) || !items.length) return { repairedCount: 0, encoding: null };
+
+  // Group sample text by fontName so heuristic detection has enough context per font
+  const byFont = new Map();
+  for (const it of items) {
+    if (typeof it?.str !== 'string' || !it.str.trim()) continue;
+    const fn = it.fontName || '_';
+    if (!byFont.has(fn)) byFont.set(fn, []);
+    byFont.get(fn).push(it);
+  }
+
+  let repairedCount = 0;
+  let detectedEnc = null;
+
+  for (const [fn, list] of byFont) {
+    let realName = styles?.[fn]?.fontFamily || fn;
+    try {
+      const fontObj = page?.commonObjs?.has?.(fn) ? page.commonObjs.get(fn) : null;
+      if (fontObj?.name) realName = `${fontObj.name} ${realName}`;
+    } catch {
+      // ignore
+    }
+    const sample = list.slice(0, 60).map((x) => x.str).join(' ');
+    const det = detectLegacyFontEncoding(realName, sample);
+    if (!det) continue;
+    detectedEnc = detectedEnc || det.encoding;
+    for (const it of list) {
+      const before = it.str;
+      it.str = det.encoding === 'tcvn3' ? tcvn3ToUnicode(before, det.isAllCaps) : vniToUnicode(before);
+      if (it.str !== before) repairedCount++;
+    }
+  }
+
+  return { repairedCount, encoding: detectedEnc };
+}
+
+// ============================================================================
+// 3. GARBLED CMAP / MOJIBAKE & SCANNED PAGE DETECTOR
+// ============================================================================
+const CID_TOKEN_RE = /\(cid:\d+\)/gi;
+
+export function computeGarbledScore(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return { score: 0, isGarbled: false, reason: 'empty' };
+  const cidMatches = raw.match(CID_TOKEN_RE) || [];
+  const compact = raw.replace(/\s+/g, '');
+  if (!compact.length) return { score: 0, isGarbled: false, reason: 'empty' };
+
+  let badChars = cidMatches.length * 4;
+  let letterOrDigit = 0;
+  for (let i = 0; i < compact.length; i++) {
+    const code = compact.charCodeAt(i);
+    if (
+      code === 0xfffd || // replacement char 
+      (code >= 0xe000 && code <= 0xf8ff) || // Private Use Area
+      (code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) ||
+      code === 0x7f
+    ) {
+      badChars++;
+    } else if (/[\p{L}\p{N}]/u.test(compact[i])) {
+      letterOrDigit++;
+    }
+  }
+  const badRatio = badChars / compact.length;
+  const letterRatio = letterOrDigit / compact.length;
+  const isGarbled = (compact.length >= 30 && badRatio >= 0.16) || (compact.length >= 60 && letterRatio < 0.35 && badRatio >= 0.08);
+  return {
+    score: Math.round(badRatio * 1000) / 1000,
+    letterRatio: Math.round(letterRatio * 1000) / 1000,
+    isGarbled,
+    reason: isGarbled ? (cidMatches.length >= 3 ? 'cid-cmap' : 'mojibake-pua') : 'ok'
+  };
+}
+
+/**
+ * Converts a full-page OCR response ({ blocks: [{ type, text }] }) into positioned PPP Translate blocks
+ * with clean synthetic pdfLayout coordinates so scanned or garbled-CMap pages display & translate smoothly.
+ */
+export function buildBlocksFromPageOcr(ocrBlocks, pageNum, docPrefix) {
+  if (!Array.isArray(ocrBlocks) || !ocrBlocks.length) return [];
+  const usable = ocrBlocks.filter((b) => b && typeof b.text === 'string' && b.text.trim());
+  if (!usable.length) return [];
+  const slotH = Math.max(4, Math.min(12, 84 / usable.length));
+  return usable.map((b, idx) => {
+    const yPct = Math.min(92, Math.round((6 + idx * slotH) * 100) / 100);
+    const hPct = Math.min(94 - yPct, Math.round((slotH * 0.9) * 100) / 100);
+    const type = b.type === 'table' ? 'paragraph' : b.type || 'paragraph';
+    return {
+      id: `${docPrefix}-p${pageNum}-ocr${idx + 1}`,
+      type,
+      source: b.text.trim(),
+      translated: '',
+      ocrRecovered: true,
+      pdfLayout: {
+        page: pageNum,
+        xPct: 8,
+        yPct,
+        wPct: 84,
+        hPct: Math.max(2.5, hPct),
+        fontSizePx: type === 'title' ? 16 : type === 'heading' ? 13 : 11,
+        isBold: type === 'title' || type === 'heading',
+        isItalic: type === 'caption',
+        align: type === 'title' ? 'center' : 'left'
+      }
+    };
+  });
+}
+
+// ============================================================================
+// 4. MULTI-PAGE TABLE CONTINUATION STITCHER
+// ============================================================================
+const CONTINUATION_RE = /\b(?:continued|cont\.?|tiếp theo|tiếp)\b/i;
+
+function looksLikeDataRow(cells) {
+  if (!Array.isArray(cells) || !cells.length) return false;
+  let numericOrCode = 0;
+  for (const c of cells) {
+    const t = String(c || '').trim();
+    if (!t) continue;
+    if (/^[-+]?\d+(?:[.,]\d+)*\s*%?$/.test(t) || /\[\d+(?:[-,]\d+)*\]/.test(t) || /^\d+(?:\.\d+)?\s*[±x×]\s*\d+/.test(t)) {
+      numericOrCode++;
+    }
+  }
+  return numericOrCode >= Math.max(1, Math.ceil(cells.length * 0.4));
+}
+
+/**
+ * Links consecutive-page native tables where Page P+1 continues Page P's table without repeating column headers.
+ * Demotes Page P+1's data-like first row into rows[0] and inherits Page P's real column headers.
+ */
+export function stitchMultipageTables(allBlocks) {
+  if (!Array.isArray(allBlocks) || allBlocks.length < 2) return 0;
+  let stitched = 0;
+  const lastTableByPage = new Map();
+
+  for (let i = 0; i < allBlocks.length; i++) {
+    const blk = allBlocks[i];
+    const pageNum = Number(blk?.pdfLayout?.page || 0);
+    if (!pageNum) continue;
+
+    if (blk.type === 'table' && blk.source && Array.isArray(blk.source.headers)) {
+      const prev = lastTableByPage.get(pageNum - 1);
+      // Check if this table is near the top of pageNum (first or second non-header block on pageNum)
+      const earlierOnPage = allBlocks.slice(0, i).filter(
+        (b) => Number(b?.pdfLayout?.page) === pageNum && b.type !== 'caption' && b.type !== 'section-tag'
+      );
+      const prevCaption = i > 0 && allBlocks[i - 1]?.type === 'caption' && Number(allBlocks[i - 1]?.pdfLayout?.page) === pageNum
+        ? String(allBlocks[i - 1].source || '')
+        : '';
+
+      if (
+        prev &&
+        earlierOnPage.length === 0 &&
+        prev.source.headers.length === blk.source.headers.length &&
+        prev.source.headers.length >= 2 &&
+        (CONTINUATION_RE.test(prevCaption) || looksLikeDataRow(blk.source.headers))
+      ) {
+        if (looksLikeDataRow(blk.source.headers)) {
+          // First row on Page P+1 was actually data, not headers!
+          blk.source = {
+            headers: [...prev.source.headers],
+            rows: [blk.source.headers, ...(blk.source.rows || [])]
+          };
+        }
+        blk.continuedFromTableId = prev.id;
+        stitched++;
+      }
+      lastTableByPage.set(pageNum, blk);
+    }
+  }
+  return stitched;
+}
+
+// ============================================================================
+// 5. FRAGMENTED MATH CLUSTER GUARD
+// ============================================================================
+const MATH_OP_RE = /[∑∫∏√≤≥≠≈∈∉∀∃∂∇∞±×÷→←↔⇒⇔α-ωΑ-ΩλμσθφψΔΣΩΠ]/;
+
+function isMathFragmentBlock(b) {
+  if (!b || b.type !== 'paragraph' || typeof b.source !== 'string') return false;
+  const t = b.source.trim();
+  if (!t || t.length > 48) return false;
+  if (/[.!?]$/.test(t) && t.split(/\s+/).length >= 5) return false;
+  const hasOp = MATH_OP_RE.test(t) || /[=<>^_]/.test(t);
+  const words = t.split(/\s+/).filter((w) => /[A-Za-zÀ-ỹ]{4,}/.test(w));
+  return hasOp && words.length <= 2;
+}
+
+/**
+ * Marks dense clusters of 3+ vertically stacked math-fragment blocks (broken matrices / stacked fractions / integrals)
+ * as protected `equation` blocks so translation never shatters or corrupts their symbols.
+ */
+export function guardFragmentedMathBlocks(blocks) {
+  if (!Array.isArray(blocks) || blocks.length < 3) return 0;
+  let guarded = 0;
+  let run = [];
+
+  const flush = () => {
+    if (run.length >= 3) {
+      for (const b of run) {
+        b.type = 'equation';
+        b.mathClusterGuarded = true;
+        guarded++;
+      }
+    }
+    run = [];
+  };
+
+  for (const b of blocks) {
+    if (!isMathFragmentBlock(b)) {
+      flush();
+      continue;
+    }
+    if (!run.length) {
+      run.push(b);
+      continue;
+    }
+    const prev = run[run.length - 1];
+    const samePage = prev.pdfLayout?.page === b.pdfLayout?.page;
+    const prevBot = (prev.pdfLayout?.yPct || 0) + (prev.pdfLayout?.hPct || 0);
+    const gapY = (b.pdfLayout?.yPct || 0) - prevBot;
+    if (samePage && gapY >= -1.5 && gapY <= 3.5) {
+      run.push(b);
+    } else {
+      flush();
+      run.push(b);
+    }
+  }
+  flush();
+  return guarded;
+}

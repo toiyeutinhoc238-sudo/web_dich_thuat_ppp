@@ -2899,9 +2899,14 @@ async function pdfExtractOptions() {
       }
     });
     const tableProvider = await createTableProvider().catch(() => null);
-    return { ...(provider ? { layoutProvider: provider } : {}), ...(tableProvider ? { tableProvider } : {}) };
+    const ocrPage = (img) => api.ocrPage(img);
+    return {
+      ...(provider ? { layoutProvider: provider } : {}),
+      ...(tableProvider ? { tableProvider } : {}),
+      ocrPage
+    };
   } catch {
-    return {};
+    return { ocrPage: (img) => api.ocrPage(img) };
   }
 }
 
