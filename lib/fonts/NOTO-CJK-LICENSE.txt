@@ -2,3 +2,13 @@ NotoSans{SC,TC,JP,KR}-Subset.ttf
 Derived from Noto Sans SC / TC / JP / KR (c) The Noto Project Authors, https://github.com/google/fonts/tree/main/ofl,
 licensed under the SIL Open Font License 1.1 (https://openfontlicense.org). The fonts were cut down to the characters in
 CC-CEDICT / JMdict / Hangul / Latin / punctuation at weight 400 with scripts/build-cjk-fonts.js (a modified version, renamed).
+
+NotoSans{Arabic,Devanagari,Thai}-{Regular,Bold}.ttf
+(c) The Noto Project Authors, https://github.com/notofonts, SIL Open Font License 1.1 (https://openfontlicense.org). Unmodified.
+
+Arimo-{Regular,Bold,Italic}.ttf
+Arimo (c) Google / Steve Matteson, Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0), cut to static weights 400 / 700 / 400-italic
+with scripts/build-sans-fonts.js. (Earlier versions of these files were Be Vietnam Pro under the Arimo name; they are replaced.)
+
+Tinos-{Regular,Bold,Italic}.ttf
+Tinos (c) Google / Steve Matteson, Apache License 2.0.
