@@ -9,9 +9,12 @@
  */
 const ORT_VERSION = '1.20.1';
 export const ORT_BASE = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${ORT_VERSION}/dist/`;
-const MODEL_URL =
+const MODEL_URLS = [
   (typeof window !== 'undefined' && window.PPP_LAYOUT_MODEL_URL) ||
-  'https://huggingface.co/wybxc/DocLayout-YOLO-DocStructBench-onnx/resolve/main/doclayout_yolo_docstructbench_imgsz1024.onnx';
+    'https://huggingface.co/wybxc/DocLayout-YOLO-DocStructBench-onnx/resolve/main/doclayout_yolo_docstructbench_imgsz1024.onnx',
+  'https://hf-mirror.com/wybxc/DocLayout-YOLO-DocStructBench-onnx/resolve/main/doclayout_yolo_docstructbench_imgsz1024.onnx'
+];
+const MODEL_URL = MODEL_URLS[0];
 const CACHE_NAME = 'ppp-layout-model-v1';
 const MODE_KEY = 'ppp_layout_ai_mode';
 
@@ -71,8 +74,21 @@ async function fetchModelBytes(onStatus) {
   } catch {
     /* Cache API unavailable (private mode): download every time */
   }
-  const res = await fetch(MODEL_URL);
-  if (!res.ok || !res.body) throw new Error(`model download failed (${res.status})`);
+  let res = null;
+  let lastErr = null;
+  for (const url of MODEL_URLS) {
+    try {
+      const r = await fetch(url);
+      if (r.ok && r.body) {
+        res = r;
+        break;
+      }
+      lastErr = new Error(`model download failed (${r.status})`);
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  if (!res) throw lastErr || new Error('model download failed');
   const total = Number(res.headers.get('content-length')) || 75324598;
   const reader = res.body.getReader();
   const chunks = [];
@@ -177,11 +193,51 @@ export async function createLayoutProvider({ mode = getLayoutAiMode(), onStatus 
           y1: Math.min(H, t.data[i * 6 + 3] / r)
         });
       }
-      // duplicates of the same class on the same spot
+      // 1. Per-class NMS (remove duplicate boxes of the same class on the same spot)
       dets.sort((a, b) => b.score - a.score);
       const kept = [];
-      for (const dt of dets) if (!kept.some((k) => k.cls === dt.cls && iou(k, dt) > 0.7)) kept.push(dt);
-      return kept;
+      for (const dt of dets) if (!kept.some((k) => k.cls === dt.cls && iou(k, dt) > 0.65)) kept.push(dt);
+
+      // 2. Cross-class NMS: suppress spurious text boxes trapped completely inside a strong figure/table box (e.g. flowchart labels)
+      const figTableBoxes = kept.filter((k) => (k.cls === 'figure' || k.cls === 'table') && k.score >= 0.55);
+      const filtered = kept.filter((dt) => {
+        if (dt.cls !== 'text') return true;
+        const a = Math.max(1, (dt.x1 - dt.x0) * (dt.y1 - dt.y0));
+        return !figTableBoxes.some((ft) => {
+          const ix = Math.max(0, Math.min(ft.x1, dt.x1) - Math.max(ft.x0, dt.x0));
+          const iy = Math.max(0, Math.min(ft.y1, dt.y1) - Math.max(ft.y0, dt.y0));
+          return (ix * iy) / a > 0.72;
+        });
+      });
+
+      // 3. Merge overlapping/touching figure sub-fragments (e.g. multi-box vector flowcharts) within a tight gap
+      const figures = filtered.filter((d) => d.cls === 'figure' && d.score >= 0.45);
+      const others = filtered.filter((d) => !(d.cls === 'figure' && d.score >= 0.45));
+      const mergedFigs = [];
+      for (const f of figures) {
+        let merged = false;
+        for (const m of mergedFigs) {
+          const overlapOrTouch =
+            f.x0 <= m.x1 + 10 && f.x1 >= m.x0 - 10 && f.y0 <= m.y1 + 10 && f.y1 >= m.y0 - 10;
+          if (!overlapOrTouch) continue;
+          const nx0 = Math.min(m.x0, f.x0);
+          const ny0 = Math.min(m.y0, f.y0);
+          const nx1 = Math.max(m.x1, f.x1);
+          const ny1 = Math.max(m.y1, f.y1);
+          // Guard: never merge across > 65% of full page area (prevents merging two distant figures)
+          if ((nx1 - nx0) * (ny1 - ny0) <= W * H * 0.65) {
+            m.x0 = nx0;
+            m.y0 = ny0;
+            m.x1 = nx1;
+            m.y1 = ny1;
+            m.score = Math.max(m.score, f.score);
+            merged = true;
+            break;
+          }
+        }
+        if (!merged) mergedFigs.push({ ...f });
+      }
+      return [...mergedFigs, ...others];
     };
 
     let busy = Promise.resolve();

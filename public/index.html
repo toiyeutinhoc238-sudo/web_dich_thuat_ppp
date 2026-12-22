@@ -196,9 +196,13 @@
             </button>
             <div class="dropdown-menu" id="exportMenu">
               <div class="dropdown-label">Định dạng bản dịch chuẩn bài báo</div>
+              <button class="dropdown-item" data-export="pdf-inplace" id="exportPdfInplace" hidden>
+                <span class="item-title">PDF đè chữ trực tiếp lên file gốc (.PDF — Chuẩn 1:1)</span>
+                <span class="item-sub">MuPDF + pdf-lib: Xóa chữ gốc, vẽ chữ dịch vector đúng tọa độ & giữ 100% ảnh, khung, số trang</span>
+              </button>
               <button class="dropdown-item" data-export="pdf">
-                <span class="item-title">PDF (Giữ nguyên Style & Bố cục gốc)</span>
-                <span class="item-sub">Giữ 100% ảnh, logo, màu sắc, bảng & tọa độ trang PDF gốc</span>
+                <span class="item-title">PDF in từ bản xem trước (Giữ Style & Khóa 1 trang)</span>
+                <span class="item-sub">Tự co chữ khớp từng trang A4, hỗ trợ công thức KaTeX & xuất qua hộp thoại in</span>
               </button>
               <button class="dropdown-item" data-export="pdf-2col">
                 <span class="item-title">PDF 2 cột chuẩn Paper (IEEE / arXiv)</span>
@@ -222,6 +226,10 @@
               </button>
               <div class="dropdown-divider"></div>
               <div class="dropdown-label">Định dạng đối chiếu song ngữ</div>
+              <button class="dropdown-item" data-export="pdf-bilingual-inplace" id="exportPdfBilingualInplace" hidden>
+                <span class="item-title">PDF song ngữ Gốc | Dịch (.PDF — Giữ nguyên file gốc)</span>
+                <span class="item-sub">Ghép trang PDF gốc bên trái và trang dịch vector in-place bên phải trên cùng 1 trang</span>
+              </button>
               <button class="dropdown-item" data-export="bilingual-docx">
                 <span class="item-title">Song ngữ 2 cột (.DOCX — Word)</span>
                 <span class="item-sub">Khổ ngang đối chiếu từng đoạn Gốc ↔ Dịch kèm hình ảnh & bảng</span>

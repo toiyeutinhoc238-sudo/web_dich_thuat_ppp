@@ -478,6 +478,52 @@ export const api = {
           () => localEngine.explainTerm(phrase, domain)
         ),
 
+  exportInPlacePdf: async (doc, { bilingual = false, fontStyle = null } = {}) => {
+    if (useLocalFallback) {
+      throw new Error('Xuất PDF vector in-place cần kết nối máy chủ PPP Translate.');
+    }
+    const token = getSavedSessionToken();
+    const headers = { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) };
+    const send = (pdfBase64 = undefined) =>
+      fetch('/api/export-pdf-inplace', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers,
+        body: JSON.stringify({ docId: doc.id, document: doc, bilingual, fontStyle, ...(pdfBase64 ? { pdfBase64 } : {}) })
+      });
+
+    let res = await send();
+    // If cloud PDF was pruned beyond quota, send original bytes straight from browser IndexedDB
+    if (res.status === 404 && doc?.id) {
+      const localBuf = await getPdfLocal(doc.id);
+      if (localBuf && localBuf.byteLength > 100) {
+        const bytes = new Uint8Array(localBuf);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) {
+          bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        }
+        res = await send(btoa(bin));
+      }
+    }
+    if (!res.ok) {
+      const j = await res.json().catch(() => ({}));
+      const err = new Error(j.error || `Không xuất được PDF in-place (${res.status})`);
+      err.status = res.status;
+      throw err;
+    }
+    const blob = await res.blob();
+    const disp = res.headers.get('content-disposition') || '';
+    const mUtf8 = disp.match(/filename\*=UTF-8''([^;]+)/i);
+    const mAscii = disp.match(/filename="([^"]+)"/i);
+    const filename = mUtf8 ? decodeURIComponent(mUtf8[1]) : mAscii ? mAscii[1] : `${doc.title || 'PPP_Translate'}.pdf`;
+    return {
+      blob,
+      filename,
+      engine: res.headers.get('x-ppp-inplace-engine') || 'mupdf+pdf-lib',
+      blocksPlaced: Number(res.headers.get('x-ppp-blocks-placed') || 0)
+    };
+  },
+
   exportDocument: (doc, format) =>
     format === 'latex'
       ? localEngine.exportDocument(doc, format)

@@ -63,6 +63,7 @@ function withAdminFlag(u) {
 const DAILY_TRANSLATION_LIMIT = Number(process.env.DAILY_TRANSLATION_LIMIT) || 5;
 const OCR_DAILY_LIMIT_PER_USER = Number(process.env.OCR_DAILY_LIMIT_PER_USER) || 60;
 const { exportMarkdown, exportBilingualMarkdown, exportDocxPackage } = require('./lib/exporter');
+const { generateInPlaceTranslatedPdf } = require('./lib/pdf-inplace');
 
 const PORT = Number(process.env.PORT) || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -847,6 +848,40 @@ async function handleApi(req, res, pathname) {
     const body = await readRequestBody(req);
     const info = await explainAcademicTerm(body.phrase || '', body.domain || 'cs-ai');
     return sendJson(res, 200, info);
+  }
+
+  // POST /api/export-pdf-inplace -> True vector in-place PDF export (MuPDF WASM text-only redaction + pdf-lib/fontkit Unicode overlay)
+  if (method === 'POST' && pathname === '/api/export-pdf-inplace') {
+    const rl = checkRateLimit('export-pdf-inplace', String(userId), 30, 15 * 60 * 1000);
+    if (!rl.ok) {
+      return sendJson(res, 429, { error: 'Bạn xuất PDF quá nhanh. Vui lòng thử lại sau ít phút.', code: 'RATE_LIMITED' }, { 'Retry-After': String(rl.retryAfterSec) });
+    }
+    const body = await readRequestBody(req, 22 * 1024 * 1024);
+    const doc = body.document || {};
+    const docId = String(body.docId || doc.id || '').trim();
+    let pdfBuf = docId ? await getDocumentPdf(docId, userId) : null;
+    if ((!pdfBuf || pdfBuf.length === 0) && typeof body.pdfBase64 === 'string' && body.pdfBase64.length > 100) {
+      pdfBuf = Buffer.from(body.pdfBase64, 'base64');
+    }
+    if (!pdfBuf || pdfBuf.length < 100) {
+      return sendJson(res, 404, { error: 'Chưa có file PDF gốc cho tài liệu này. Hãy gắn lại file PDF gốc rồi thử xuất lại.' });
+    }
+    const out = await generateInPlaceTranslatedPdf(pdfBuf, doc, {
+      bilingual: Boolean(body.bilingual),
+      fontStyle: body.fontStyle || null
+    });
+    const asciiFallback = out.filename.replace(/[^\x20-\x7E]+/g, '_');
+    res.writeHead(200, {
+      ...securityHeaders(req),
+      'Content-Type': 'application/pdf',
+      'Content-Length': out.bytes.length,
+      'Content-Disposition': `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(out.filename)}`,
+      'X-PPP-InPlace-Engine': out.usedMuPdf ? 'mupdf+pdf-lib' : 'pdf-lib-mask',
+      'X-PPP-Blocks-Placed': String(out.blocksPlaced),
+      'Cache-Control': 'no-store'
+    });
+    res.end(Buffer.from(out.bytes));
+    return;
   }
 
   // POST /api/export -> Export MD / Bilingual MD / DOCX (Word HTML)

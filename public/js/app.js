@@ -3410,6 +3410,37 @@ async function handleExport(format) {
   if (!state.activeDoc) return;
   els.exportDropdown.classList.remove('open');
 
+  if (format === 'pdf-inplace' || format === 'pdf-bilingual-inplace') {
+    const isBilingual = format === 'pdf-bilingual-inplace';
+    showToast(
+      isBilingual
+        ? 'Đang tạo PDF song ngữ Gốc | Dịch (MuPDF + pdf-lib)...'
+        : 'Đang tạo PDF vector đè chữ trực tiếp lên file gốc (MuPDF + pdf-lib)...',
+      5000
+    );
+    try {
+      const out = await api.exportInPlacePdf(state.activeDoc, {
+        bilingual: isBilingual,
+        fontStyle: state.pdfFontOverride || null
+      });
+      const url = URL.createObjectURL(out.blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = out.filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      showToast(
+        `Đã tải xuống ${out.filename} (${out.blocksPlaced} khối khớp tọa độ gốc · ${out.engine})`,
+        4500
+      );
+    } catch (err) {
+      showToast(`Lỗi xuất PDF in-place: ${err.message}`, 5500);
+    }
+    return;
+  }
+
   if (format === 'pdf' || format === 'pdf-2col') {
     const visualPages = state.pdfVisualCache.get(state.activeDoc.id);
     if (visualPages && visualPages.length > 0 && format === 'pdf') {
@@ -3755,6 +3786,11 @@ function bindEvents() {
     e.stopPropagation();
     const dxItem = document.getElementById('exportDocxOriginal');
     if (dxItem) dxItem.hidden = !state.activeDoc?.sourceMeta?.inplaceDocx;
+    const isPdf = Boolean(state.activeDoc && isPdfDoc(state.activeDoc));
+    const pdfInplaceItem = document.getElementById('exportPdfInplace');
+    const pdfBiInplaceItem = document.getElementById('exportPdfBilingualInplace');
+    if (pdfInplaceItem) pdfInplaceItem.hidden = !isPdf;
+    if (pdfBiInplaceItem) pdfBiInplaceItem.hidden = !isPdf;
     els.exportDropdown.classList.toggle('open');
   });
   document.addEventListener('click', () => els.exportDropdown.classList.remove('open'));

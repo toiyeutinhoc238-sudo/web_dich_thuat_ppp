@@ -2207,14 +2207,14 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     const aiHeaderY = pageH * 0.045;
     const aiFooterY = pageH * 0.955;
 
-    for (const d of boxes.filter((b) => b.cls === 'figure' && b.score >= 0.55)) {
+    for (const d of boxes.filter((b) => b.cls === 'figure' && b.score >= 0.48)) {
       const reg = toReg(d);
       if (reg.w < 58 || reg.h < 58 || reg.y < aiHeaderY || reg.bottom > aiFooterY) continue;
       // a caption INSIDE the box means it spans more than one figure (the caption of the upper one sits between them): never merge those
       if (linesIn(reg).some((ln) => FIG_CAPTION_RE.test(ln.text) || TABLE_CAPTION_RE.test(ln.text))) continue;
       // two captions side by side right under the box = two figures next to each other, however the AI boxed them
       if (lines.filter((ln) => FIG_CAPTION_RE.test(ln.text) && ln.y >= reg.bottom - 6 && ln.y <= reg.bottom + pageH * 0.08 && ln.x >= reg.x - 6 && ln.x <= reg.right).length >= 2) continue;
-      const cover = bodyFigureRegions.filter((o) => !o.isMath && !o.isAlgorithm && inter(o, reg) > 0.25 * Math.min(area(o), area(reg)));
+      const cover = bodyFigureRegions.filter((o) => !o.isMath && !o.isAlgorithm && inter(o, reg) > 0.2 * Math.min(area(o), area(reg)));
       if (!cover.length) {
         const inLines = linesIn(reg);
         if (inLines.filter(isProse).length >= 2) continue; // a text block mistaken for a picture
@@ -2230,16 +2230,16 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
           if (inLines.length >= 4 && chars >= 70 && wordsAvg >= 2.2 && textArea >= 0.18 * area(reg)) continue;
         }
         bodyFigureRegions.push(reg);
-      } else if (cover.length >= 2 && cover.every((o) => inter(o, reg) >= 0.6 * area(o)) && area(reg) < pageW * pageH * 0.7 && !linesIn(reg).some((ln) => ln.text.length > 60 && isProse(ln)) && !(linesIn(reg).length >= 3 && linesIn(reg).filter((ln) => (ln.bgSat || 0) >= 14).length >= linesIn(reg).length * 0.5)) {
+      } else if (cover.length >= 2 && cover.every((o) => inter(o, reg) >= 0.55 * area(o)) && area(reg) < pageW * pageH * 0.7 && !linesIn(reg).some((ln) => ln.text.length > 60 && isProse(ln)) && !(linesIn(reg).length >= 3 && linesIn(reg).filter((ln) => (ln.bgSat || 0) >= 14).length >= linesIn(reg).length * 0.5)) {
         // fragments of one figure: replace them with the whole
         for (const o of cover) bodyFigureRegions.splice(bodyFigureRegions.indexOf(o), 1);
         bodyFigureRegions.push(reg);
-      } else if (cover.length === 1 && !cover[0].isShadedTable && inter(cover[0], reg) >= 0.9 * area(cover[0]) && area(reg) > 1.2 * area(cover[0])) {
-        // the heuristic found only the picture; the AI's figure also holds its legend / panel labels
+      } else if (cover.length === 1 && !cover[0].isShadedTable && inter(cover[0], reg) >= 0.72 * area(cover[0]) && area(reg) > 1.2 * area(cover[0])) {
+        // the heuristic found only one box of a diagram; the AI's figure also holds its flowchart nodes / legend / panel labels
         const extra = linesIn(reg).filter((ln) => !(ln.x >= cover[0].x - 2 && ln.right <= cover[0].right + 2 && ln.y >= cover[0].y - 2 && ln.bottom <= cover[0].bottom + 2));
         const tinted = extra.length >= 2 && extra.filter((ln) => (ln.bgSat || 0) >= 14).length >= extra.length * 0.5;
-        // legend / panel labels are short: a long sentence among them means the AI box also holds ordinary text
-        const wordy = extra.some((ln) => ln.text.length > 46);
+        // legend / flowchart labels are short: a long sentence among them means the AI box also holds ordinary text
+        const wordy = extra.some((ln) => ln.text.length > 52);
         if (!tinted && !wordy && !extra.some(isProse) && !extra.some((ln) => FIG_CAPTION_RE.test(ln.text) || TABLE_CAPTION_RE.test(ln.text))) {
           Object.assign(cover[0], { x: reg.x, y: reg.y, right: reg.right, bottom: reg.bottom, w: reg.w, h: reg.h });
         }
