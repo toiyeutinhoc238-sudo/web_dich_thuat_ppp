@@ -207,7 +207,10 @@ export function computeGarbledScore(text) {
   }
   const badRatio = badChars / compact.length;
   const letterRatio = letterOrDigit / compact.length;
-  const isGarbled = (compact.length >= 20 && badChars >= 4 && badRatio >= 0.16) || (compact.length >= 60 && letterRatio < 0.35 && badRatio >= 0.08);
+  const isGarbled =
+    (badChars >= 5 && badRatio >= 0.25) ||
+    (compact.length >= 20 && badChars >= 5 && badRatio >= 0.1) ||
+    (compact.length >= 60 && letterRatio < 0.35 && badRatio >= 0.08);
   return {
     score: Math.round(badRatio * 1000) / 1000,
     letterRatio: Math.round(letterRatio * 1000) / 1000,
