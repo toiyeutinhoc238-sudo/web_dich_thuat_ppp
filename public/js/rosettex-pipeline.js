@@ -218,17 +218,54 @@ export function parseLatexSource(rawTex, fileName = 'paper.tex') {
   };
 }
 
+/** Per target language: the packages that make the exported .tex compile (and a note on which engine to pick). */
+const LATEX_LANG_HEADERS = {
+  vi: '% Compile with XeLaTeX or LuaLaTeX on Overleaf for crisp Vietnamese diacritics\n\\usepackage[utf8]{inputenc}\n\\usepackage[vietnamese]{babel}',
+  en: '% Compile with pdfLaTeX / XeLaTeX on Overleaf\n\\usepackage[T1]{fontenc}\n\\usepackage[utf8]{inputenc}',
+  fr: '% Compile with pdfLaTeX / XeLaTeX on Overleaf\n\\usepackage[T1]{fontenc}\n\\usepackage[utf8]{inputenc}\n\\usepackage[french]{babel}',
+  de: '% Compile with pdfLaTeX / XeLaTeX on Overleaf\n\\usepackage[T1]{fontenc}\n\\usepackage[utf8]{inputenc}\n\\usepackage[ngerman]{babel}',
+  es: '% Compile with pdfLaTeX / XeLaTeX on Overleaf\n\\usepackage[T1]{fontenc}\n\\usepackage[utf8]{inputenc}\n\\usepackage[spanish]{babel}',
+  it: '% Compile with pdfLaTeX / XeLaTeX on Overleaf\n\\usepackage[T1]{fontenc}\n\\usepackage[utf8]{inputenc}\n\\usepackage[italian]{babel}',
+  pt: '% Compile with pdfLaTeX / XeLaTeX on Overleaf\n\\usepackage[T1]{fontenc}\n\\usepackage[utf8]{inputenc}\n\\usepackage[portuguese]{babel}',
+  nl: '% Compile with pdfLaTeX / XeLaTeX on Overleaf\n\\usepackage[T1]{fontenc}\n\\usepackage[utf8]{inputenc}\n\\usepackage[dutch]{babel}',
+  pl: '% Compile with pdfLaTeX / XeLaTeX on Overleaf\n\\usepackage[T1]{fontenc}\n\\usepackage[utf8]{inputenc}\n\\usepackage[polish]{babel}',
+  tr: '% Compile with pdfLaTeX / XeLaTeX on Overleaf\n\\usepackage[T1]{fontenc}\n\\usepackage[utf8]{inputenc}\n\\usepackage[turkish]{babel}',
+  id: '% Compile with pdfLaTeX / XeLaTeX on Overleaf\n\\usepackage[T1]{fontenc}\n\\usepackage[utf8]{inputenc}\n\\usepackage[indonesian]{babel}',
+  ru: '% Compile with pdfLaTeX / XeLaTeX on Overleaf\n\\usepackage[T2A]{fontenc}\n\\usepackage[utf8]{inputenc}\n\\usepackage[russian]{babel}',
+  zh: '% Compile with XeLaTeX on Overleaf (Menu > Compiler > XeLaTeX)\n\\usepackage{ctex}',
+  'zh-TW': '% Compile with XeLaTeX on Overleaf (Menu > Compiler > XeLaTeX)\n\\usepackage{ctex}',
+  ja: '% Compile with LuaLaTeX on Overleaf (Menu > Compiler > LuaLaTeX)\n\\usepackage{luatexja}',
+  ko: '% Compile with XeLaTeX on Overleaf (Menu > Compiler > XeLaTeX)\n\\usepackage{kotex}',
+  ar: '% Compile with XeLaTeX on Overleaf; change the font if it is missing on your system\n\\usepackage{fontspec}\n\\usepackage{polyglossia}\n\\setmainlanguage{arabic}\n\\newfontfamily\\arabicfont[Script=Arabic]{Amiri}',
+  hi: '% Compile with XeLaTeX on Overleaf; change the font if it is missing on your system\n\\usepackage{fontspec}\n\\usepackage{polyglossia}\n\\setmainlanguage{hindi}\n\\newfontfamily\\devanagarifont[Script=Devanagari]{Noto Serif Devanagari}',
+  th: '% Compile with XeLaTeX on Overleaf; change the font if it is missing on your system\n\\usepackage{fontspec}\n\\usepackage{polyglossia}\n\\setmainlanguage{thai}\n\\newfontfamily\\thaifont[Script=Thai]{Norasi}'
+};
+
+/** Escape plain text for LaTeX, leaving $...$ math alone. (Text that came from a .tex source already is LaTeX: it is left untouched.) */
+function escapeLatexText(text, isTex) {
+  const t = String(text ?? '');
+  if (isTex) return t;
+  const MAP = { '\\': '\\textbackslash{}', '&': '\\&', '%': '\\%', '#': '\\#', _: '\\_', '{': '\\{', '}': '\\}', '~': '\\textasciitilde{}', '^': '\\textasciicircum{}', $: '\\$' };
+  const esc = (x) => x.replace(/[\\&%#_{}~^$]/g, (c) => MAP[c]); // one pass: the replacements contain braces/backslashes themselves
+  let out = '';
+  let last = 0;
+  const re = /\$\$[\s\S]+?\$\$|\$(?=\S)[^$\n]*?\S\$(?!\d)/g; // pandoc rule: no space inside the dollars, no digit right after the closing one
+  let m;
+  while ((m = re.exec(t))) {
+    out += esc(t.slice(last, m.index)) + m[0];
+    last = re.lastIndex;
+  }
+  return out + esc(t.slice(last));
+}
+
 export function exportTranslatedLatex(doc) {
   const isTwoCol = doc?.sourceMeta?.layout === '2-column';
   const lang = doc?.targetLang || 'vi';
   const originalPreamble = doc?.sourceMeta?.texPreamble;
+  const isTex = doc?.sourceType === 'tex';
+  const E = (x) => escapeLatexText(x, isTex);
 
-  const langHeader =
-    lang === 'vi'
-      ? '% Compile with XeLaTeX or LuaLaTeX on Overleaf for crisp Vietnamese diacritics\n\\usepackage[utf8]{inputenc}\n\\usepackage[vietnamese]{babel}\n'
-      : lang === 'zh' || lang === 'zh-TW' || lang === 'ja' || lang === 'ko'
-        ? '% Compile with XeLaTeX on Overleaf for CJK typography\n\\usepackage{xeCJK}\n'
-        : '% Compile with XeLaTeX / pdfLaTeX on Overleaf\n\\usepackage[utf8]{inputenc}\n';
+  const langHeader = `${LATEX_LANG_HEADERS[lang] || LATEX_LANG_HEADERS.en}\n`;
 
   const preamble = originalPreamble
     ? `${originalPreamble}\n${langHeader}`
@@ -243,8 +280,8 @@ export function exportTranslatedLatex(doc) {
   const metaBlk = (doc.blocks || []).find((b) => b.type === 'meta');
 
   const bodyLines = [
-    `\\title{${titleBlk ? titleBlk.translated || titleBlk.source : doc.title || 'Translated Paper'}}`,
-    metaBlk ? `\\author{${metaBlk.translated || metaBlk.source}}` : '\\author{PPP Translate Academic Studio}',
+    `\\title{${E(titleBlk ? titleBlk.translated || titleBlk.source : doc.title || 'Translated Paper')}}`,
+    metaBlk ? `\\author{${E(metaBlk.translated || metaBlk.source)}}` : '\\author{PPP Translate Academic Studio}',
     '\\date{}',
     '\\begin{document}',
     '\\maketitle',
@@ -256,7 +293,7 @@ export function exportTranslatedLatex(doc) {
     const val = b.translated || b.source;
 
     if (b.type === 'heading') {
-      bodyLines.push(b.level === 3 ? `\\subsection{${val}}` : `\\section{${val}}`, '');
+      bodyLines.push(b.level === 3 ? `\\subsection{${E(val)}}` : `\\section{${E(val)}}`, '');
     } else if (b.type === 'math') {
       const inner = String(val).trim().replace(/^\$\$/, '').replace(/\$\$$/, '').trim();
       bodyLines.push('\\begin{equation}', `  ${inner}`, '\\end{equation}', '');
@@ -267,18 +304,18 @@ export function exportTranslatedLatex(doc) {
         '\\centering',
         `\\begin{tabular}{${cols}}`,
         '\\toprule',
-        `${val.headers.join(' & ')} \\\\`,
+        `${val.headers.map(E).join(' & ')} \\\\`,
         '\\midrule',
-        ...(val.rows || []).map((r) => `${r.join(' & ')} \\\\`),
+        ...(val.rows || []).map((r) => `${r.map(E).join(' & ')} \\\\`),
         '\\bottomrule',
         '\\end{tabular}',
         '\\end{table}',
         ''
       );
     } else if (b.type === 'footnote') {
-      bodyLines.push(`% Footnote / References\n\\noindent\\footnotesize{${val}}\n\\normalsize`, '');
+      bodyLines.push(`% Footnote / References\n\\noindent\\footnotesize{${E(val)}}\n\\normalsize`, '');
     } else {
-      bodyLines.push(String(val || ''), '');
+      bodyLines.push(E(val), '');
     }
   }
 

@@ -1,3 +1,5 @@
+import { safeFileStem } from './text-export.mjs';
+
 /**
  * Next-Gen Typst Publication Typesetter & WASM PDF Exporter (inspired by typst/typst & Myriad-Dreamin/typst.ts)
  *
@@ -107,7 +109,7 @@ export function generateTypstSource(doc, template = 'ieee') {
         : `  margin: (x: 22mm, y: 22mm),`,
     `  numbering: "1 / 1",`,
     `)`,
-    `#set text(font: ${fontStack}, size: ${isIeee ? '9.5pt' : isThesis ? '12pt' : '10.5pt'}, lang: "${String(doc?.targetLang || 'vi').slice(0, 2)}")`,
+    `#set text(font: ${fontStack}, size: ${isIeee ? '9.5pt' : isThesis ? '12pt' : '10.5pt'}, lang: "${String(doc?.targetLang || 'vi').slice(0, 2).toLowerCase()}"${/^zh-(tw|hant|hk)/i.test(String(doc?.targetLang || '')) ? ', region: "TW"' : ''})`,
     `#set par(justify: true, leading: ${isIeee ? '0.62em' : '0.75em'})`,
     `#show heading: set text(weight: "bold", fill: rgb("#0f172a"))`,
     ``
@@ -169,13 +171,13 @@ export function generateTypstSource(doc, template = 'ieee') {
  */
 export async function exportTypstPublication(doc, template = 'ieee', onStatus = null) {
   const typSource = generateTypstSource(doc, template);
-  const safeBase = String(doc?.title || 'PPP_Translate_Paper')
-    .replace(/[^a-zA-Z0-9\u00C0-\u024F\u1E00-\u1EFF _-]+/g, '')
-    .trim()
-    .replace(/\s+/g, '_')
-    .slice(0, 60) || 'PPP_Translate_Paper';
+  const safeBase = safeFileStem(doc?.title, 'PPP_Translate_Paper');
+  // typst.ts in the browser only has Latin / Cyrillic / Greek fonts: Chinese, Japanese, Korean, Arabic, Hindi and Thai would print as empty boxes,
+  // so for those the ready-to-compile .typ source is delivered (typst.app has the fonts) instead of a broken PDF
+  const needsExtraFonts = /^(zh|ja|ko|ar|hi|th)/i.test(String(doc?.targetLang || ''));
 
   try {
+    if (needsExtraFonts) throw new Error('target language needs fonts the in-browser compiler does not have');
     if (onStatus) onStatus('Đang khởi động trình biên dịch Typst WebAssembly (typst.ts)...');
     const mod = await import(/* @vite-ignore */ TYPST_BUNDLE_CDN);
     const $typst = mod.$typst || window.$typst;

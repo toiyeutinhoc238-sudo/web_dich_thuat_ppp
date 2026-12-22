@@ -63,7 +63,7 @@ function withAdminFlag(u) {
 
 const DAILY_TRANSLATION_LIMIT = Number(process.env.DAILY_TRANSLATION_LIMIT) || 5;
 const OCR_DAILY_LIMIT_PER_USER = Number(process.env.OCR_DAILY_LIMIT_PER_USER) || 60;
-const { exportMarkdown, exportBilingualMarkdown, exportDocxPackage } = require('./lib/exporter');
+const { exportMarkdown, exportBilingualMarkdown, exportDocxPackage, safeFileStem } = require('./lib/exporter');
 const { generateInPlaceTranslatedPdf } = require('./lib/pdf-inplace');
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -924,16 +924,14 @@ async function handleApi(req, res, pathname) {
     const body = await readRequestBody(req);
     const doc = body.document || {};
     const format = body.format || 'markdown';
-    const safeName = (doc.title || 'academic-translation')
-      .replace(/[^a-zA-Z0-9\u00C0-\u024F\u1E00-\u1EFF_-]+/g, '_')
-      .slice(0, 60);
+    const safeName = await safeFileStem(doc.title);
 
     if (format === 'markdown') {
-      const content = exportMarkdown(doc);
+      const content = await exportMarkdown(doc);
       return sendJson(res, 200, { filename: `${safeName}.md`, mime: 'text/markdown;charset=utf-8', content });
     }
     if (format === 'bilingual-md') {
-      const content = exportBilingualMarkdown(doc);
+      const content = await exportBilingualMarkdown(doc);
       return sendJson(res, 200, { filename: `${safeName}_bilingual.md`, mime: 'text/markdown;charset=utf-8', content });
     }
     if (format === 'docx' || format === 'bilingual-docx') {

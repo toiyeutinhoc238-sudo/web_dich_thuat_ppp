@@ -6,6 +6,7 @@
  * - Real extractive summary & multi-format exporters (LaTeX .tex, Markdown, Word, Bilingual)
  */
 
+import { exportMarkdown, exportBilingualMarkdown, safeFileStem } from './text-export.mjs';
 import { generateAcademicDocx } from './docx-exporter.js';
 import {
   hasConfiguredApiKey,
@@ -566,7 +567,7 @@ export const localEngine = {
 
   async exportDocument(doc, format) {
     requireLocalAuth();
-    const safeName = (doc?.title || 'academic-translation').replace(/[^a-zA-Z0-9\u00C0-\u024F\u1E00-\u1EFF_-]+/g, '_').slice(0, 60);
+    const safeName = safeFileStem(doc?.title);
 
     if (format === 'latex') {
       const content = exportTranslatedLatex(doc);
@@ -574,26 +575,11 @@ export const localEngine = {
     }
 
     if (format === 'markdown') {
-      const content = (doc.blocks || [])
-        .map((b) => {
-          const val = b.translated || b.source;
-          if (b.type === 'title') return `# ${val}`;
-          if (b.type === 'heading') return `${'#'.repeat(b.level || 2)} ${val}`;
-          if (b.type === 'table') return tableToMd(val);
-          if (b.type === 'footnote') return `> ${val}`;
-          return String(val || '');
-        })
-        .join('\n\n');
-      return { filename: `${safeName}.md`, mime: 'text/markdown;charset=utf-8', content };
+      return { filename: `${safeName}.md`, mime: 'text/markdown;charset=utf-8', content: exportMarkdown(doc) };
     }
 
     if (format === 'bilingual-md') {
-      const rows = (doc.blocks || [])
-        .filter((b) => b.type !== 'table')
-        .map((b) => `| ${String(b.source || '').replace(/\n/g, ' ')} | ${String(b.translated || b.source || '').replace(/\n/g, ' ')} |`)
-        .join('\n');
-      const content = `# ${doc.title} — Song ngữ\n\n| Văn bản gốc | Bản dịch học thuật |\n| --- | --- |\n${rows}\n`;
-      return { filename: `${safeName}_bilingual.md`, mime: 'text/markdown;charset=utf-8', content };
+      return { filename: `${safeName}_bilingual.md`, mime: 'text/markdown;charset=utf-8', content: exportBilingualMarkdown(doc) };
     }
 
     const bilingual = format === 'bilingual-docx';

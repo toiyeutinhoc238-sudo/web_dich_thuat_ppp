@@ -375,10 +375,41 @@ async function buildZipArchive(entries) {
    OOXML RUNS, ACADEMIC INLINE MATH & RICH TEXT FORMATTER
    ========================================================================== */
 
+/* ---- Language / script awareness: Word needs the right language tag (spell-check), a font for East Asian and complex scripts, and RTL flags for Arabic ---- */
+const LANG_TAGS = { vi: 'vi-VN', en: 'en-US', zh: 'zh-CN', 'zh-TW': 'zh-TW', ja: 'ja-JP', ko: 'ko-KR', fr: 'fr-FR', de: 'de-DE', es: 'es-ES', it: 'it-IT', pt: 'pt-BR', ru: 'ru-RU', ar: 'ar-SA', hi: 'hi-IN', th: 'th-TH', id: 'id-ID', pl: 'pl-PL', nl: 'nl-NL', tr: 'tr-TR' };
+let docLangTag = 'vi-VN'; // w:lang for Latin / Cyrillic text of the document being built
+const RE_ARABIC = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
+const RE_ARABIC_LETTER = /[\u0620-\u064A\u066E-\u06D3\u06FA-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/;
+const RE_DEVA = /[\u0900-\u097F]/;
+const RE_THAI = /[\u0E00-\u0E7F]/;
+const RE_KANA = /[\u3040-\u30FF]/;
+const RE_HANGUL = /[\uAC00-\uD7AF\u1100-\u11FF]/;
+const RE_HAN = /[\u3400-\u9FFF\uF900-\uFAFF]/;
+const isSerifFont = (n) => /times|serif|georgia|cambria|garamond|palatino|book/i.test(String(n || ''));
+/** Script facts about a run's text: which fonts / language tags / RTL flag its characters need. */
+function scriptProps(text, fn) {
+  const serif = isSerifFont(fn);
+  const latin = /^(zh|ja|ko|ar|hi|th)/.test(docLangTag) ? 'en-US' : docLangTag; // Latin words inside Chinese/Arabic/... text are English
+  const out = { ea: fn, cs: fn, lang: latin, eaLang: 'zh-CN', bidiLang: 'ar-SA', rtl: false };
+  if (!text) return out;
+  if (RE_ARABIC.test(text)) { out.rtl = RE_ARABIC_LETTER.test(text); out.bidiLang = 'ar-SA'; }
+  if (RE_DEVA.test(text)) { out.cs = serif ? 'Mangal' : 'Nirmala UI'; out.bidiLang = 'hi-IN'; }
+  if (RE_THAI.test(text)) { out.cs = serif ? 'Angsana New' : 'Tahoma'; out.bidiLang = 'th-TH'; }
+  if (RE_KANA.test(text)) { out.ea = serif ? 'MS Mincho' : 'Yu Gothic'; out.eaLang = 'ja-JP'; }
+  else if (RE_HANGUL.test(text)) { out.ea = serif ? 'Batang' : 'Malgun Gothic'; out.eaLang = 'ko-KR'; }
+  else if (RE_HAN.test(text)) {
+    const tw = docLangTag === 'zh-TW';
+    out.ea = tw ? (serif ? 'PMingLiU' : 'Microsoft JhengHei') : serif ? 'SimSun' : 'Microsoft YaHei';
+    out.eaLang = tw ? 'zh-TW' : docLangTag === 'ja-JP' ? 'ja-JP' : docLangTag === 'ko-KR' ? 'ko-KR' : 'zh-CN';
+  }
+  return out;
+}
+
 function buildRunProps(fontName, opts = {}) {
   const parts = [];
   const fn = escapeXml(opts.font || fontName);
-  parts.push(`<w:rFonts w:ascii="${fn}" w:hAnsi="${fn}" w:cs="${fn}" w:eastAsia="${fn}"/>`);
+  const sp = scriptProps(opts.__text || '', fn);
+  parts.push(`<w:rFonts w:ascii="${fn}" w:hAnsi="${fn}" w:cs="${escapeXml(sp.cs)}" w:eastAsia="${escapeXml(sp.ea)}"/>`);
   if (opts.bold) parts.push('<w:b/><w:bCs/>');
   if (opts.italic) parts.push('<w:i/><w:iCs/>');
   if (opts.color) parts.push(`<w:color w:val="${opts.color.replace(/^#/, '')}"/>`);
@@ -390,7 +421,8 @@ function buildRunProps(fontName, opts = {}) {
   if (opts.vertAlign === 'superscript' || opts.vertAlign === 'subscript') {
     parts.push(`<w:vertAlign w:val="${opts.vertAlign}"/>`);
   }
-  parts.push('<w:lang w:val="vi-VN" w:eastAsia="zh-CN" w:bidi="en-US"/>');
+  if (sp.rtl) parts.push('<w:rtl/>');
+  parts.push(`<w:lang w:val="${sp.lang}" w:eastAsia="${sp.eaLang}" w:bidi="${sp.bidiLang}"/>`);
   return `<w:rPr>${parts.join('')}</w:rPr>`;
 }
 
@@ -417,7 +449,7 @@ function makeTextRun(text, fontName, opts = {}) {
       .map(([t, m]) => makeTextRun(t, fontName, { ...opts, __mathSplit: true, font: m ? 'Cambria Math' : opts.font }))
       .join('');
   }
-  const rPr = buildRunProps(fontName, opts);
+  const rPr = buildRunProps(fontName, { ...opts, __text: str });
   // Preserve explicit newlines inside a single block as soft line breaks <w:br/>
   const lines = str.split('\n');
   if (lines.length === 1) {
@@ -818,6 +850,9 @@ function makeParagraph(runsXml, opts = {}) {
     );
   }
 
+  // a paragraph whose text is mostly right-to-left (Arabic) is a right-to-left paragraph
+  if ((runsXml.match(/<w:rtl\/>/g) || []).length > (runsXml.match(/<w:r>/g) || []).length / 2) pPr.push('<w:bidi/>');
+
   const spAttrs = [];
   if (opts.spaceBefore !== undefined) spAttrs.push(`w:before="${opts.spaceBefore}"`);
   if (opts.spaceAfter !== undefined) spAttrs.push(`w:after="${opts.spaceAfter}"`);
@@ -1150,6 +1185,7 @@ ${imgRels}
 
 function buildStylesXml(fontName) {
   const fn = escapeXml(fontName);
+  const sp0 = scriptProps('', fn);
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:docDefaults>
@@ -1159,7 +1195,7 @@ function buildStylesXml(fontName) {
         <w:color w:val="141821"/>
         <w:sz w:val="22"/>
         <w:szCs w:val="22"/>
-        <w:lang w:val="vi-VN" w:eastAsia="zh-CN" w:bidi="en-US"/>
+        <w:lang w:val="${sp0.lang}" w:eastAsia="zh-CN" w:bidi="ar-SA"/>
       </w:rPr>
     </w:rPrDefault>
     <w:pPrDefault>
@@ -1176,7 +1212,7 @@ function buildStylesXml(fontName) {
       <w:color w:val="141821"/>
       <w:sz w:val="22"/>
       <w:szCs w:val="22"/>
-      <w:lang w:val="vi-VN" w:eastAsia="zh-CN" w:bidi="en-US"/>
+      <w:lang w:val="${sp0.lang}" w:eastAsia="zh-CN" w:bidi="ar-SA"/>
     </w:rPr>
   </w:style>
 </w:styles>`;
@@ -1922,6 +1958,9 @@ function renderBilingualBodyXml(doc, fontName, mediaByBlock, page) {
  */
 export async function generateAcademicDocx(doc, options = {}) {
   const bilingual = Boolean(options.bilingual);
+  const tgt = String(doc?.targetLang || '');
+  // Latin-script text is tagged with the target language (single-language export); bilingual keeps the Vietnamese default for its source column
+  docLangTag = !bilingual && LANG_TAGS[tgt] ? LANG_TAGS[tgt] : 'vi-VN';
   const getAsset = typeof options.getAsset === 'function' ? options.getAsset : (b) => ({ imageUrl: b.imageUrl || null, logoUrl: b.logoUrl || null });
   const fontName = resolveUnifiedFontName(doc, options.fontStyleOverride, options.fontNameOverride);
   const hasPdfPages = !bilingual && (doc.blocks || []).some((b) => Number(b?.pdfLayout?.page) > 0);

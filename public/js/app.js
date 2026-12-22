@@ -3463,6 +3463,15 @@ function triggerDownload(filename, content, mime) {
   setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
+/** <html lang> / dir of the print windows: the right language picks the right CJK glyph set and Arabic reads right to left. */
+function printHtmlLang(doc) {
+  const t = String(doc?.targetLang || 'vi');
+  return t === 'zh' ? 'zh-Hans' : t === 'zh-TW' ? 'zh-Hant' : t;
+}
+function printHtmlDir(doc) {
+  return String(doc?.targetLang || '') === 'ar' ? 'rtl' : 'ltr';
+}
+
 function exportLayoutPreservedPdf(doc, twoColumn = false) {
   const fontCls = getPaperMirrorFontClass(doc);
   warmFigureCache(doc);
@@ -3487,7 +3496,7 @@ function exportLayoutPreservedPdf(doc, twoColumn = false) {
   }
 
   win.document.write(`<!DOCTYPE html>
-  <html lang="vi">
+  <html lang="${printHtmlLang(doc)}" dir="${printHtmlDir(doc)}">
   <head>
     <meta charset="utf-8" />
     <title>${escapeHtml(doc.title)} — PPP Translate ${twoColumn ? '2-Column Paper' : 'PDF'}</title>
@@ -3518,7 +3527,7 @@ function exportLayoutPreservedPdf(doc, twoColumn = false) {
       .paper-caption { font-size: 0.91em; font-weight: 700; text-align: center; margin: 4px 0 10px; }
       .paper-table-wrap { margin: 8px 0 14px; break-inside: avoid; }
       .paper-table { width: 100%; border-collapse: collapse; font-size: 0.89em; line-height: 1.44; }
-      .paper-table th, .paper-table td { border: 1px solid #334155; padding: 5px 8px; text-align: left; vertical-align: top; }
+      .paper-table th, .paper-table td { border: 1px solid #334155; padding: 5px 8px; text-align: start; vertical-align: top; }
       .paper-table thead th { background: #f1f5f9; font-weight: 700; }
       .paper-note-line { font-size: 0.94em; margin: 4px 0; text-align: justify; }
       .paper-ref-row { display: grid; grid-template-columns: 34px 1fr; gap: 8px; font-size: 0.9em; line-height: 1.48; text-align: justify; margin: 3px 0 5px; break-inside: avoid; }
@@ -3671,7 +3680,7 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
   const sheetPadXmm = isLandscape ? '13mm' : '13mm';
 
   win.document.write(`<!DOCTYPE html>
-  <html lang="vi">
+  <html lang="${printHtmlLang(doc)}" dir="${printHtmlDir(doc)}">
   <head>
     <meta charset="utf-8" />
     <title>${escapeHtml(doc.title)} — Bản dịch chuẩn xuất bản (PPP Translate)</title>
@@ -3715,12 +3724,12 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
       .paper-flow-band .paper-heading { break-after: avoid; }
       .paper-multi-col-band[data-cols="3"] .paper-paragraph,
       .paper-multi-col-band[data-cols="3"] .paper-bullet,
-      .paper-multi-col-band[data-cols="3"] .paper-ref-row { font-size: calc(8.4pt * var(--fit-scale)); line-height: 1.4; text-align: left; }
+      $1text-align: start;.paper-multi-col-band[data-cols="3"] .paper-ref-row { font-size: calc(8.4pt * var(--fit-scale)); line-height: 1.4; $1text-align: start; }
       .paper-multi-col-band[data-cols="4"] .paper-paragraph,
       .paper-multi-col-band[data-cols="4"] .paper-bullet,
       .paper-multi-col-band[data-cols="4"] .paper-ref-row,
       .paper-multi-col-band[data-cols="5"] .paper-paragraph,
-      .paper-multi-col-band[data-cols="6"] .paper-paragraph { font-size: calc(7.8pt * var(--fit-scale)); line-height: 1.36; text-align: left; }
+      .paper-multi-col-band[data-cols="6"] .paper-paragraph { font-size: calc(7.8pt * var(--fit-scale)); line-height: 1.36; text-align: start; }
       .sheet-body.two-col { column-count: 2; column-gap: 16px; }
       .sheet-body.two-col .paper-masthead,
       .sheet-body.two-col .paper-title,
@@ -3751,13 +3760,13 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
       .paper-caption { font-size: calc(8.8pt * var(--fit-scale)); font-weight: 700; text-align: center; margin: 3px 0 calc(7px * var(--fit-scale)); color: #1e293b; }
       .paper-table-wrap { margin: calc(6px * var(--fit-scale)) 0 calc(8px * var(--fit-scale)); break-inside: avoid; }
       .paper-table { width: 100%; border-collapse: collapse; font-size: calc(8.6pt * var(--fit-scale)); line-height: 1.36; }
-      .paper-table th, .paper-table td { border: 1px solid #334155; padding: calc(4px * var(--fit-scale)) calc(6px * var(--fit-scale)); text-align: left; vertical-align: top; }
+      .paper-table th, .paper-table td { border: 1px solid #334155; padding: calc(4px * var(--fit-scale)) calc(6px * var(--fit-scale)); text-align: start; vertical-align: top; }
       .paper-table thead th { background: #f1f5f9; font-weight: 700; color: #0f172a; }
       .paper-table tbody tr:nth-child(even) { background: #fafbfc; }
       .paper-note-line { font-size: calc(9.2pt * var(--fit-scale)); line-height: 1.44; text-align: justify; margin: 3px 0; }
       .paper-ref-row { display: grid; grid-template-columns: 30px 1fr; gap: 6px; font-size: calc(8.8pt * var(--fit-scale)); line-height: 1.42; text-align: justify; margin: 2px 0 calc(4px * var(--fit-scale)); break-inside: avoid; }
       .paper-ref-row.no-num { display: block; padding-left: 1.2em; text-indent: -1.2em; }
-      .paper-two-col-band .paper-paragraph, .paper-two-col-band .paper-bullet, .paper-two-col-band .paper-ref-row { text-align: left; font-size: calc(9.1pt * var(--fit-scale)); line-height: calc(1.34 + 0.14 * var(--fit-scale)); }
+      .paper-two-col-band .paper-paragraph, .paper-two-col-band .paper-bullet, .paper-two-col-band .paper-ref-row { text-align: start; font-size: calc(9.1pt * var(--fit-scale)); line-height: calc(1.34 + 0.14 * var(--fit-scale)); }
       .paper-ref-num { font-weight: 600; color: #0f172a; }
       .paper-copyright { font-size: calc(7.8pt * var(--fit-scale)); color: #475569; border-top: 1px solid #cbd5e1; padding-top: 6px; margin-top: calc(8px * var(--fit-scale)); text-align: justify; }
       .math-box { background: #f8fafc; border-left: 2.5px solid #1d3e8a; padding: 6px 8px; margin: 6px 0; text-align: center; break-inside: avoid; }
