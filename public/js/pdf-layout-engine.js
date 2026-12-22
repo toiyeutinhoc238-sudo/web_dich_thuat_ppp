@@ -2271,7 +2271,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       return ov > Math.min(box.right - box.x, figXMax - figXMin) * 0.35;
     };
 
-    const hasRasterAbove = bodyFigureRegions.some(
+    const rasterParts = bodyFigureRegions.filter(
       (r) =>
         !r.isRuleTable &&
         overlapsFigCol(r) &&
@@ -2280,12 +2280,21 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         // a region that already belongs to an earlier figure caption (one sits between it and this caption) does not count
         !figCaptions.some((c2) => c2 !== cap && c2.y > r.bottom - 4 && c2.y < cap.y - 4 && c2.x < r.x + r.w && c2.right > r.x)
     );
-    if (hasRasterAbove) continue;
+    // a small picture (one box of a block diagram) must not hide the rest of the diagram: it is checked for completeness below
+    const rasterAbove = rasterParts.length
+      ? (() => {
+          const y = Math.min(...rasterParts.map((r) => r.y));
+          const bottom = Math.max(...rasterParts.map((r) => r.bottom));
+          return { y, bottom, h: bottom - y, parts: rasterParts };
+        })()
+      : null;
+    const hasRasterAbove = Boolean(rasterAbove);
 
     // Find bottom of last normal (non-diagram) body prose/heading line above this Figure caption IN THE SAME COLUMN!
     let proseBottomAbove = Math.max(pageH * 0.04, ...lines.filter((ln) => ln.y <= pageH * 0.05 && ln.bottom < pageH * 0.09).map((ln) => ln.bottom + 2));
     // Never steal or crop over an already-detected table or figure sitting above this caption!
     for (const r of bodyFigureRegions) {
+      if (rasterAbove?.parts.includes(r)) continue;
       if (overlapsFigCol(r) && r.bottom <= cap.y + 4 && r.bottom + 4 > proseBottomAbove) {
         proseBottomAbove = r.bottom + 4;
       }
@@ -2326,6 +2335,14 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     }
 
     const vecBox = findVectorArtworkBounds(pagePixels, pageW, pageH, proseBottomAbove + 6, cap.y - 6, figXMin, figXMax);
+    if (hasRasterAbove) {
+      // keep the picture unless the artwork between the prose and the caption clearly reaches beyond it (then the picture is only a part of a diagram)
+      const partial =
+        vecBox && vecBox.w >= 65 && vecBox.h >= 45 && (vecBox.y < rasterAbove.y - 24 || vecBox.bottom > rasterAbove.bottom + 24) &&
+        vecBox.h > rasterAbove.h * 1.5;
+      if (!partial) continue;
+      for (const part of rasterAbove.parts) bodyFigureRegions.splice(bodyFigureRegions.indexOf(part), 1);
+    }
     if (vecBox && vecBox.w >= 65 && vecBox.h >= 45) {
       bodyFigureRegions.push(vecBox);
     }
@@ -3912,6 +3929,26 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       }
     }
 
+    // A CENTRED caption that wraps ("Hình 3. Lưu đồ thuật toán nhận dạng cong" / "vẹo cột sống"): the 2nd line is centred under the 1st, same size, tight stack
+    if (!candidate && !inReferences && prev && (FIG_CAPTION_RE.test(prev.text) || TABLE_CAPTION_RE.test(prev.text)) && !FIG_CAPTION_RE.test(ln.text) && !TABLE_CAPTION_RE.test(ln.text)) {
+      const gapV = ln.y - prev.bottom;
+      const prevCx = (prev.x + (prev.lastLineRight || prev.right)) / 2;
+      if (
+        prev.zone === ln.zone &&
+        prev.lineCount < 4 &&
+        prev.width < pageW * 0.62 &&
+        Math.abs((ln.x + ln.right) / 2 - (prev.x + prev.right) / 2) <= Math.max(14, prev.width * 0.06) &&
+        ln.width <= prev.width + 8 &&
+        Math.abs(ln.fontSize - prev.fontSize) <= Math.max(1.2, prev.fontSize * 0.1) &&
+        gapV >= -prev.fontSize * 0.6 &&
+        gapV <= prev.fontSize * 0.6 &&
+        ln.text.trim().length > 2 &&
+        prevCx > 0
+      ) {
+        candidate = prev;
+      }
+    }
+
     if (candidate) {
       if (candidate.lineCount === 1 && !candidate.isBulletStart && candidate.x > ln.x + 12) {
         candidate.firstLineIndentPx = candidate.x - ln.x;
@@ -4498,7 +4535,7 @@ function linkSplitParagraphs(blocks) {
 
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
 const INK_BOLD_RATIO = 1.22;
-export const EXTRACT_VERSION = 42;
+export const EXTRACT_VERSION = 43;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();
