@@ -235,6 +235,22 @@ function wrapLines(ctx, text, maxW) {
   return lines;
 }
 
+/** Longer translations (Vietnamese is ~20% longer than English) are first squeezed horizontally by up to 20% - like the PDF Tz
+ *  operator - and only then made smaller. Returns { lines, sx, fits } for text drawn at font size fs inside maxW x boxH. */
+const MIN_SQUEEZE = 0.8;
+function fitSqueezed(ctx, text, maxW, boxH, fs) {
+  const lineH = fs * 1.14;
+  const maxLines = Math.max(boxH * 1.05, lineH);
+  let best = null;
+  for (let sx = 1; sx >= MIN_SQUEEZE - 1e-6; sx -= 0.05) {
+    const lines = wrapLines(ctx, text, maxW / sx);
+    const fits = lines.length * lineH <= maxLines && lines.every((l) => ctx.measureText(l).width * sx <= maxW + 0.5);
+    best = { lines, sx: Math.max(MIN_SQUEEZE, Math.round(sx * 100) / 100), fits };
+    if (fits) return best;
+  }
+  return best;
+}
+
 /**
  * Table images: labels may use the free space up to the neighbouring cell, keep the column's alignment (left or centred),
  * and share one font size per column so the table stays tidy after translation.
@@ -279,10 +295,8 @@ function drawTableLabels(ctx, prepared, allTexts, W, fontFamily, stats = null) {
     const minFs = it.baseFs * 0.55;
     for (;;) {
       ctx.font = `${it.style}${it.weight}${fs}px ${fontFamily}`;
-      lines = wrapLines(ctx, it.f.translated, it.maxW);
-      const lineH = fs * 1.14;
-      const fits = lines.length * lineH <= Math.max(it.boxH * 1.05, lineH) && lines.every((l) => ctx.measureText(l).width <= it.maxW);
-      if (fits || fs <= minFs) break;
+      const r = fitSqueezed(ctx, it.f.translated, it.maxW, it.boxH, fs);
+      if (r.fits || fs <= minFs) break;
       fs -= 0.5;
     }
     return fs;
@@ -301,12 +315,10 @@ function drawTableLabels(ctx, prepared, allTexts, W, fontFamily, stats = null) {
   }
   for (const it of info) {
     ctx.font = `${it.style}${it.weight}${it.fs}px ${fontFamily}`;
-    const lines = wrapLines(ctx, it.f.translated, it.maxW);
+    const fit = fitSqueezed(ctx, it.f.translated, it.maxW, it.boxH, it.fs);
+    const lines = fit.lines;
     const lineH = it.fs * 1.14;
-    if (stats) {
-      const over = lines.length * lineH > Math.max(it.boxH * 1.05, lineH) || lines.some((l) => ctx.measureText(l).width > it.maxW);
-      stats.push({ kind: 'table', ratio: it.fs / it.baseFs, over, text: it.f.translated.slice(0, 40) });
-    }
+    if (stats) stats.push({ kind: 'table', ratio: it.fs / it.baseFs, over: !fit.fits, sx: fit.sx, text: it.f.translated.slice(0, 40) });
     const startY = it.y0 + it.boxH / 2 - (lines.length * lineH) / 2;
     const { fg } = it.p;
     ctx.fillStyle = `rgb(${fg[0]},${fg[1]},${fg[2]})`;
@@ -314,7 +326,11 @@ function drawTableLabels(ctx, prepared, allTexts, W, fontFamily, stats = null) {
     ctx.textAlign = it.align;
     const half = it.maxW / 2;
     const drawX = it.align === 'left' ? Math.max(1, it.x0) : Math.min(W - 1 - half, Math.max(half + 1, it.cx));
-    lines.forEach((l, i) => ctx.fillText(l, drawX, startY + i * lineH));
+    ctx.save();
+    ctx.translate(drawX, 0);
+    ctx.scale(fit.sx, 1);
+    lines.forEach((l, i) => ctx.fillText(l, 0, startY + i * lineH));
+    ctx.restore();
   }
 }
 
@@ -364,12 +380,13 @@ export async function composeTranslatedFigure(imageUrl, figTexts, fontFamily = '
     let fs = baseFs;
     let lines = [];
     const minFs = Math.max(4.5, baseFs * 0.42);
+    let fitSx = 1;
     for (;;) {
       ctx.font = `${style}${weight}${fs}px ${fontFamily}`;
-      lines = wrapLines(ctx, f.translated, maxW);
-      const lineH = fs * 1.14;
-      const fits = lines.length * lineH <= Math.max(boxH * 1.05, lineH) && lines.every((l) => ctx.measureText(l).width <= maxW);
-      if (fits || fs <= minFs) break;
+      const r = fitSqueezed(ctx, f.translated, maxW, boxH, fs);
+      lines = r.lines;
+      fitSx = r.sx;
+      if (r.fits || fs <= minFs) break;
       fs -= 0.5;
     }
     const lineH = fs * 1.14;
@@ -383,8 +400,8 @@ export async function composeTranslatedFigure(imageUrl, figTexts, fontFamily = '
     // still wider than its label box at the smallest size: squeeze it horizontally (never spill over the picture)
     ctx.font = `${style}${weight}${fs}px ${fontFamily}`;
     const widest = Math.max(...lines.map((l) => ctx.measureText(l).width), 1);
-    const squeeze = widest > maxW ? Math.max(0.55, maxW / widest) : 1;
-    if (opts && opts.fitStats) opts.fitStats.push({ kind: 'figure', ratio: fs / baseFs, squeeze, over: squeeze < 1 && maxW / widest < 0.55, tall: lines.length * lineH > Math.max(boxH * 1.05, lineH), text: f.translated.slice(0, 40) });
+    const squeeze = widest * fitSx > maxW ? Math.max(0.55, maxW / widest) : fitSx;
+    if (opts && opts.fitStats) opts.fitStats.push({ kind: 'figure', ratio: fs / baseFs, squeeze, over: widest * squeeze > maxW + 0.5, tall: lines.length * lineH > Math.max(boxH * 1.05, lineH), text: f.translated.slice(0, 40) });
     if (squeeze < 1) {
       ctx.save();
       ctx.translate(drawX, 0);
