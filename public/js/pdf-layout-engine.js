@@ -4296,7 +4296,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
-export const EXTRACT_VERSION = 33;
+export const EXTRACT_VERSION = 34;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();
@@ -4339,6 +4339,9 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
       page.getTextContent(),
       extractImageRegions(page, viewport)
     ]);
+
+    // Some PDFs map their space glyph to U+0000 (the text then reads "Nguyễn Thị Tố"): treat it as a space
+    for (const it of textContent.items || []) if (typeof it.str === 'string' && it.str.includes(' ')) it.str = it.str.replace(/ /g, ' ');
 
     // Scan detection: a page that shows content but carries (almost) no text layer is a picture of a page
     renderedCount++;
