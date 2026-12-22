@@ -3821,7 +3821,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
-export const EXTRACT_VERSION = 26;
+export const EXTRACT_VERSION = 27;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();
@@ -3844,6 +3844,8 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
   const bands = {};
   let aiPages = 0;
   let tableAiCount = 0;
+  let scannedPages = 0; // pages with ink but no text layer (a scan): nothing there for the translator to read
+  let renderedCount = 0;
 
   for (let p = 1; p <= maxPages; p++) {
     if (onProgress) onProgress(p, maxPages);
@@ -3862,6 +3864,22 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
       page.getTextContent(),
       extractImageRegions(page, viewport)
     ]);
+
+    // Scan detection: a page that shows content but carries (almost) no text layer is a picture of a page
+    renderedCount++;
+    {
+      let textChars = 0;
+      for (const item of textContent.items || []) textChars += (item.str || '').trim().length;
+      if (textChars < 25) {
+        let ink = 0;
+        let sampled = 0;
+        for (let i = 0; i < pagePixels.length; i += 4 * 17) {
+          sampled++;
+          if (pagePixels[i] < 200 || pagePixels[i + 1] < 200 || pagePixels[i + 2] < 200) ink++;
+        }
+        if (sampled && ink / sampled > 0.02) scannedPages++;
+      }
+    }
 
     // Tally document-wide dominant font style (Serif vs Sans)
     for (const item of textContent.items || []) {
@@ -4012,6 +4030,8 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
       extractVersion: EXTRACT_VERSION,
       layoutAi: aiPages > 0,
       tableAi: tableAiCount > 0,
+      scannedPages,
+      scannedRatio: renderedCount ? Math.round((scannedPages / renderedCount) * 100) / 100 : 0,
       fileName: file.name,
       pages: pdf.numPages,
       renderedPages: maxPages,

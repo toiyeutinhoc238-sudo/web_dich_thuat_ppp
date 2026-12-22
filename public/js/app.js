@@ -2260,6 +2260,7 @@ async function handleFileUpload(file) {
     let extractedVisualPages = null;
     let extractedPdfBytes = null;
     let extractedAssetsMap = null;
+    let scannedPagesNote = 0;
 
     const parsedDoc = await runHeavyLoader(
       `Đang phân tích file "${file.name}"...`,
@@ -2275,6 +2276,15 @@ async function handleFileUpload(file) {
               },
               extractOpts
             );
+            // A scan (pictures of pages, no text layer) has nothing to translate: say so now instead of spending a run on an empty document
+            if ((pdfData.sourceMeta?.scannedRatio || 0) >= 0.8) {
+              const e = new Error(
+                `PDF này là bản quét (ảnh), không có lớp chữ để dịch (${pdfData.sourceMeta.scannedPages}/${pdfData.sourceMeta.renderedPages} trang). Hãy dùng bản PDF có chữ chọn được, hoặc chạy OCR (Adobe Acrobat, ocrmypdf...) rồi tải lên lại.`
+              );
+              e.code = 'SCANNED_PDF';
+              throw e;
+            }
+            scannedPagesNote = (pdfData.sourceMeta?.scannedRatio || 0) >= 0.3 ? pdfData.sourceMeta?.scannedPages || 0 : 0;
             extractedVisualPages = pdfData.visualPages;
             extractedPdfBytes = pdfData.pdfBytes;
             // Keep cropped PNG figures/logos scoped cleanly to this uploaded document (zero cross-doc collisions!)
@@ -2313,7 +2323,7 @@ async function handleFileUpload(file) {
               blocks: translatedBlocks
             };
           } catch (pdfErr) {
-            if (pdfErr?.status === 401) throw pdfErr;
+            if (pdfErr?.status === 401 || pdfErr?.code === 'SCANNED_PDF') throw pdfErr;
             console.warn('Visual PDF fallback:', pdfErr);
           }
         }
@@ -2389,7 +2399,7 @@ async function handleFileUpload(file) {
     renderWorkspacePanes();
     showToast(
       extractedVisualPages
-        ? `Đã giữ nguyên style & dịch "${file.name}" (${extractedVisualPages.length} trang PDF)`
+        ? `Đã giữ nguyên style & dịch "${file.name}" (${extractedVisualPages.length} trang PDF)${scannedPagesNote ? ` — lưu ý: ${scannedPagesNote} trang là ảnh quét nên không dịch được chữ trong đó` : ''}`
         : `Đã nhập và dịch "${file.name}" thành công`
     );
   } catch (err) {

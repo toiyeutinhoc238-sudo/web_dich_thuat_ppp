@@ -69,11 +69,13 @@ export function buildNamesPrompt(sample, { sourceName, targetName }) {
     '- use the standard, officially established target-language form when one exists (country names, major cities, well-known institutions);',
     '- if the target language uses a different script, give the standard transliteration for people;',
     '- if the original spelling is normally kept, give the original spelling unchanged.',
+    'Second, list the KEY TECHNICAL TERMS of the paper: domain terms and recurring multi-word phrases (not proper names) that occur at least twice in the text and must be translated the same way every time. Give the best standard target-language term for the field.',
     'Rules:',
-    '- "src" must be copied exactly as written in the text; list each name once, in its fullest form seen in the text.',
-    '- Do NOT list common nouns, technical terms, acronyms of methods, formulas, citations, URLs, emails, or placeholders such as ⟦…⟧.',
-    '- Do NOT invent names that are not in the text. At most 80 entries. If there are none, return [].',
-    '- Return ONLY a JSON array: [{"src":"<name as in text>","dst":"<name in the target language>"}]',
+    '- "src" must be copied exactly as written in the text; list each name / term once, in its fullest form seen in the text.',
+    '- Names: do NOT list common nouns, technical terms, acronyms of methods, formulas, citations, URLs, emails, or placeholders such as ⟦…⟧.',
+    '- Terms: only specific terms of the field (1 to 6 words). Skip everyday words, section words ("results", "table"), acronyms that stay unchanged, and anything that is not a term of this paper. At most 40 terms.',
+    '- Do NOT invent names or terms that are not in the text. At most 80 names. If there are none, use [].',
+    '- Return ONLY a JSON object: {"names":[{"src":"<name as in text>","dst":"<name in the target language>"}],"terms":[{"src":"<term as in text>","dst":"<term in the target language>"}]}',
     '',
     'TEXT:',
     sample
@@ -89,6 +91,7 @@ const BAD_DST = /[⟦⟧$\\{}<>]|https?:|@/;
  */
 export function namesToGlossary(raw, sample, lockedText = '') {
   const arr = Array.isArray(raw) ? raw : Array.isArray(raw?.names) ? raw.names : [];
+  const terms = termsToGlossary(Array.isArray(raw?.terms) ? raw.terms : [], sample, lockedText);
   const hay = normForMatch(sample);
   const locked = normForMatch(lockedText);
   const seen = new Set();
@@ -104,6 +107,31 @@ export function namesToGlossary(raw, sample, lockedText = '') {
     if (locked.includes(n)) out.push({ source: src, target: src, mode: 'keep' });
     else if (!same) out.push({ source: src, target: dst, mode: 'fixed' });
     if (out.length >= 80) break;
+  }
+  const taken = new Set(out.map((e) => normForMatch(e.source)));
+  return [...out, ...terms.filter((t) => !taken.has(normForMatch(t.source)))];
+}
+
+/** Key technical terms: only terms that really occur at least twice in the sample, and whose target differs from the source. Mode "prefer" (context still decides). */
+export function termsToGlossary(arr, sample, lockedText = '') {
+  const hay = normForMatch(sample);
+  const locked = normForMatch(lockedText);
+  const count = (n) => {
+    let c = 0;
+    for (let i = hay.indexOf(n); i >= 0 && c < 3; i = hay.indexOf(n, i + n.length)) c++;
+    return c;
+  };
+  const seen = new Set();
+  const out = [];
+  for (const x of arr || []) {
+    const src = typeof x?.src === 'string' ? x.src.replace(/\s+/g, ' ').trim() : '';
+    const dst = typeof x?.dst === 'string' ? x.dst.replace(/\s+/g, ' ').trim() : '';
+    if (src.length < 4 || src.length > 60 || src.split(' ').length > 6 || !dst || dst.length > 100 || BAD_DST.test(dst) || BAD_DST.test(src)) continue;
+    const n = normForMatch(src);
+    if (!n.trim() || seen.has(n) || normForMatch(dst) === n || locked.includes(n) || count(n) < 2) continue;
+    seen.add(n);
+    out.push({ source: src, target: dst, mode: 'prefer' });
+    if (out.length >= 40) break;
   }
   return out;
 }
