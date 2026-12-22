@@ -2685,7 +2685,9 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
             x: tLeft,
             right: tRight,
             type: 'table',
-            source: tableSource
+            source: tableSource,
+            // real rule positions: the in-place export draws each translated cell inside its own original cell
+            gridPx: matrix.length === numRows && matrix[0].length === numCols ? { cols: colLines.slice(), rows: rowLines.slice() } : undefined
           });
           for (const l of assignedTableLines) consumedTableLines.add(l);
         } else {
@@ -3992,6 +3994,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       type: 'table',
       source: tbl.source,
       translated: tbl.source,
+      gridPct: tbl.gridPx ? { cols: tbl.gridPx.cols.map((v) => (v / pageW) * 100), rows: tbl.gridPx.rows.map((v) => (v / pageH) * 100) } : undefined,
       bbox: { x: tbl.x, y: tbl.y, w: tbl.right - tbl.x, h: tbl.bottom - tbl.y }
     });
   }
@@ -4245,7 +4248,9 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       head.source = (/\*$/.test(head.source.trim()) && /^\*/.test(tail.source.trim()) && !/\*\*$/.test(head.source.trim())
         ? `${head.source.trim().slice(0, -1)} ${tail.source.trim().slice(1)}`
         : `${head.source} ${tail.source.trim()}`).replace(/\s+/g, ' ');
-      head.bbox = { ...head.bbox, h: tail.bbox.y + tail.bbox.h - head.bbox.y };
+      const ux0 = Math.min(head.bbox.x, tail.bbox.x);
+      const ux1 = Math.max(head.bbox.x + head.bbox.w, tail.bbox.x + tail.bbox.w);
+      head.bbox = { ...head.bbox, x: ux0, w: ux1 - ux0, h: tail.bbox.y + tail.bbox.h - head.bbox.y };
       pageItems.splice(t, 1);
     }
   }
@@ -4293,6 +4298,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     imageUrl: it.imageUrl || undefined,
     figTexts: it.figTexts || undefined,
     isTableImage: it.isTableImage || undefined,
+    tableGrid: it.gridPct || undefined,
     tableSegs: it.tableSegs || undefined,
     isMathImage: it.isMathImage || undefined,
     mathHint: it.mathHint || undefined,
@@ -4396,7 +4402,7 @@ function linkSplitParagraphs(blocks) {
 
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
 const INK_BOLD_RATIO = 1.22;
-export const EXTRACT_VERSION = 37;
+export const EXTRACT_VERSION = 39;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();
