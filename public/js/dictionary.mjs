@@ -6,7 +6,7 @@
  * Best effort: any failure or timeout just returns null and the popover shows its other sections.
  */
 import { cget, cset } from './lookup-cache.mjs';
-import { offlineTranslations, offlineExamples } from './wordlist.mjs';
+import { offlineTranslations, offlineExamples, offlineReading } from './wordlist.mjs';
 const ISO3 = { zh: 'cmn' }; // freedictionaryapi uses ISO 639-3 for Chinese
 
 let mongoLookupFn = null;
@@ -151,6 +151,7 @@ export async function lookupWord(word, sourceLang = 'en', targetLang = 'vi', { r
 
   // the online dictionaries know no (or no Vietnamese) translation: fall back to the bundled word list
   if (!out.translations.length && isSingleWord) out.translations = await offlineTranslations(w, sl, tl);
+  if (!out.ipa && isSingleWord) out.ipa = await offlineReading(w, sl);
   if (out.translations.length && !out.offlineList && !trs.size && !mongoHit) out.offlineList = true;
   if (!out.entries.some((x) => x.example) && !out.examples.length && isSingleWord) out.examples = await offlineExamples(w, sl, tl);
 

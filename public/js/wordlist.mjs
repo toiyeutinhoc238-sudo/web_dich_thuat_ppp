@@ -2,7 +2,9 @@
 // Used by the word popover when the online dictionaries have no Vietnamese translation or cannot be reached.
 // Shared by the browser (fetch) and the Node server (reads public/wordlists from disk). Every failure returns [] quietly.
 
-const files = { 'en-vi': 'wordlist-en-vi.json', 'vi-en': 'wordlist-vi-en.json' };
+// en/vi pairs plus Chinese, Japanese and Korean (CC-CEDICT, JMdict, Wiktionary) to and from English and Vietnamese
+const LANGS = ['en', 'vi', 'zh', 'ja', 'ko'];
+const pairFile = (sl, tl) => (sl !== tl && LANGS.includes(sl) && LANGS.includes(tl) ? `wordlist-${sl}-${tl}.json` : null);
 const loaded = new Map();
 
 async function readList(name) {
@@ -18,7 +20,7 @@ async function readList(name) {
 }
 
 function load(pair) {
-  if (!loaded.has(pair)) loaded.set(pair, readList(files[pair]).catch(() => null));
+  if (!loaded.has(pair)) loaded.set(pair, readList(pair).catch(() => null));
   return loaded.get(pair);
 }
 
@@ -28,12 +30,23 @@ const base = (c) => String(c || '').toLowerCase().split('-')[0];
 export async function offlineTranslations(word, sourceLang, targetLang, max = 6) {
   const sl = base(sourceLang);
   const tl = base(targetLang);
-  const pair = sl === 'en' && tl === 'vi' ? 'en-vi' : sl === 'vi' && tl === 'en' ? 'vi-en' : null;
+  const pair = pairFile(sl, tl);
   if (!pair) return [];
   const list = await load(pair);
   if (!list) return [];
   const w = String(word || '').trim().toLowerCase().replace(/\s+/g, ' ');
   return (Object.prototype.hasOwnProperty.call(list, w) ? list[w] : []).slice(0, max);
+}
+
+const readings = new Map();
+/** Pronunciation of a Chinese (pinyin), Japanese (kana) or Korean (romanisation) word from the bundled list; '' when unknown. */
+export async function offlineReading(word, lang) {
+  const l = base(lang);
+  if (!['zh', 'ja', 'ko'].includes(l)) return '';
+  if (!readings.has(l)) readings.set(l, readList(`readings-${l}.json`).catch(() => null));
+  const list = await readings.get(l);
+  const w = String(word || '').trim();
+  return list && Object.prototype.hasOwnProperty.call(list, w) ? String(list[w]) : '';
 }
 
 let examplesPromise = null;

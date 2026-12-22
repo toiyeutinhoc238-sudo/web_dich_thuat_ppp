@@ -10,3 +10,10 @@ Rebuild with scripts/build-wordlist.js (instructions at the top of that file).
 examples-en-vi.json
 English-Vietnamese sentence pairs from Tatoeba (https://tatoeba.org), licensed CC BY 2.0 FR
 (https://creativecommons.org/licenses/by/2.0/fr/) - credit: Tatoeba contributors. Rebuild with scripts/build-examples.js.
+
+wordlist-{zh,ja,ko}-*.json, wordlist-*-{zh,ja,ko}.json, readings-{zh,ja,ko}.json
+Chinese: CC-CEDICT (https://cc-cedict.org), CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/).
+Japanese: JMdict (c) Electronic Dictionary Research and Development Group, CC BY-SA 4.0
+(https://www.edrdg.org/edrdg/licence.html), via the JMdict-simplified conversion.
+Korean and the Vietnamese pairs: Wiktionary through kaikki.org (CC BY-SA 4.0), as above.
+Rebuild with scripts/build-cjk-wordlist.js and scripts/build-cjk-merge.js (usage at the top of each file).
