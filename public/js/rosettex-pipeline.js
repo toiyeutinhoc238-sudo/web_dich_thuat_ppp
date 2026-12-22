@@ -303,7 +303,9 @@ function numKey(n) {
   const t = String(n).replace(/%$/, '').replace(/\s/g, '');
   const m = /^(\d+)(?:[.,](\d+))?$/.exec(t);
   if (!m) return t;
-  return m[2] !== undefined ? `${m[1]}.${m[2]}` : m[1];
+  // "06" and "6" are the same number (a date 02/06/2025 reads "2025年6月2日" in Chinese, "June 2, 2025" in English)
+  const whole = m[1].replace(/^0+(?=\d)/, '');
+  return m[2] !== undefined ? `${whole}.${m[2]}` : whole;
 }
 function numberAppears(n, trgKeys, trg) {
   if (trg.includes(n)) return true;
@@ -452,7 +454,12 @@ export function runQualityAudit(doc, glossary = []) {
     // 4. Layout Overflow / Length Ratio Check (critical for 2-column paper preservation)
     if (block.type === 'paragraph' && src.length >= 90) {
       totalChecks++;
-      const ratio = trg.length / src.length;
+      // a Chinese / Japanese / Korean character carries about as much as three Latin letters: compare weighted lengths, not raw ones
+      const weigh = (t) => {
+        const cjk = (t.match(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/g) || []).length;
+        return t.length - cjk + cjk * 2.8;
+      };
+      const ratio = weigh(trg) / weigh(src);
       if (ratio > 1.65) {
         issues.push({
           blockId: block.id,
