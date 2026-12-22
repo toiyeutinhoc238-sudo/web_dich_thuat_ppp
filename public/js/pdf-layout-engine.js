@@ -1598,11 +1598,14 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     }
   }
 
-  // Extract raw text spans, excluding spans inside embedded raster images/logos
+  // Extract raw text spans, excluding spans inside embedded raster images/logos and rotated Y-axis chart labels
   const rawItems = [];
   for (const item of textContent.items || []) {
     if (!item.str || !item.str.trim()) continue;
     const tx = window.pdfjsLib.Util.transform(viewport.transform, item.transform);
+    // Skip vertically rotated text (e.g., 90° Y-axis plot labels "Intensity (a. u.)" / margin watermarks):
+    // keeping them inside the cropped vector/raster figure prevents them from producing bogus horizontal boxes across plots!
+    if (Math.abs(tx[1]) > Math.abs(tx[0]) * 0.45) continue;
     const fontSize = Math.max(7, Math.hypot(tx[0], tx[1]));
     const width = Math.max(2, (item.width || 0) * viewport.scale);
     const height = Math.max(fontSize * 1.18, (item.height || 0) * viewport.scale);
@@ -1990,11 +1993,38 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     }
   }
 
-  // Step 2: Detect pure vector figures above `Figure X.` captions (e.g. Page 3 blue flowchart!)
+  // Step 2: Detect pure vector figures above `Figure X.` / `Fig. X` captions (column-aware so multi-column pages never slice the top of a figure!)
   const figCaptions = lines.filter((ln) => FIG_CAPTION_RE.test(ln.text));
   for (const cap of figCaptions) {
+    // Determine whether this figure caption belongs to one column (e.g. Fig. 1 left col, Fig. 2 right col) or full width
+    const hasRowSiblingCap = figCaptions.some((c2) => c2 !== cap && Math.abs(c2.y - cap.y) <= Math.max(36, cap.fontSize * 3.5));
+    const isNarrowCap = cap.width < pageW * 0.52;
+    let figXMin = 14;
+    let figXMax = pageW - 14;
+    if (hasRowSiblingCap || (isNarrowCap && preLineGutters.length > 0)) {
+      const capCx = (cap.x + cap.right) / 2;
+      // Find nearest vertical gutter splitting the page near this caption's vertical band
+      const midGutters = preLineGutters
+        .filter((g) => g.xMin > pageW * 0.25 && g.xMax < pageW * 0.75)
+        .sort((a, b) => Math.abs((a.xMin + a.xMax) / 2 - pageW * 0.5) - Math.abs((b.xMin + b.xMax) / 2 - pageW * 0.5));
+      const splitX = midGutters.length ? (midGutters[0].xMin + midGutters[0].xMax) / 2 : pageW * 0.5;
+      if (capCx < splitX) {
+        figXMin = 12;
+        figXMax = Math.max(cap.right + 8, splitX - 3);
+      } else {
+        figXMin = Math.min(cap.x - 8, splitX + 3);
+        figXMax = pageW - 12;
+      }
+    }
+
+    const overlapsFigCol = (box) => {
+      const ov = Math.min(box.right, figXMax) - Math.max(box.x, figXMin);
+      return ov > Math.min(box.right - box.x, figXMax - figXMin) * 0.35;
+    };
+
     const hasRasterAbove = bodyFigureRegions.some(
       (r) =>
+        overlapsFigCol(r) &&
         r.bottom <= cap.y + 12 &&
         cap.y - r.bottom < pageH * 0.28 &&
         // a region that already belongs to an earlier figure caption (one sits between it and this caption) does not count
@@ -2002,31 +2032,33 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     );
     if (hasRasterAbove) continue;
 
-    // Find bottom of last normal (non-diagram) body prose/heading line above this Figure caption (across ANY column!)
-    // the artwork may start right under the running header (its legend sits there), so only the header text itself bounds it
+    // Find bottom of last normal (non-diagram) body prose/heading line above this Figure caption IN THE SAME COLUMN!
     let proseBottomAbove = Math.max(pageH * 0.04, ...lines.filter((ln) => ln.y <= pageH * 0.05 && ln.bottom < pageH * 0.09).map((ln) => ln.bottom + 2));
     const wideProse = [];
     for (const ln of lines) {
       if (ln.y >= cap.y - 8 || ln.y <= pageH * 0.05) continue;
+      if (!overlapsFigCol(ln)) continue;
       // "(a) …" sub-panel titles sitting right above the caption belong to the figure, not to the prose above it
       if (/^\(?[a-h]\)\s/.test(ln.text) && ln.y >= cap.y - ln.fontSize * 6 && ln.width < pageW * 0.4 && ln.text.length < 70) continue;
-      // a row of tick values / numbers (axis ticks) is part of the chart, never prose
+      // a row of tick values / numbers / temperatures / legend tokens is part of the chart, never prose
       if (!/[A-Za-zÀ-ỹ]{3,}/.test(ln.text) && ln.width < pageW * 0.6) continue;
+      if (/^(?:Yobs|Ycalc|Bragg\s*Pos\.?|Intensity|Transmittance|\d+\s*°?\s*C)$/i.test(ln.text.trim())) continue;
       const isDiagramNode =
         (ln.bgSat >= 14 && ln.width < pageW * 0.68) ||
-        (ln.x > pageW * 0.22 && ln.width < pageW * 0.55 && ln.text.length < 22 && !/[.?!]$/.test(ln.text));
-      // Narrow labels (< 26% of the page wide) are diagram node text, not body prose, wherever they sit
-      const isNarrowLabel = ln.width < pageW * 0.26;
-      if (!isDiagramNode && !isNarrowLabel && (ln.x < pageW * 0.24 || ln.width > pageW * 0.55 || ln.text.length >= 22) && ln.bottom > proseBottomAbove) {
+        (ln.x > figXMin + (figXMax - figXMin) * 0.18 && ln.width < (figXMax - figXMin) * 0.58 && ln.text.length < 22 && !/[.?!]$/.test(ln.text));
+      // Narrow labels (< 55% of column width or < 24% of full page width) are chart/diagram labels, not body prose
+      const isNarrowLabel = ln.width < Math.min(pageW * 0.24, (figXMax - figXMin) * 0.55);
+      if (!isDiagramNode && !isNarrowLabel && (ln.x < figXMin + (figXMax - figXMin) * 0.24 || ln.width > (figXMax - figXMin) * 0.58 || ln.text.length >= 22) && ln.bottom > proseBottomAbove) {
         proseBottomAbove = ln.bottom;
       }
-      if (!isDiagramNode && ln.width >= pageW * 0.26) wideProse.push(ln);
+      if (!isDiagramNode && ln.width >= Math.min(pageW * 0.24, (figXMax - figXMin) * 0.55)) wideProse.push(ln);
     }
     // the short last line of the paragraph just above the figure is still prose: it starts at the same left edge, right under it
     for (let guard = 0; guard < 4; guard++) {
       const tail = lines.find(
         (ln) =>
-          ln.width < pageW * 0.26 &&
+          overlapsFigCol(ln) &&
+          ln.width < Math.min(pageW * 0.26, (figXMax - figXMin) * 0.6) &&
           ln.y >= proseBottomAbove - 2 &&
           ln.y <= proseBottomAbove + ln.fontSize * 1.1 &&
           ln.y < cap.y - 8 &&
@@ -2037,9 +2069,29 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       proseBottomAbove = tail.bottom;
     }
 
-    const vecBox = findVectorArtworkBounds(pagePixels, pageW, pageH, proseBottomAbove + 8, cap.y - 8);
-    if (vecBox && vecBox.w >= 80 && vecBox.h >= 45) {
+    const vecBox = findVectorArtworkBounds(pagePixels, pageW, pageH, proseBottomAbove + 6, cap.y - 6, figXMin, figXMax);
+    if (vecBox && vecBox.w >= 65 && vecBox.h >= 45) {
       bodyFigureRegions.push(vecBox);
+    }
+  }
+
+  // Step 2a-ter: Absorb stray top-edge legend/axis labels (e.g. "Yobs", "1100 °C") sitting immediately above a detected figure box
+  // so they stay cleanly inside the figure crop instead of leaking out as loose paragraphs above the chart!
+  for (const reg of bodyFigureRegions) {
+    if (reg.isMath || reg.isShadedTable) continue;
+    for (let guard = 0; guard < 4; guard++) {
+      const strayTop = lines.filter((ln) => {
+        if (ln.y <= pageH * 0.05) return false;
+        if (ln.bottom > reg.y + 4 || reg.y - ln.bottom > Math.max(22, ln.fontSize * 2.2)) return false;
+        if (ln.x < reg.x - 10 || ln.right > reg.right + 10) return false;
+        const t = ln.text.trim();
+        if (t.length > 26 || /[.?!]$/.test(t) || /^\d+(?:\.\d+)*\s+[A-ZÀ-Ỹ]/.test(t)) return false;
+        return ln.width < reg.w * 0.68;
+      });
+      if (!strayTop.length) break;
+      const newY = Math.max(0, Math.min(...strayTop.map((l) => l.y)) - 4);
+      reg.h = reg.bottom - newY;
+      reg.y = newY;
     }
   }
 
@@ -4083,7 +4135,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
-export const EXTRACT_VERSION = 31;
+export const EXTRACT_VERSION = 32;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();

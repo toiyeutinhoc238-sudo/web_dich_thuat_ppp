@@ -288,9 +288,10 @@ export function renderRichAcademicText(rawText, glossary = [], highlightGlossary
     '\u2098': 'm', '\u2099': 'n', '\u209A': 'p', '\u209B': 's', '\u209C': 't', '\u1D62': 'i', '\u1D63': 'r', '\u1D64': 'u', '\u1D65': 'v'
   };
 
-  // Glue accidental space inside broken chemical formulas from older extractions (e.g. "NiFe2 O4" -> "NiFe2O4", "Ni 2+" -> "Ni2+", "µ B" -> "µB")
+  // Fix legacy "Quả sung. 1" caption mistranslation and glue accidental space inside broken chemical formulas (ASCII or Unicode subscripts, e.g. "NiFe2 O4" or "NiFe₂ O₄" -> "NiFe₂O₄")
   working = working
-    .replace(/\b((?:[A-Z][a-z]?\d*)*[A-Z][a-z]?\d+)\s+((?:[A-Z][a-z]?\d*)+)\b/g, (m, a, b) => (/^(?:O|H|N|S|C|Cl|Br|Fe|Ti|Zn|Cu|Co|Mn|Ni|Mg|Ca|Al|Si|Ba|Sr|La|Cr|Pb|Zr|Sn|Bi|Li|Na|K)\d*$/.test(b) ? `${a}${b}` : m))
+    .replace(/\bQuả sung\.?\s*(\d+)/gi, 'Hình $1')
+    .replace(/\b((?:[A-Z][a-z]?[\d\u2080-\u2089]*)*[A-Z][a-z]?[\d\u2080-\u2089]+)\s+((?:[A-Z][a-z]?[\d\u2080-\u2089]*)+)\b/g, (m, a, b) => (/^(?:O|H|N|S|C|Cl|Br|Fe|Ti|Zn|Cu|Co|Mn|Ni|Mg|Ca|Al|Si|Ba|Sr|La|Cr|Pb|Zr|Sn|Bi|Li|Na|K)[\d\u2080-\u2089]*$/.test(b) ? `${a}${b}` : m))
     .replace(/\b(Ni|Fe|Co|Mn|Cu|Zn|Mg|Ca|Al|Ti|Cr|Ag|Au|Pb|Ba|Sr|La|Li|Na|K|O|H|Cl|OH)\s+([1-6]?[+−-])(?![\w\d])/g, '$1$2')
     .replace(/([μµ])\s+B\b/g, '$1B');
 

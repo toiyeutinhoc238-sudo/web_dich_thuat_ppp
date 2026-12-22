@@ -465,7 +465,14 @@ export async function composeTranslatedFigure(imageUrl, figTexts, fontFamily = '
   ctx.drawImage(img, 0, 0);
   const data = ctx.getImageData(0, 0, W, H).data; // pristine copy for sampling
 
-  const items = figTexts.filter((f) => f.translated && f.translated !== f.text);
+  const items = figTexts.filter((f) => {
+    if (!f.translated || f.translated === f.text) return false;
+    // Never overwrite misplaced horizontal boxes derived from rotated vertical Y-axis labels on older extractions
+    if (!opts?.tableMode && /^(?:Intensity|Transmittance|Absorbance|Magnetization|Reflectance|Conductivity)\b/i.test(String(f.text || '').trim()) && f.w > f.h * 2.2) {
+      return false;
+    }
+    return true;
+  });
 
   // Pass 1: erase every original label using edge-aware background/gradient inpainting
   const prepared = items.map((f) => {
