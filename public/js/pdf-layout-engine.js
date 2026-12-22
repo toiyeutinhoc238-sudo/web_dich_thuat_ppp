@@ -2720,41 +2720,149 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     verticalSlices.push({ y: 0, bottom: pageH, colInfo: pageColInfo });
   }
 
-  // Elsevier-style first page: a narrow "ARTICLE INFO" sidebar (keywords, history) beside a wide "ABSTRACT". Its own two-column band,
-  // so the keyword lines and the abstract lines are never interleaved row by row.
+  // Elsevier / Vietnamese / international first-page layout: a narrow sidebar (ARTICLE INFO / Thông tin chung / Keywords)
+  // beside a wide ABSTRACT / TÓM TẮT block, often stacked directly above a symmetric 50/50 2-column body.
+  // Detect this asymmetric slice independently AND re-detect the body columns below it so gutters never pollute each other!
   if (!isTocPage) {
-    const normHead = (l) => l.text.replace(/\s+/g, '').toUpperCase();
-    const sideHead = proseLines.find((l) => /^(ARTICLEINFO|ARTICLEHISTORY|ARTICLEINFORMATION)$/.test(normHead(l)) && l.y < pageH * 0.6);
+    const foldHead = (s) =>
+      String(s || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[đĐ]/g, 'd')
+        .replace(/[^a-zA-Z0-9]+/g, '')
+        .toUpperCase();
+    const isSidebarHeading = (l) =>
+      /^(ARTICLEINFO|ARTICLEHISTORY|ARTICLEINFORMATION|THONGTINCHUNG|THONGTINBAIBAO|THONGTINTACGIA|LICHSUBAIBAO)$/.test(
+        foldHead(l.text)
+      );
+    const isAbstractHeading = (l) =>
+      /^(ABSTRACT|SUMMARY|TOMTAT|RESUMEN|RESUME|ABSTRAK)/.test(foldHead(l.text));
+
+    const sideHead = proseLines.find((l) => isSidebarHeading(l) && l.y < pageH * 0.6);
     const absHead = sideHead
-      ? proseLines.find((l) => /^(ABSTRACT|SUMMARY|RESUMEN|R\u00C9SUM\u00C9|ABSTRAK)$/.test(normHead(l)) && Math.abs(l.y - sideHead.y) < Math.max(6, (sideHead.fontSize || 10) * 0.8) && l.x > sideHead.right + 10)
+      ? proseLines.find(
+          (l) =>
+            isAbstractHeading(l) &&
+            Math.abs(l.y - sideHead.y) < Math.max(10, (sideHead.fontSize || 10) * 1.4) &&
+            l.x > sideHead.right + 8
+        )
       : null;
+
     if (sideHead && absHead) {
       const fsz = Math.max(8, absHead.fontSize || 10);
-      const absLines = proseLines.filter((l) => l.y > absHead.bottom - 2 && l.x >= absHead.x - 6).sort((a, b) => a.y - b.y);
+      const absLines = proseLines
+        .filter((l) => l.y >= absHead.y - 2 && l.x >= absHead.x - 10)
+        .sort((a, b) => a.y - b.y);
       let absBottom = absHead.bottom;
+      const absGroup = [];
       for (const l of absLines) {
-        // the abstract is one tight block that starts at the heading's left edge: the next paragraph / the body columns end it
-        if (l.y - absBottom > Math.max(6, (l.height || fsz) * 0.9) || Math.abs(l.x - absHead.x) > 14) break;
+        // Stop when a large gap appears OR when a line shifts significantly right/left to a body column margin
+        const gap = l.y - absBottom;
+        const xShift = Math.abs(l.x - absHead.x);
+        const isSecondAbstract = isAbstractHeading(l) && xShift <= 16 && gap <= Math.max(36, fsz * 3.4);
+        if (absGroup.length > 0 && !isSecondAbstract) {
+          if (gap > Math.max(22, fsz * 2.2)) break;
+          // Allow small first-line paragraph indent (<= 24px), reject jump to right column (e.g. +140px)
+          if (xShift > 26 && !(l.x > absHead.x && l.x - absHead.x <= fsz * 2.8)) break;
+        }
+        absGroup.push(l);
         absBottom = Math.max(absBottom, l.bottom);
       }
-      const sideLines = proseLines.filter((l) => l.y >= sideHead.y - 2 && l.bottom <= absBottom + 2 && l.right < absHead.x - 8);
-      if (sideLines.length >= 2 && absBottom - absHead.bottom > fsz * 3) {
+
+      const sideLines = proseLines.filter(
+        (l) => l.y >= sideHead.y - 2 && l.bottom <= absBottom + 8 && l.right < absHead.x - 6
+      );
+      if (sideLines.length >= 2 && absBottom - absHead.y > fsz * 3) {
         const leftMaxRight = Math.max(...sideLines.map((l) => l.right));
         const gx = (leftMaxRight + absHead.x) / 2;
-        const absRight = Math.max(...absLines.filter((l) => l.bottom <= absBottom + 1).map((l) => l.right));
-        const edges = [sideHead.x, gx, absRight];
+        const absRight = Math.max(...absGroup.map((l) => l.right));
+        const edges = [Math.min(...sideLines.map((l) => l.x)), gx, absRight];
         const span = Math.max(100, edges[2] - edges[0]);
-        verticalSlices.unshift({
-          y: sideHead.y - 4,
-          bottom: absBottom + 4,
+        const sidebarTop = Math.min(sideHead.y, absHead.y) - 4;
+        const sidebarBottom = Math.max(absBottom, ...sideLines.map((l) => l.bottom)) + 4;
+        const sidebarSlice = {
+          y: sidebarTop,
+          bottom: sidebarBottom,
           colInfo: {
             colCount: 2,
             isTwoCol: true,
             gutters: [gx],
-            colWidthsPct: [Math.max(12, Math.round(((gx - edges[0]) / span) * 1000) / 10), Math.max(12, Math.round(((edges[2] - gx) / span) * 1000) / 10)],
-            maxSingleColW: pageW * 0.8
+            colWidthsPct: [
+              Math.max(12, Math.round(((gx - edges[0]) / span) * 1000) / 10),
+              Math.max(12, Math.round(((edges[2] - gx) / span) * 1000) / 10)
+            ],
+            maxSingleColW: pageW * 0.8,
+            isSidebarSlice: true
           }
-        });
+        };
+
+        // Re-detect columns cleanly for the body region strictly BELOW the sidebar+abstract block!
+        const belowLines = proseLines.filter(
+          (l) => l.y > sidebarBottom + 2 && l.y < pageH * 0.945 && l.text.length > 4
+        );
+        const belowDetected = detectPageColumns(belowLines, pageW);
+        const belowTiny = belowDetected.colCount >= 2 ? null : detectTinyTwoColumn(belowLines, pageW);
+        const belowColInfo =
+          belowDetected.colCount >= 2 ? belowDetected : belowTiny || { colCount: 1, isTwoCol: false, gutters: [], colWidthsPct: [100] };
+
+        const rebuilt = [
+          { y: 0, bottom: sidebarTop - 1, colInfo: { colCount: 1, isTwoCol: false, gutters: [], colWidthsPct: [100] } },
+          sidebarSlice
+        ];
+        // Keep any existing below-sidebar media-divided slices, or add the freshly detected body slice
+        const existingBelow = verticalSlices.filter((s) => s.y >= sidebarBottom - 4);
+        if (existingBelow.length > 0 && verticalSlices.length > 1) {
+          rebuilt.push(...existingBelow);
+        } else {
+          rebuilt.push({ y: sidebarBottom + 1, bottom: pageH, colInfo: belowColInfo });
+        }
+        verticalSlices.length = 0;
+        verticalSlices.push(...rebuilt);
+      }
+    }
+  }
+
+  // General language-agnostic gutter-shift splitter: if a single tall slice switches column layout midway
+  // (e.g. asymmetric 30/70 upper band directly above symmetric 50/50 body without a wide figure between them),
+  // split it at the vertical boundary so each regime keeps its exact gutter & column widths!
+  if (!isTocPage && verticalSlices.length === 1 && verticalSlices[0].colInfo.colCount >= 2) {
+    const sl = verticalSlices[0];
+    const slLines = midBodyLines.filter((l) => l.y >= sl.y && l.bottom <= sl.bottom).sort((a, b) => a.y - b.y);
+    if (slLines.length >= 16) {
+      let bestSplit = null;
+      const seenY = [];
+      for (let i = 1; i < slLines.length; i++) {
+        const gap = slLines[i].y - slLines[i - 1].bottom;
+        if (gap >= 10) seenY.push((slLines[i - 1].bottom + slLines[i].y) * 0.5);
+      }
+      for (const yCut of seenY) {
+        if (yCut < pageH * 0.22 || yCut > pageH * 0.78) continue;
+        const topL = slLines.filter((l) => l.bottom <= yCut);
+        const botL = slLines.filter((l) => l.y >= yCut);
+        if (topL.length < 6 || botL.length < 6) continue;
+        const topCi = detectPageColumns(topL, pageW);
+        const botCi = detectPageColumns(botL, pageW);
+        if (topCi.colCount >= 2 && botCi.colCount >= 2) {
+          const gutterShift =
+            topCi.colCount !== botCi.colCount ||
+            topCi.gutters.some((g, gi) => Math.abs(g - (botCi.gutters[gi] ?? -1e9)) > pageW * 0.08);
+          if (gutterShift) {
+            const diffScore =
+              topCi.colCount !== botCi.colCount
+                ? 100
+                : Math.max(...topCi.gutters.map((g, gi) => Math.abs(g - (botCi.gutters[gi] ?? g))));
+            if (!bestSplit || diffScore > bestSplit.score) {
+              bestSplit = { yCut, topCi, botCi, score: diffScore };
+            }
+          }
+        }
+      }
+      if (bestSplit) {
+        verticalSlices.length = 0;
+        verticalSlices.push(
+          { y: sl.y, bottom: bestSplit.yCut, colInfo: bestSplit.topCi },
+          { y: bestSplit.yCut + 1, bottom: sl.bottom, colInfo: bestSplit.botCi }
+        );
       }
     }
   }
@@ -2797,6 +2905,17 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     : [];
   const page1FirstTitleY = page1TitleLines.length ? Math.min(...page1TitleLines.map((l) => l.y)) : pageH;
 
+  // Helper: detect centered standalone front-matter lines (Title, Author, Affiliation) on Page 1 that have no side-by-side sibling
+  const isCenteredFrontMatterLine = (ln) => {
+    if (!isPageOne || ln.y > pageH * 0.36) return false;
+    const cx = (ln.x + ln.right) * 0.5;
+    if (Math.abs(cx - pageW * 0.5) > pageW * 0.1) return false;
+    const hasSibling = proseLines.some(
+      (o) => o !== ln && Math.abs(o.y - ln.y) <= Math.max(10, (ln.height || 12) * 0.85) && (o.right < ln.x - 10 || o.x > ln.right + 10)
+    );
+    return !hasSibling;
+  };
+
   // Build strictly ordered alternating vertical bands:
   //   Even bands (0, 2, 4, ...): Full-width regions (titles, wide tables/figures, single-col copyright blocks)
   //   Odd bands  (1, 3, 5, ...): True N-column regions where non-first columns (colIdx >= 1) actually sit beside col 0
@@ -2820,7 +2939,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       if (ln.y < pageH * 0.045 || ln.y > pageH * 0.915) continue;
       const ci = getSliceColInfoAtY((ln.y + ln.bottom) * 0.5);
       const isPage1TitleLine = isPageOne && ln.y < pageH * 0.32 && ln.fontSize >= earlyMedianFs * 1.32;
-      if (isPage1TitleLine || classifyBoxColumn(ln.x, ln.right, ln.width, ci).isFull) {
+      if (isPage1TitleLine || isCenteredFrontMatterLine(ln) || classifyBoxColumn(ln.x, ln.right, ln.width, ci).isFull) {
         structuralBarriers.push({ y: ln.y, bottom: ln.bottom });
       }
     }
@@ -2841,7 +2960,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     for (const ln of proseLines) {
       if (ln.y < pageH * 0.045 || ln.y > pageH * 0.915) continue;
       const isPage1TitleLine = isPageOne && ln.y < pageH * 0.32 && ln.fontSize >= earlyMedianFs * 1.32;
-      if (isPage1TitleLine) continue;
+      if (isPage1TitleLine || isCenteredFrontMatterLine(ln)) continue;
       const ci = getSliceColInfoAtY((ln.y + ln.bottom) * 0.5);
       const cls = classifyBoxColumn(ln.x, ln.right, ln.width, ci);
       if (!cls.isFull && cls.colIdx >= 1) {
@@ -3821,7 +3940,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
-export const EXTRACT_VERSION = 27;
+export const EXTRACT_VERSION = 28;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();

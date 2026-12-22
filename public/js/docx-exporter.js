@@ -31,6 +31,19 @@ const A4_PORTRAIT = {
   printableEmu: 5976000             // 16.6 cm in EMU
 };
 
+// Tight academic A4 Portrait for page-locked multi-column PDF exports (14mm top/bottom, 15mm left/right)
+const A4_PORTRAIT_PAGED = {
+  w: 11906,
+  h: 16838,
+  marginTop: 794,     // 14 mm
+  marginBottom: 794,  // 14 mm
+  marginLeft: 850,    // 15 mm
+  marginRight: 850,   // 15 mm
+  printableTwips: 11906 - 850 * 2, // 10206 twips (~18.0 cm)
+  printableEmu: 6480000,           // 18.0 cm in EMU
+  printableHeightTwips: 16838 - 794 * 2 - 420 // leave ~7mm breathing room for header/footer
+};
+
 // A4 Landscape (297mm x 210mm) for spacious 2-column bilingual reading
 const A4_LANDSCAPE = {
   w: 16838,
@@ -1300,9 +1313,14 @@ function resolveUnifiedFontName(doc, fontStyleOverride = null, fontNameOverride 
   return mode === 'sans' ? 'Arial' : 'Times New Roman';
 }
 
-function renderSingleBlockXml(block, fontName, mediaByBlock, printableTwips, printableEmu) {
+function renderSingleBlockXml(block, fontName, mediaByBlock, printableTwips, printableEmu, scale = 1, inMultiCol = false) {
   const val = block.translated || block.source || '';
   const type = block.type || 'paragraph';
+  const s = Math.max(0.7, Math.min(1, Number(scale) || 1));
+  const pt = (v) => Math.max(7, Math.round(v * s * 2) / 2);
+  const tw = (v) => Math.max(0, Math.round(v * s));
+  const ln = (v) => Math.max(210, Math.round(v * (0.76 + 0.24 * s)));
+  const bodySize = inMultiCol ? 9.5 : 11;
 
   if (type === 'masthead') {
     const logoMedia = mediaByBlock.get(`${block.id}:logo`) || null;
@@ -1312,40 +1330,40 @@ function renderSingleBlockXml(block, fontName, mediaByBlock, printableTwips, pri
   if (type === 'figure') {
     // equations read by Gemini Vision become real, editable Word equations (the picture stays as the fallback)
     if (block.mathTex) {
-      const omml = texToOmmlPara(block.mathTexTranslated || block.mathTex, { tag: block.mathNo ? `(${block.mathNo})` : '', sizePt: 11 });
-      if (omml) return `<w:p><w:pPr><w:keepLines/><w:spacing w:before="120" w:after="120"/><w:jc w:val="center"/></w:pPr>${omml}</w:p>`;
+      const omml = texToOmmlPara(block.mathTexTranslated || block.mathTex, { tag: block.mathNo ? `(${block.mathNo})` : '', sizePt: pt(bodySize) });
+      if (omml) return `<w:p><w:pPr><w:keepLines/><w:spacing w:before="${tw(100)}" w:after="${tw(100)}"/><w:jc w:val="center"/></w:pPr>${omml}</w:p>`;
     }
     const figMedia = mediaByBlock.get(`${block.id}:figure`);
     if (!figMedia) return '';
     // equation images keep their size relative to the text column instead of stretching to the full width
     const widthFrac = block.isMathImage ? Math.max(0.2, Math.min(0.94, (block.pdfLayout?.wPct || 80) / 88)) : 0.94;
-    const maxW = Math.round(printableEmu * widthFrac); // ~15.6 cm for normal figures
-    const maxH = 4320000;                          // 12.0 cm max height so figures never overflow page
+    const maxW = Math.round(printableEmu * widthFrac);
+    const maxH = Math.round(4100000 * s);
     const { cx, cy } = computeImageEmu(figMedia.widthPx, figMedia.heightPx, maxW, maxH, 133);
     const run = makeDrawingRun(figMedia.rId, figMedia.docPrId, `Figure_${figMedia.docPrId}`, cx, cy);
     return makeParagraph(run, {
       align: 'center',
       keepNext: true,
-      spaceBefore: 160,
-      spaceAfter: 60
+      spaceBefore: tw(120),
+      spaceAfter: tw(50)
     });
   }
 
   if (type === 'table') {
-    const tblXml = makeAcademicTable(val, fontName, printableTwips, 9.5);
-    return tblXml ? `${tblXml}${makeParagraph('', { spaceBefore: 0, spaceAfter: 120 })}` : '';
+    const tblXml = makeAcademicTable(val, fontName, printableTwips, pt(inMultiCol ? 8.5 : 9.5));
+    return tblXml ? `${tblXml}${makeParagraph('', { spaceBefore: 0, spaceAfter: tw(80) })}` : '';
   }
 
   if (type === 'math') {
-    const runs = makeMathRuns(val, fontName, { sizePt: 11, color: '0F172A' });
+    const runs = makeMathRuns(val, fontName, { sizePt: pt(bodySize), color: '0F172A' });
     return makeParagraph(runs, {
       align: 'center',
       shading: 'F8FAFC',
       borders: { left: 'w:val="single" w:sz="18" w:space="10" w:color="1D3E8A"' },
-      indentLeft: 240,
-      indentRight: 240,
-      spaceBefore: 120,
-      spaceAfter: 120,
+      indentLeft: tw(200),
+      indentRight: tw(200),
+      spaceBefore: tw(100),
+      spaceAfter: tw(100),
       keepLines: true
     });
   }
@@ -1353,71 +1371,71 @@ function renderSingleBlockXml(block, fontName, mediaByBlock, printableTwips, pri
   if (type === 'section-tag') {
     const clean = String(val).replace(/^\|\s*/, '').trim().toUpperCase();
     return makeParagraph(
-      makeTextRun(clean, fontName, { sizePt: 9.5, bold: true, color: '1D3E8A' }),
+      makeTextRun(clean, fontName, { sizePt: pt(9.5), bold: true, color: '1D3E8A' }),
       {
         borders: { left: 'w:val="single" w:sz="18" w:space="8" w:color="1D3E8A"' },
         keepNext: true,
-        spaceBefore: 180,
-        spaceAfter: 60
+        spaceBefore: tw(140),
+        spaceAfter: tw(50)
       }
     );
   }
 
   if (type === 'title') {
     return makeParagraph(
-      buildRichAcademicRuns(val, fontName, { sizePt: 16, bold: true, color: '0F172A' }, false),
+      buildRichAcademicRuns(val, fontName, { sizePt: pt(15), bold: true, color: '0F172A' }, false),
       {
         keepNext: true,
         outlineLvl: 0,
-        spaceBefore: 80,
-        spaceAfter: 120,
-        line: 290
+        spaceBefore: tw(60),
+        spaceAfter: tw(100),
+        line: ln(280)
       }
     );
   }
 
   if (type === 'authors') {
     return makeParagraph(
-      buildAuthorRuns(val, fontName, { sizePt: 10.5, bold: true, color: '141821' }),
-      { spaceBefore: 20, spaceAfter: 60, line: 280 }
+      buildAuthorRuns(val, fontName, { sizePt: pt(10), bold: true, color: '141821' }),
+      { spaceBefore: tw(20), spaceAfter: tw(50), line: ln(268) }
     );
   }
 
   if (type === 'affiliation') {
     const isCorr = /^(Corresponding Author|Tác giả liên hệ)/i.test(String(val).trim());
     return makeParagraph(
-      buildAffiliationRuns(val, fontName, { sizePt: 9.5, italic: !isCorr, color: '334155' }),
-      { spaceBefore: isCorr ? 60 : 10, spaceAfter: isCorr ? 100 : 30, line: 264 }
+      buildAffiliationRuns(val, fontName, { sizePt: pt(inMultiCol ? 8.5 : 9.2), italic: !isCorr, color: '334155' }),
+      { spaceBefore: tw(isCorr ? 50 : 10), spaceAfter: tw(isCorr ? 80 : 24), line: ln(252) }
     );
   }
 
   if (type === 'info-bar') {
     return makeParagraph(
-      buildRichAcademicRuns(val, fontName, { sizePt: 9, color: '334155' }, false),
+      buildRichAcademicRuns(val, fontName, { sizePt: pt(8.8), color: '334155' }, false),
       {
         shading: 'F8FAFC',
         borders: {
           top: 'w:val="single" w:sz="4" w:space="4" w:color="CBD5E1"',
           bottom: 'w:val="single" w:sz="4" w:space="4" w:color="CBD5E1"'
         },
-        spaceBefore: 80,
-        spaceAfter: 140,
-        line: 264
+        spaceBefore: tw(60),
+        spaceAfter: tw(110),
+        line: ln(252)
       }
     );
   }
 
   if (type === 'heading') {
     const level = Math.min(3, Math.max(1, Number(block.level) || 2));
-    const sizePt = level === 1 ? 13 : level === 2 ? 12 : 11;
+    const baseSz = inMultiCol ? (level === 1 ? 11 : 10) : level === 1 ? 13 : level === 2 ? 12 : 11;
     return makeParagraph(
-      buildRichAcademicRuns(val, fontName, { sizePt, bold: true, color: '0F172A' }, false),
+      buildRichAcademicRuns(val, fontName, { sizePt: pt(baseSz), bold: true, color: '0F172A' }, false),
       {
         keepNext: true,
         outlineLvl: level,
-        spaceBefore: 200,
-        spaceAfter: 80,
-        line: 288
+        spaceBefore: tw(150),
+        spaceAfter: tw(60),
+        line: ln(276)
       }
     );
   }
@@ -1425,95 +1443,284 @@ function renderSingleBlockXml(block, fontName, mediaByBlock, printableTwips, pri
   if (type === 'caption') {
     const isTableCaption = /^(Table|Bảng)\s+\d+/i.test(String(val).trim());
     return makeParagraph(
-      buildRichAcademicRuns(val, fontName, { sizePt: 10, bold: true, color: '1E293B' }, false),
+      buildRichAcademicRuns(val, fontName, { sizePt: pt(inMultiCol ? 8.8 : 9.5), bold: true, color: '1E293B' }, false),
       {
         align: 'center',
         keepNext: isTableCaption,
-        spaceBefore: isTableCaption ? 140 : 40,
-        spaceAfter: isTableCaption ? 60 : 140,
-        line: 276
+        spaceBefore: tw(isTableCaption ? 110 : 30),
+        spaceAfter: tw(isTableCaption ? 50 : 110),
+        line: ln(264)
       }
     );
   }
 
   if (type === 'bullet') {
+    const bSz = pt(bodySize);
     const bulletRuns =
-      makeTextRun('•', fontName, { sizePt: 11, bold: true, color: '1D3E8A' }) +
-      makeTabRun(fontName, { sizePt: 11 }) +
-      buildLeadInRuns(val, fontName, { sizePt: 11, color: '141821' });
+      makeTextRun('•', fontName, { sizePt: bSz, bold: true, color: '1D3E8A' }) +
+      makeTabRun(fontName, { sizePt: bSz }) +
+      buildLeadInRuns(val, fontName, { sizePt: bSz, color: '141821' });
     return makeParagraph(bulletRuns, {
-      align: 'both',
-      indentLeft: 540,
-      hanging: 240,
-      tabs: [{ val: 'left', pos: 540 }],
-      spaceBefore: 40,
-      spaceAfter: 80,
-      line: 312
+      align: inMultiCol ? 'left' : 'both',
+      indentLeft: inMultiCol ? 360 : 540,
+      hanging: inMultiCol ? 180 : 240,
+      tabs: [{ val: 'left', pos: inMultiCol ? 360 : 540 }],
+      spaceBefore: tw(30),
+      spaceAfter: tw(60),
+      line: ln(inMultiCol ? 272 : 300)
     });
   }
 
   if (type === 'note-line') {
     return makeParagraph(
-      buildLeadInRuns(val, fontName, { sizePt: 10, color: '1E293B' }),
-      { align: 'both', spaceBefore: 60, spaceAfter: 60, line: 288 }
+      buildLeadInRuns(val, fontName, { sizePt: pt(inMultiCol ? 8.8 : 9.8), color: '1E293B' }),
+      { align: inMultiCol ? 'left' : 'both', spaceBefore: tw(45), spaceAfter: tw(45), line: ln(272) }
     );
   }
 
   if (type === 'reference') {
+    const rSz = pt(inMultiCol ? 8.4 : 9.2);
     if (block.refNumber) {
       const numTag = String(block.refNumber).trim();
       const refRuns =
-        makeTextRun(numTag, fontName, { sizePt: 9.5, bold: true, color: '0F172A' }) +
-        makeTabRun(fontName, { sizePt: 9.5 }) +
-        buildRichAcademicRuns(val, fontName, { sizePt: 9.5, color: '1E293B' }, false);
+        makeTextRun(numTag, fontName, { sizePt: rSz, bold: true, color: '0F172A' }) +
+        makeTabRun(fontName, { sizePt: rSz }) +
+        buildRichAcademicRuns(val, fontName, { sizePt: rSz, color: '1E293B' }, false);
       return makeParagraph(refRuns, {
-        align: 'both',
-        indentLeft: 540,
-        hanging: 540,
-        tabs: [{ val: 'left', pos: 540 }],
-        spaceBefore: 30,
-        spaceAfter: 70,
-        line: 276,
+        align: inMultiCol ? 'left' : 'both',
+        indentLeft: inMultiCol ? 380 : 540,
+        hanging: inMultiCol ? 380 : 540,
+        tabs: [{ val: 'left', pos: inMultiCol ? 380 : 540 }],
+        spaceBefore: tw(24),
+        spaceAfter: tw(54),
+        line: ln(256),
         keepLines: true
       });
     }
     // Author-year APA/Harvard reference (e.g. UNESCO) — clean hanging indent without bogus bullet
-    const apaRuns = buildRichAcademicRuns(val, fontName, { sizePt: 9.5, color: '1E293B' }, false);
+    const apaRuns = buildRichAcademicRuns(val, fontName, { sizePt: rSz, color: '1E293B' }, false);
     return makeParagraph(apaRuns, {
       align: 'left',
-      indentLeft: 420,
-      hanging: 420,
-      spaceBefore: 30,
-      spaceAfter: 70,
-      line: 276,
+      indentLeft: inMultiCol ? 300 : 420,
+      hanging: inMultiCol ? 300 : 420,
+      spaceBefore: tw(24),
+      spaceAfter: tw(54),
+      line: ln(256),
       keepLines: true
     });
   }
 
   if (type === 'copyright' || type === 'footnote') {
     return makeParagraph(
-      buildRichAcademicRuns(val, fontName, { sizePt: 8.5, color: '475569' }, false),
+      buildRichAcademicRuns(val, fontName, { sizePt: pt(8.2), color: '475569' }, false),
       {
         align: 'both',
         borders: { top: 'w:val="single" w:sz="4" w:space="6" w:color="CBD5E1"' },
-        spaceBefore: 160,
-        spaceAfter: 80,
-        line: 252
+        spaceBefore: tw(120),
+        spaceAfter: tw(60),
+        line: ln(244)
       }
     );
   }
 
   // Standard academic body paragraph
   return makeParagraph(
-    buildRichAcademicRuns(val, fontName, { sizePt: 11, color: '141821' }, true),
+    buildRichAcademicRuns(val, fontName, { sizePt: pt(bodySize), color: '141821' }, true),
     {
-      align: 'both',
-      firstLine: block.pdfLayout?.hasIndent ? 420 : undefined,
+      align: inMultiCol ? 'left' : 'both',
+      firstLine: block.pdfLayout?.hasIndent ? (inMultiCol ? 280 : 420) : undefined,
       spaceBefore: 0,
-      spaceAfter: 110,
-      line: 312
+      spaceAfter: tw(inMultiCol ? 75 : 100),
+      line: ln(inMultiCol ? 276 : 300)
     }
   );
+}
+
+/** Resolve column index (-1 = full width, 0..N-1 = column N) from pdfLayout */
+function resolveDocxColIndex(block) {
+  const l = block?.pdfLayout;
+  if (!l) return -1;
+  if (typeof l.colIndex === 'number' && l.colIndex >= 0) return l.colIndex;
+  const z = l.colZone || 'full';
+  if (z === 'left') return 0;
+  if (z === 'right') return 1;
+  const m = String(z).match(/^col-(\d+)$/);
+  return m ? Number(m[1]) : -1;
+}
+
+/** Estimate rendered vertical height (twips) of one block inside a column of width `colTwips` */
+function estimateBlockHeightTwips(block, colTwips, mediaByBlock, inMultiCol, colEmu) {
+  const type = block.type || 'paragraph';
+  const val = block.translated || block.source || '';
+  if (type === 'figure') {
+    const fig = mediaByBlock.get(`${block.id}:figure`);
+    if (!fig) return block.mathTex ? 480 : 0;
+    const { cy } = computeImageEmu(fig.widthPx, fig.heightPx, Math.round(colEmu * 0.94), 4100000, 133);
+    return Math.round(cy / 635) + 220;
+  }
+  if (type === 'table') {
+    const rows = Array.isArray(val?.rows) ? val.rows.length : 3;
+    return (rows + 1) * 340 + 220;
+  }
+  const textLen = String(val).length;
+  const fontPt = type === 'title' ? 15 : type === 'heading' ? (inMultiCol ? 10.5 : 12) : type === 'reference' ? 8.8 : inMultiCol ? 9.5 : 11;
+  const charsPerLine = Math.max(14, Math.floor((colTwips / 20) / (fontPt * 0.5)));
+  const lines = Math.max(1, Math.ceil(textLen / charsPerLine));
+  const lineTwips = Math.round(fontPt * 20 * 1.24);
+  return lines * lineTwips + (type === 'heading' ? 210 : 100);
+}
+
+/** Build a borderless fixed-width OOXML multi-column layout table for one vertical band */
+function makeMultiColBandTableXml(colXmlArrays, colWidthsTwips, gutterTwips) {
+  const noBorder = 'w:val="none" w:sz="0" w:space="0" w:color="auto"';
+  const totalW = colWidthsTwips.reduce((a, b) => a + b, 0) + gutterTwips * Math.max(0, colWidthsTwips.length - 1);
+  const gridCols = [];
+  const cells = [];
+
+  for (let c = 0; c < colWidthsTwips.length; c++) {
+    if (c > 0 && gutterTwips > 0) {
+      gridCols.push(`<w:gridCol w:w="${gutterTwips}"/>`);
+      cells.push(`<w:tc><w:tcPr><w:tcW w:w="${gutterTwips}" w:type="dxa"/><w:tcMar><w:top w:w="0" w:type="dxa"/><w:left w:w="0" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tcMar></w:tcPr>${makeParagraph('', { spaceBefore: 0, spaceAfter: 0 })}</w:tc>`);
+    }
+    const w = colWidthsTwips[c];
+    gridCols.push(`<w:gridCol w:w="${w}"/>`);
+    const content = (colXmlArrays[c] || []).filter(Boolean).join('\n');
+    // OOXML spec requires every <w:tc> to end with a <w:p>
+    const safeContent = content ? (content.trimEnd().endsWith('</w:p>') ? content : `${content}${makeParagraph('', { spaceBefore: 0, spaceAfter: 0 })}`) : makeParagraph('', { spaceBefore: 0, spaceAfter: 0 });
+    cells.push(`<w:tc>
+      <w:tcPr>
+        <w:tcW w:w="${w}" w:type="dxa"/>
+        <w:tcMar><w:top w:w="0" w:type="dxa"/><w:left w:w="0" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tcMar>
+        <w:vAlign w:val="top"/>
+      </w:tcPr>
+      ${safeContent}
+    </w:tc>`);
+  }
+
+  return `<w:tbl>
+    <w:tblPr>
+      <w:tblW w:w="${totalW}" w:type="dxa"/>
+      <w:tblLayout w:type="fixed"/>
+      <w:tblBorders>
+        <w:top ${noBorder}/><w:left ${noBorder}/><w:bottom ${noBorder}/>
+        <w:right ${noBorder}/><w:insideH ${noBorder}/><w:insideV ${noBorder}/>
+      </w:tblBorders>
+    </w:tblPr>
+    <w:tblGrid>${gridCols.join('')}</w:tblGrid>
+    <w:tr>${cells.join('\n')}</w:tr>
+  </w:tbl>`;
+}
+
+/**
+ * Page-Locked & Multi-Column-Preserving Single-Language Word Body Builder:
+ * Keeps every original PDF page N strictly on Word Page N with exact vertical bands & N columns!
+ */
+function renderPagedSingleBodyXml(doc, fontName, mediaByBlock, page) {
+  const byPage = new Map();
+  for (const block of doc.blocks || []) {
+    const p = Number(block?.pdfLayout?.page) || 1;
+    if (!byPage.has(p)) byPage.set(p, []);
+    byPage.get(p).push(block);
+  }
+  const pageNums = [...byPage.keys()].sort((a, b) => a - b);
+  const availH = page.printableHeightTwips || 14500;
+  const pageBreakXml = '<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr><w:r><w:br w:type="page"/></w:r></w:p>';
+  const out = [];
+
+  for (let pi = 0; pi < pageNums.length; pi++) {
+    const pBlocks = byPage.get(pageNums[pi]) || [];
+    const bands = new Map();
+    for (const blk of pBlocks) {
+      const bIdx = blk.pdfLayout?.bandIndex ?? 0;
+      const cIdx = resolveDocxColIndex(blk);
+      if (!bands.has(bIdx)) bands.set(bIdx, { full: [], cols: new Map(), colCount: 1, colWidthsPct: null });
+      const bucket = bands.get(bIdx);
+      if (cIdx >= 0) {
+        if (!bucket.cols.has(cIdx)) bucket.cols.set(cIdx, []);
+        bucket.cols.get(cIdx).push(blk);
+        bucket.colCount = Math.max(bucket.colCount, blk.pdfLayout?.colCount || 2, cIdx + 1);
+        if (!bucket.colWidthsPct && Array.isArray(blk.pdfLayout?.colWidthsPct)) {
+          bucket.colWidthsPct = blk.pdfLayout.colWidthsPct;
+        }
+      } else {
+        bucket.full.push(blk);
+      }
+    }
+    const orderedBandKeys = [...bands.keys()].sort((a, b) => a - b);
+
+    // Estimate natural vertical height of this page to compute clean per-page fit scale (0.72..1.0)
+    let estTwips = 0;
+    for (const bIdx of orderedBandKeys) {
+      const bucket = bands.get(bIdx);
+      for (const blk of bucket.full) {
+        estTwips += estimateBlockHeightTwips(blk, page.printableTwips, mediaByBlock, false, page.printableEmu);
+      }
+      if (bucket.cols.size > 0) {
+        const colCount = Math.max(2, bucket.colCount);
+        const gutter = colCount >= 3 ? 180 : 260;
+        const usable = page.printableTwips - gutter * (colCount - 1);
+        const pcts = Array.isArray(bucket.colWidthsPct) && bucket.colWidthsPct.length === colCount
+          ? bucket.colWidthsPct
+          : Array.from({ length: colCount }, () => 100 / colCount);
+        const pctSum = pcts.reduce((a, b) => a + b, 0) || 100;
+        let maxColH = 0;
+        for (let c = 0; c < colCount; c++) {
+          const cw = Math.max(1200, Math.round((usable * pcts[c]) / pctSum));
+          const cEmu = Math.round((cw / page.printableTwips) * page.printableEmu);
+          let colH = 0;
+          for (const blk of bucket.cols.get(c) || []) {
+            colH += estimateBlockHeightTwips(blk, cw, mediaByBlock, true, cEmu);
+          }
+          if (colH > maxColH) maxColH = colH;
+        }
+        estTwips += maxColH + 80;
+      }
+    }
+
+    const pageScale = estTwips > availH ? Math.max(0.72, Math.min(1, Math.sqrt(availH / estTwips) * 0.96)) : 1;
+
+    const pageParts = [];
+    for (const bIdx of orderedBandKeys) {
+      const bucket = bands.get(bIdx);
+      for (const blk of bucket.full) {
+        const xml = renderSingleBlockXml(blk, fontName, mediaByBlock, page.printableTwips, page.printableEmu, pageScale, false);
+        if (xml) pageParts.push(xml);
+      }
+      if (bucket.cols.size > 0) {
+        const colCount = Math.max(2, bucket.colCount);
+        const gutter = colCount >= 3 ? 180 : 260;
+        const usable = page.printableTwips - gutter * (colCount - 1);
+        const pcts = Array.isArray(bucket.colWidthsPct) && bucket.colWidthsPct.length === colCount
+          ? bucket.colWidthsPct
+          : Array.from({ length: colCount }, () => 100 / colCount);
+        const pctSum = pcts.reduce((a, b) => a + b, 0) || 100;
+        const colWidthsTwips = pcts.map((p) => Math.max(1200, Math.round((usable * p) / pctSum)));
+        const colXmlArrays = [];
+        let anyCol = false;
+        for (let c = 0; c < colCount; c++) {
+          const cw = colWidthsTwips[c];
+          const cEmu = Math.round((cw / page.printableTwips) * page.printableEmu);
+          const items = (bucket.cols.get(c) || [])
+            .map((blk) => renderSingleBlockXml(blk, fontName, mediaByBlock, cw, cEmu, pageScale, true))
+            .filter(Boolean);
+          if (items.length) anyCol = true;
+          colXmlArrays.push(items);
+        }
+        if (anyCol) {
+          pageParts.push(makeMultiColBandTableXml(colXmlArrays, colWidthsTwips, gutter));
+        }
+      }
+    }
+
+    if (pageParts.length > 0) {
+      out.push(pageParts.join('\n'));
+      if (pi < pageNums.length - 1) {
+        out.push(pageBreakXml);
+      }
+    }
+  }
+
+  return out.join('\n');
 }
 
 /** Build Bilingual 2-Column Side-by-Side Document Body (A4 Landscape, real Word tables & figures) */
@@ -1698,7 +1905,8 @@ export async function generateAcademicDocx(doc, options = {}) {
   const bilingual = Boolean(options.bilingual);
   const getAsset = typeof options.getAsset === 'function' ? options.getAsset : (b) => ({ imageUrl: b.imageUrl || null, logoUrl: b.logoUrl || null });
   const fontName = resolveUnifiedFontName(doc, options.fontStyleOverride, options.fontNameOverride);
-  const page = bilingual ? A4_LANDSCAPE : A4_PORTRAIT;
+  const hasPdfPages = !bilingual && (doc.blocks || []).some((b) => Number(b?.pdfLayout?.page) > 0);
+  const page = bilingual ? A4_LANDSCAPE : hasPdfPages ? A4_PORTRAIT_PAGED : A4_PORTRAIT;
 
   // 1. Collect & decode every embedded PNG/JPEG image (journal logo + all body figures)
   const mediaItems = [];
@@ -1745,6 +1953,11 @@ export async function generateAcademicDocx(doc, options = {}) {
   let bodyContentXml = '';
   if (bilingual) {
     bodyContentXml = renderBilingualBodyXml(doc, fontName, mediaByBlock, page);
+  } else if (hasPdfPages) {
+    bodyContentXml = renderPagedSingleBodyXml(doc, fontName, mediaByBlock, page);
+    if (!bodyContentXml.trim()) {
+      bodyContentXml = makeParagraph(makeTextRun(doc.title || 'Tài liệu dịch thuật', fontName, { sizePt: 12 }), {});
+    }
   } else {
     const parts = [];
     const deferredCopyright = [];

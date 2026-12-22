@@ -1870,6 +1870,8 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
 
 /* Force clean subtle citation & glossary styling inside paper mirror so font stays 100% uniform */
 .paper-mirror-sheet .cite-pill {
+  display: inline;
+  text-indent: 0;
   font-family: inherit;
   font-size: inherit;
   font-weight: 600;
@@ -3567,6 +3569,60 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
 }
 @keyframes ppp-spin {
   to { transform: rotate(360deg); }
+}
+
+/* Strict 1-to-1 Page Lock on Desktop/Tablet: Right translated sheet matches Left PDF page height 1:1 */
+@media (min-width: 721px) {
+  .paper-mirror-sheet.is-page-locked {
+    min-height: 0;
+    overflow: hidden;
+    --page-fit-scale: 1;
+    padding: calc(var(--pad-t, 42px) * var(--page-fit-scale, 1))
+             calc(var(--pad-x, 44px) * var(--page-fit-scale, 1))
+             calc(var(--pad-b, 48px) * var(--page-fit-scale, 1));
+    font-size: calc(14.2px * var(--paper-scale, 1) * var(--page-fit-scale, 1));
+    line-height: calc(1.38 + 0.2 * var(--page-fit-scale, 1));
+  }
+  .paper-mirror-sheet.is-page-locked.is-editing-sheet {
+    overflow: visible;
+    height: auto !important;
+    aspect-ratio: auto !important;
+  }
+  .paper-mirror-sheet.is-page-locked .paper-sheet-inner {
+    display: flex;
+    flex-direction: column;
+    min-height: 100%;
+    transform-origin: top left;
+  }
+  .paper-mirror-sheet.is-page-locked .paper-sheet-inner > .paper-sheet-body {
+    flex: 1;
+  }
+  .paper-mirror-sheet.is-page-locked .paper-paragraph {
+    margin-bottom: calc(8px * var(--page-fit-scale, 1));
+  }
+  .paper-mirror-sheet.is-page-locked .paper-heading {
+    margin-top: calc(13px * var(--page-fit-scale, 1));
+    margin-bottom: calc(5px * var(--page-fit-scale, 1));
+  }
+  .paper-mirror-sheet.is-page-locked .paper-figure-wrap {
+    margin-top: calc(9px * var(--page-fit-scale, 1));
+    margin-bottom: calc(5px * var(--page-fit-scale, 1));
+  }
+  .paper-mirror-sheet.is-page-locked .paper-figure-img {
+    max-height: calc(360px * var(--paper-scale, 1) * var(--page-fit-scale, 1));
+  }
+  .paper-mirror-sheet.is-page-locked .paper-running-footer {
+    margin-top: auto;
+    padding-top: calc(8px * var(--page-fit-scale, 1));
+  }
+}
+
+@media (max-width: 720px) {
+  .paper-mirror-sheet.is-page-locked {
+    aspect-ratio: auto !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
 }
 
 @media print {

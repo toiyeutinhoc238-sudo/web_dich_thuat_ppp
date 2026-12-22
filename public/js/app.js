@@ -1462,25 +1462,30 @@ function renderVisualPdfPanes(doc, visualPages) {
     srcBadge.textContent = `Bản gốc · Trang ${page.pageNum} / ${visualPages.length}`;
     srcSheet.appendChild(srcBadge);
 
-    // RIGHT: Publication-Grade Reflowable A4 Paper Mirror Sheet (100% uniform, zero clip)
+    // RIGHT: Publication-Grade Reflowable A4 Paper Mirror Sheet (1:1 page-locked height, 100% uniform, zero clip)
     const trgSheet = document.createElement('article');
-    trgSheet.className = `paper-mirror-sheet ${fontCls}`;
+    trgSheet.className = `paper-mirror-sheet is-page-locked ${fontCls}`;
     { const stack = getDocFontStack(doc); if (stack) trgSheet.style.fontFamily = stack; }
     trgSheet.style.maxWidth = `${maxWidthPx}px`;
+    trgSheet.style.aspectRatio = `${page.width} / ${page.height}`;
     trgSheet.style.setProperty('--paper-scale', String(state.pdfZoom));
     trgSheet.dataset.pageNum = String(page.pageNum);
 
+    const sheetInner = document.createElement('div');
+    sheetInner.className = 'paper-sheet-inner';
+    trgSheet.appendChild(sheetInner);
+
     if (page.headerStripUrl) {
-      trgSheet.appendChild(makeOriginalStrip(page.headerStripUrl, 'header'));
+      sheetInner.appendChild(makeOriginalStrip(page.headerStripUrl, 'header'));
     } else if (page.runningHeader) {
       const hdr = document.createElement('header');
       hdr.className = 'paper-running-header';
       hdr.innerHTML = `<span>${escapeHtml(page.runningHeader)}</span><span>Trang ${page.pageNum}/${visualPages.length}</span>`;
-      trgSheet.appendChild(hdr);
+      sheetInner.appendChild(hdr);
     }
 
     const sheetBody = document.createElement('div');
-    trgSheet.appendChild(sheetBody);
+    sheetInner.appendChild(sheetBody);
 
     renderBlocksWithExactColumns(sheetBody, pageBlocks, page.isTwoCol, (block) => {
       const l = block.pdfLayout;
@@ -1519,6 +1524,7 @@ function renderVisualPdfPanes(doc, visualPages) {
       blkEl.dataset.blockId = block.id;
 
       if (isEditableType && state.editingBlockId === block.id) {
+        trgSheet.classList.add('is-editing-sheet');
         const textVal = String(block.translated || block.source || '');
         const ta = document.createElement('textarea');
         ta.className = 'paper-inline-editor';
@@ -1579,7 +1585,7 @@ function renderVisualPdfPanes(doc, visualPages) {
     });
 
     if (page.footerStripUrl) {
-      trgSheet.appendChild(makeOriginalStrip(page.footerStripUrl, 'footer'));
+      sheetInner.appendChild(makeOriginalStrip(page.footerStripUrl, 'footer'));
     } else {
     const ftr = document.createElement('footer');
     ftr.className = 'paper-running-footer';
@@ -1590,11 +1596,131 @@ function renderVisualPdfPanes(doc, visualPages) {
       visualPages.length
     );
     ftr.innerHTML = `<span>${escapeHtml(page.runningFooterText || 'PPP Translate · Bản dịch chuẩn xuất bản')}</span><span>${escapeHtml(footerPageText)}</span>`;
-    trgSheet.appendChild(ftr);
+    sheetInner.appendChild(ftr);
     }
 
     els.sourcePane.appendChild(srcSheet);
     els.targetPane.appendChild(trgSheet);
+  }
+
+  scheduleFitPaperSheets();
+}
+
+let paperSheetObserver = null;
+let paperSheetResizeBound = false;
+
+/**
+ * Fits a single page-locked .paper-mirror-sheet strictly inside its exact original PDF page height
+ * using smooth typographic binary-search (--page-fit-scale 1.0 -> 0.70) + gentle uniform scale fallback.
+ */
+function fitPaperSheetToPage(sheet) {
+  if (!sheet || !sheet.isConnected || sheet.classList.contains('is-editing-sheet')) return;
+  const inner = sheet.querySelector(':scope > .paper-sheet-inner');
+  if (!inner) return;
+  if (window.innerWidth <= 720) {
+    sheet.style.removeProperty('--page-fit-scale');
+    inner.style.transform = '';
+    inner.style.width = '';
+    return;
+  }
+
+  // Reset to natural 100% scale before measuring
+  inner.style.transform = '';
+  inner.style.width = '';
+  sheet.style.setProperty('--page-fit-scale', '1');
+
+  const sheetH = sheet.clientHeight;
+  if (!sheetH || sheetH < 120) return;
+
+  const availAt = () => {
+    const cur = getComputedStyle(sheet);
+    const padV = (parseFloat(cur.paddingTop) || 0) + (parseFloat(cur.paddingBottom) || 0);
+    return Math.max(80, sheet.clientHeight - padV);
+  };
+
+  if (inner.scrollHeight <= availAt() + 1) {
+    sheet.dataset.fittedScale = '1';
+    return;
+  }
+
+  // Stage 1: Binary-search clean typographic scale (font-size, line-height, padding, gaps, figure height)
+  let lo = 0.70;
+  let hi = 1.0;
+  let best = lo;
+  for (let i = 0; i < 7; i++) {
+    const mid = (lo + hi) / 2;
+    sheet.style.setProperty('--page-fit-scale', mid.toFixed(3));
+    if (inner.scrollHeight <= availAt() + 1) {
+      best = mid;
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  sheet.style.setProperty('--page-fit-scale', best.toFixed(3));
+
+  // Stage 2: Safety net for exceptionally dense pages — uniform scale so ZERO content ever clips or spills
+  const finalAvail = availAt();
+  if (inner.scrollHeight > finalAvail + 2) {
+    const ratio = Math.max(0.58, Math.min(1, (finalAvail - 1) / inner.scrollHeight));
+    inner.style.transform = `scale(${ratio.toFixed(4)})`;
+    inner.style.width = `${(100 / ratio).toFixed(3)}%`;
+  }
+  sheet.dataset.fittedScale = best.toFixed(3);
+}
+
+function scheduleFitPaperSheets() {
+  if (paperSheetObserver) {
+    paperSheetObserver.disconnect();
+    paperSheetObserver = null;
+  }
+  const sheets = Array.from(els.targetPane.querySelectorAll('.paper-mirror-sheet.is-page-locked'));
+  if (!sheets.length) return;
+
+  if (!paperSheetResizeBound) {
+    paperSheetResizeBound = true;
+    let rTimer = 0;
+    window.addEventListener('resize', () => {
+      clearTimeout(rTimer);
+      rTimer = setTimeout(() => {
+        els.targetPane.querySelectorAll('.paper-mirror-sheet.is-page-locked').forEach((s) => fitPaperSheetToPage(s));
+      }, 140);
+    });
+  }
+
+  const fitImmediate = () => {
+    sheets.slice(0, 3).forEach((s) => fitPaperSheetToPage(s));
+  };
+  requestAnimationFrame(() => {
+    fitImmediate();
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(() => {
+        sheets.slice(0, 3).forEach((s) => fitPaperSheetToPage(s));
+      });
+    }
+  });
+
+  if (typeof IntersectionObserver !== 'undefined') {
+    paperSheetObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            fitPaperSheetToPage(entry.target);
+          }
+        }
+      },
+      { root: els.targetPane, rootMargin: '900px 0px' }
+    );
+    for (const s of sheets) {
+      paperSheetObserver.observe(s);
+      s.querySelectorAll('img').forEach((img) => {
+        if (!img.complete) {
+          img.addEventListener('load', () => fitPaperSheetToPage(s), { once: true });
+        }
+      });
+    }
+  } else {
+    sheets.forEach((s) => fitPaperSheetToPage(s));
   }
 }
 
@@ -1619,6 +1745,32 @@ function setupSyncScroll() {
 
     activeScrollDriver = driverName;
     clearTimeout(releaseTimer);
+
+    // Exact Page-Anchored 1:1 Sync Scroll in Visual PDF Mode: Page k Left <-> Page k Right
+    if (driver.classList.contains('pdf-visual-mode') && follower.classList.contains('pdf-visual-mode')) {
+      const driverSheets = driver.querySelectorAll('.pdf-page-sheet, .paper-mirror-sheet');
+      const followerSheets = follower.querySelectorAll('.pdf-page-sheet, .paper-mirror-sheet');
+      if (driverSheets.length > 0 && driverSheets.length === followerSheets.length) {
+        const scrollTop = driver.scrollTop;
+        let idx = 0;
+        for (let i = 0; i < driverSheets.length; i++) {
+          if (driverSheets[i].offsetTop <= scrollTop + 24) idx = i;
+          else break;
+        }
+        const dSheet = driverSheets[idx];
+        const fSheet = followerSheets[idx];
+        const dNextTop = idx + 1 < driverSheets.length ? driverSheets[idx + 1].offsetTop : driver.scrollHeight;
+        const fNextTop = idx + 1 < followerSheets.length ? followerSheets[idx + 1].offsetTop : follower.scrollHeight;
+        const dSpan = Math.max(1, dNextTop - dSheet.offsetTop);
+        const fSpan = Math.max(1, fNextTop - fSheet.offsetTop);
+        const frac = Math.max(0, Math.min(1, (scrollTop - dSheet.offsetTop) / dSpan));
+        follower.scrollTop = fSheet.offsetTop + frac * fSpan;
+        releaseTimer = setTimeout(() => {
+          activeScrollDriver = null;
+        }, 65);
+        return;
+      }
+    }
 
     const maxDriver = driver.scrollHeight - driver.clientHeight;
     const maxFollower = follower.scrollHeight - follower.clientHeight;
@@ -3078,13 +3230,23 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
       const breakCls = idx < visualPages.length - 1 ? 'sheet-break' : '';
       const bodyCls = hasExplicitCols ? 'sheet-body has-band-layout' : `sheet-body ${page.isTwoCol ? 'two-col' : ''}`;
       return `
-        <section class="print-sheet ${breakCls}">
-          ${headerHtml}
-          <div class="${bodyCls}">${bodyHtml}</div>
-          ${page.footerStripUrl ? `<div class="orig-strip"><img src="${page.footerStripUrl}" alt=""></div>` : `<div class="running-ftr"><span>PPP Translate · Bản dịch học thuật chuẩn xuất bản</span><span>${escapeHtml(footerLabel)}</span></div>`}
+        <section class="print-sheet ${breakCls}" data-page="${page.pageNum}">
+          <div class="sheet-inner">
+            ${headerHtml}
+            <div class="${bodyCls}">${bodyHtml}</div>
+            ${page.footerStripUrl ? `<div class="orig-strip"><img src="${page.footerStripUrl}" alt=""></div>` : `<div class="running-ftr"><span>PPP Translate · Bản dịch học thuật chuẩn xuất bản</span><span>${escapeHtml(footerLabel)}</span></div>`}
+          </div>
         </section>`;
     })
     .join('\n');
+
+  const firstPage = visualPages[0] || { width: 595, height: 842 };
+  const isLandscape = firstPage.width > firstPage.height * 1.05;
+  const pageSizeCss = isLandscape ? 'A4 landscape' : 'A4 portrait';
+  const sheetWmm = isLandscape ? '297mm' : '210mm';
+  const sheetHmm = isLandscape ? '210mm' : '297mm';
+  const sheetPadYmm = isLandscape ? '10mm' : '11mm';
+  const sheetPadXmm = isLandscape ? '13mm' : '13mm';
 
   win.document.write(`<!DOCTYPE html>
   <html lang="vi">
@@ -3094,38 +3256,48 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
     <link href="https://fonts.googleapis.com/css2?family=Inter:ital,wght@0,400;0,600;0,700;1,400&family=Source+Serif+4:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="${new URL('vendor/katex/katex.min.css', document.baseURI).href}" />
     <style>
-      @page { size: A4; margin: 14mm 16mm; }
+      @page { size: ${pageSizeCss}; margin: 0; }
       * { box-sizing: border-box; font-family: ${fontFamilyCss} !important; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
-      body { margin: 0; padding: 0; background: #e5e7eb; color: #141821; font-size: 10.2pt; line-height: 1.56; }
+      body { margin: 0; padding: 0; background: #e5e7eb; color: #141821; font-size: 10pt; line-height: 1.5; }
       .print-sheet {
-        width: 210mm;
-        min-height: 268mm;
+        --fit-scale: 1;
+        width: ${sheetWmm};
+        height: ${sheetHmm};
+        max-height: ${sheetHmm};
         margin: 12px auto;
-        padding: 14mm 16mm;
+        padding: ${sheetPadYmm} ${sheetPadXmm};
         background: #ffffff;
         box-shadow: 0 6px 24px rgba(15,23,42,0.14);
+        overflow: hidden;
+        position: relative;
+        font-size: calc(10pt * var(--fit-scale));
+        line-height: calc(1.36 + 0.16 * var(--fit-scale));
+      }
+      .sheet-inner {
         display: flex;
         flex-direction: column;
+        min-height: 100%;
+        transform-origin: top left;
       }
       .sheet-body { flex: 1; }
-      .sheet-body.has-band-layout { display: flex; flex-direction: column; gap: 10px; }
+      .sheet-body.has-band-layout { display: flex; flex-direction: column; gap: calc(8px * var(--fit-scale)); }
       .paper-full-band { width: 100%; }
       .paper-multi-col-band,
-      .paper-two-col-band { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; align-items: start; }
-      .paper-multi-col-band[data-cols="3"] { gap: 13px; }
+      .paper-two-col-band { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+      .paper-multi-col-band[data-cols="3"] { gap: 12px; }
       .paper-multi-col-band[data-cols="4"],
       .paper-multi-col-band[data-cols="5"],
-      .paper-multi-col-band[data-cols="6"] { gap: 9px; }
+      .paper-multi-col-band[data-cols="6"] { gap: 8px; }
       .paper-col, .paper-col-left, .paper-col-right { min-width: 0; overflow-wrap: break-word; }
       .paper-multi-col-band[data-cols="3"] .paper-paragraph,
       .paper-multi-col-band[data-cols="3"] .paper-bullet,
-      .paper-multi-col-band[data-cols="3"] .paper-ref-row { font-size: 8.5pt; line-height: 1.44; text-align: left; }
+      .paper-multi-col-band[data-cols="3"] .paper-ref-row { font-size: calc(8.4pt * var(--fit-scale)); line-height: 1.4; text-align: left; }
       .paper-multi-col-band[data-cols="4"] .paper-paragraph,
       .paper-multi-col-band[data-cols="4"] .paper-bullet,
       .paper-multi-col-band[data-cols="4"] .paper-ref-row,
       .paper-multi-col-band[data-cols="5"] .paper-paragraph,
-      .paper-multi-col-band[data-cols="6"] .paper-paragraph { font-size: 7.9pt; line-height: 1.4; text-align: left; }
-      .sheet-body.two-col { column-count: 2; column-gap: 18px; }
+      .paper-multi-col-band[data-cols="6"] .paper-paragraph { font-size: calc(7.8pt * var(--fit-scale)); line-height: 1.36; text-align: left; }
+      .sheet-body.two-col { column-count: 2; column-gap: 16px; }
       .sheet-body.two-col .paper-masthead,
       .sheet-body.two-col .paper-title,
       .sheet-body.two-col .paper-authors,
@@ -3134,51 +3306,98 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
       .sheet-body.two-col .paper-figure-wrap,
       .sheet-body.two-col .paper-copyright { column-span: all; }
       .orig-strip { margin: 0; } .orig-strip img { width: 100%; display: block; }
-      .running-hdr { font-size: 8.2pt; color: #5b6475; border-bottom: 1px solid #e2e8f0; padding-bottom: 5px; margin-bottom: 12px; display: flex; justify-content: space-between; }
-      .running-ftr { margin-top: 14px; padding-top: 8px; border-top: 1px solid #eef2f7; font-size: 8.2pt; color: #64748b; display: flex; justify-content: space-between; }
-      .paper-masthead { display: flex; justify-content: space-between; align-items: center; gap: 16px; border-bottom: 1.5px solid #cbd5e1; padding-bottom: 10px; margin-bottom: 12px; font-size: 8.8pt; line-height: 1.44; }
-      .mast-journal-name { font-weight: 700; font-size: 9.8pt; color: #0f172a; }
-      .paper-masthead-logo { max-height: 48px; max-width: 155px; object-fit: contain; }
-      .paper-section-tag { font-size: 8.8pt; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: #1e293b; border-left: 3px solid #1d3e8a; padding-left: 8px; margin: 11px 0 5px; }
-      .paper-title { font-size: 14pt; font-weight: 700; line-height: 1.3; margin: 5px 0 8px; color: #0f172a; }
-      .paper-authors { font-size: 10pt; font-weight: 700; margin: 2px 0 5px; }
-      .paper-authors sup, .paper-affiliation sup { font-size: 7pt; vertical-align: super; }
-      .paper-affiliation { font-size: 8.8pt; font-style: italic; color: #334155; margin: 1px 0 2px; line-height: 1.42; }
-      .paper-affiliation.is-corresponding { font-style: normal; margin: 4px 0 8px; color: #1e293b; }
-      .paper-info-bar { font-size: 8.6pt; color: #334155; background: #f8fafc; border-top: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; padding: 5px 9px; margin: 5px 0 11px; }
-      .paper-heading { font-size: 11pt; font-weight: 700; color: #0f172a; margin: 12px 0 5px; break-after: avoid; }
-      .paper-paragraph { font-size: 10.2pt; line-height: 1.56; text-align: justify; margin: 0 0 6px; }
-      .paper-paragraph.indented { text-indent: 2em; }
-      .paper-bullet { display: grid; grid-template-columns: 14px 1fr; gap: 5px; padding-left: 14px; margin: 3px 0 6px; font-size: 10.2pt; line-height: 1.54; text-align: justify; }
-      .paper-figure-wrap { margin: 10px 0 4px; text-align: center; break-inside: avoid; }
-      .paper-figure-img { max-width: 94%; max-height: 112mm; width: auto; height: auto; border: 1px solid #e2e8f0; border-radius: 3px; }
-      .paper-caption { font-size: 9.2pt; font-weight: 700; text-align: center; margin: 4px 0 10px; color: #1e293b; }
-      .paper-table-wrap { margin: 8px 0 12px; break-inside: avoid; }
-      .paper-table { width: 100%; border-collapse: collapse; font-size: 9pt; line-height: 1.42; }
-      .paper-table th, .paper-table td { border: 1px solid #334155; padding: 5px 7px; text-align: left; vertical-align: top; }
+      .running-hdr { font-size: calc(8pt * var(--fit-scale)); color: #5b6475; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; margin-bottom: calc(9px * var(--fit-scale)); display: flex; justify-content: space-between; }
+      .running-ftr { margin-top: auto; padding-top: calc(7px * var(--fit-scale)); border-top: 1px solid #eef2f7; font-size: calc(8pt * var(--fit-scale)); color: #64748b; display: flex; justify-content: space-between; }
+      .paper-masthead { display: flex; justify-content: space-between; align-items: center; gap: 14px; border-bottom: 1.5px solid #cbd5e1; padding-bottom: calc(8px * var(--fit-scale)); margin-bottom: calc(9px * var(--fit-scale)); font-size: calc(8.6pt * var(--fit-scale)); line-height: 1.4; }
+      .mast-journal-name { font-weight: 700; font-size: 1.08em; color: #0f172a; }
+      .paper-masthead-logo { max-height: calc(44px * var(--fit-scale)); max-width: 150px; object-fit: contain; }
+      .paper-section-tag { font-size: calc(8.5pt * var(--fit-scale)); font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: #1e293b; border-left: 3px solid #1d3e8a; padding-left: 8px; margin: calc(9px * var(--fit-scale)) 0 calc(4px * var(--fit-scale)); }
+      .paper-title { font-size: calc(13.5pt * var(--fit-scale)); font-weight: 700; line-height: 1.26; margin: calc(4px * var(--fit-scale)) 0 calc(7px * var(--fit-scale)); color: #0f172a; }
+      .paper-authors { font-size: calc(9.8pt * var(--fit-scale)); font-weight: 700; margin: 2px 0 calc(4px * var(--fit-scale)); }
+      .paper-authors sup, .paper-affiliation sup { font-size: 0.72em; vertical-align: super; }
+      .paper-affiliation { font-size: calc(8.6pt * var(--fit-scale)); font-style: italic; color: #334155; margin: 1px 0 2px; line-height: 1.38; }
+      .paper-affiliation.is-corresponding { font-style: normal; margin: 3px 0 calc(6px * var(--fit-scale)); color: #1e293b; }
+      .paper-info-bar { font-size: calc(8.4pt * var(--fit-scale)); color: #334155; background: #f8fafc; border-top: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; padding: 4px 8px; margin: 4px 0 calc(8px * var(--fit-scale)); }
+      .paper-heading { font-size: calc(10.6pt * var(--fit-scale)); font-weight: 700; color: #0f172a; margin: calc(9px * var(--fit-scale)) 0 calc(4px * var(--fit-scale)); break-after: avoid; }
+      .paper-paragraph { font-size: calc(9.8pt * var(--fit-scale)); line-height: calc(1.36 + 0.16 * var(--fit-scale)); text-align: justify; margin: 0 0 calc(5px * var(--fit-scale)); }
+      .paper-paragraph.indented { text-indent: 1.8em; }
+      .paper-bullet { display: grid; grid-template-columns: 14px 1fr; gap: 5px; padding-left: 12px; margin: 2px 0 calc(5px * var(--fit-scale)); font-size: calc(9.8pt * var(--fit-scale)); line-height: calc(1.36 + 0.15 * var(--fit-scale)); text-align: justify; }
+      .paper-figure-wrap { margin: calc(7px * var(--fit-scale)) 0 calc(4px * var(--fit-scale)); text-align: center; break-inside: avoid; }
+      .paper-figure-img { max-width: 96%; max-height: calc(102mm * var(--fit-scale)); width: auto; height: auto; border: 1px solid #e2e8f0; border-radius: 3px; }
+      .paper-caption { font-size: calc(8.8pt * var(--fit-scale)); font-weight: 700; text-align: center; margin: 3px 0 calc(7px * var(--fit-scale)); color: #1e293b; }
+      .paper-table-wrap { margin: calc(6px * var(--fit-scale)) 0 calc(8px * var(--fit-scale)); break-inside: avoid; }
+      .paper-table { width: 100%; border-collapse: collapse; font-size: calc(8.6pt * var(--fit-scale)); line-height: 1.36; }
+      .paper-table th, .paper-table td { border: 1px solid #334155; padding: calc(4px * var(--fit-scale)) calc(6px * var(--fit-scale)); text-align: left; vertical-align: top; }
       .paper-table thead th { background: #f1f5f9; font-weight: 700; color: #0f172a; }
       .paper-table tbody tr:nth-child(even) { background: #fafbfc; }
-      .paper-note-line { font-size: 9.6pt; line-height: 1.5; text-align: justify; margin: 4px 0; }
-      .paper-ref-row { display: grid; grid-template-columns: 32px 1fr; gap: 7px; font-size: 9.1pt; line-height: 1.48; text-align: justify; margin: 3px 0 5px; break-inside: avoid; }
-      .paper-ref-row.no-num { display: block; padding-left: 1.25em; text-indent: -1.25em; }
-      .paper-two-col-band .paper-paragraph, .paper-two-col-band .paper-bullet, .paper-two-col-band .paper-ref-row { text-align: left; font-size: 9.2pt; line-height: 1.48; }
+      .paper-note-line { font-size: calc(9.2pt * var(--fit-scale)); line-height: 1.44; text-align: justify; margin: 3px 0; }
+      .paper-ref-row { display: grid; grid-template-columns: 30px 1fr; gap: 6px; font-size: calc(8.8pt * var(--fit-scale)); line-height: 1.42; text-align: justify; margin: 2px 0 calc(4px * var(--fit-scale)); break-inside: avoid; }
+      .paper-ref-row.no-num { display: block; padding-left: 1.2em; text-indent: -1.2em; }
+      .paper-two-col-band .paper-paragraph, .paper-two-col-band .paper-bullet, .paper-two-col-band .paper-ref-row { text-align: left; font-size: calc(9.1pt * var(--fit-scale)); line-height: calc(1.34 + 0.14 * var(--fit-scale)); }
       .paper-ref-num { font-weight: 600; color: #0f172a; }
-      .paper-copyright { font-size: 8pt; color: #475569; border-top: 1px solid #cbd5e1; padding-top: 7px; margin-top: 12px; text-align: justify; }
-      .math-box { background: #f8fafc; border-left: 2.5px solid #1d3e8a; padding: 8px 10px; margin: 8px 0; text-align: center; break-inside: avoid; }
-      .cite-pill { color: #1d3e8a; font-weight: 600; }
+      .paper-copyright { font-size: calc(7.8pt * var(--fit-scale)); color: #475569; border-top: 1px solid #cbd5e1; padding-top: 6px; margin-top: calc(8px * var(--fit-scale)); text-align: justify; }
+      .math-box { background: #f8fafc; border-left: 2.5px solid #1d3e8a; padding: 6px 8px; margin: 6px 0; text-align: center; break-inside: avoid; }
+      .cite-pill { display: inline; text-indent: 0; color: #1d3e8a; font-weight: 600; }
       @media print {
-        body { background: #ffffff; }
-        .print-sheet { width: auto; min-height: auto; margin: 0; padding: 0; box-shadow: none; }
+        html, body { margin: 0; padding: 0; background: #ffffff; }
+        .print-sheet {
+          width: ${sheetWmm};
+          height: ${sheetHmm};
+          max-height: ${sheetHmm};
+          margin: 0;
+          padding: ${sheetPadYmm} ${sheetPadXmm};
+          box-shadow: none;
+          overflow: hidden;
+          page-break-inside: avoid;
+          break-inside: avoid;
+        }
         .sheet-break { page-break-after: always; break-after: page; }
+        .print-sheet:last-child { page-break-after: auto; break-after: auto; }
       }
     </style>
   </head>
   <body>
     ${sheetsHtml}
     <script>
+      function waitImages() {
+        const imgs = Array.from(document.images || []);
+        return Promise.all(imgs.map((img) => img.complete ? Promise.resolve() : new Promise((r) => { img.onload = r; img.onerror = r; })));
+      }
+      function fitAllPrintSheets() {
+        document.querySelectorAll('.print-sheet').forEach((sheet) => {
+          const inner = sheet.querySelector('.sheet-inner');
+          if (!inner) return;
+          inner.style.transform = '';
+          inner.style.width = '';
+          sheet.style.setProperty('--fit-scale', '1');
+          const cs = getComputedStyle(sheet);
+          const availH = Math.max(120, sheet.clientHeight - (parseFloat(cs.paddingTop) || 0) - (parseFloat(cs.paddingBottom) || 0));
+          if (inner.scrollHeight <= availH + 1) return;
+
+          // Stage 1: Binary-search clean typography scale so 100% of page N stays on page N
+          let lo = 0.66, hi = 1.0, best = lo;
+          for (let i = 0; i < 8; i++) {
+            const mid = (lo + hi) / 2;
+            sheet.style.setProperty('--fit-scale', mid.toFixed(3));
+            if (inner.scrollHeight <= availH + 1) { best = mid; lo = mid; }
+            else { hi = mid; }
+          }
+          sheet.style.setProperty('--fit-scale', best.toFixed(3));
+
+          // Stage 2: Exact uniform scale safety net if page is still taller than 1 physical A4 page
+          if (inner.scrollHeight > availH + 1) {
+            const s = Math.max(0.55, Math.min(1, (availH - 2) / inner.scrollHeight));
+            inner.style.transform = 'scale(' + s.toFixed(4) + ')';
+            inner.style.width = (100 / s).toFixed(3) + '%';
+          }
+        });
+      }
       window.onload = () => {
         const ready = document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve();
-        ready.then(() => setTimeout(() => window.print(), 350));
+        Promise.all([ready, waitImages()]).then(() => {
+          fitAllPrintSheets();
+          setTimeout(() => window.print(), 280);
+        });
       };
     </script>
   </body>
