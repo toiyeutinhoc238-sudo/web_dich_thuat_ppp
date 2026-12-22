@@ -242,6 +242,20 @@ export async function ocrFigureWithGemini(imageDataUrl) {
     }));
 }
 
+const PAGE_OCR_PROMPT = "You are an OCR engine for scanned pages of documents and academic papers.\nRead the WHOLE page and return its text as blocks in natural reading order (multi-column pages: finish the left column before the right one).\nReturn ONLY a JSON object: {\"blocks\": [{\"type\": \"title\"|\"heading\"|\"paragraph\"|\"list\"|\"caption\"|\"table\"|\"reference\", \"text\": string}]}.\nRules:\n- One block per paragraph / heading / list item / caption. Join the lines of a paragraph with single spaces and join words hyphenated across lines.\n- A \"table\" block holds the table as plain text, one row per line, cells separated by \" | \".\n- Copy the text EXACTLY as printed, in its original language. Do not translate, correct, summarise or invent text.\n- Write inline formulas as $...$ LaTeX; a displayed equation is its own paragraph block written as $$...$$.\n- Skip running headers, running footers, page numbers, watermarks, logos and stamps.\n- Skip text you cannot read confidently. If the page has no text, return {\"blocks\": []}.";
+
+/** Gemini Vision OCR of one scanned page with the user's own key. Returns [{ type, text }] in reading order. */
+export async function ocrPageWithGemini(imageDataUrl) {
+  const m = String(imageDataUrl || '').match(/^data:(image\/[a-z+.-]+);base64,(.+)$/i);
+  if (!m) return [];
+  const raw = await callGemini(PAGE_OCR_PROMPT, { images: [{ mime: m[1], data: m[2] }] });
+  const arr = Array.isArray(raw) ? raw : Array.isArray(raw?.blocks) ? raw.blocks : [];
+  const ok = new Set(['title', 'heading', 'paragraph', 'list', 'caption', 'table', 'reference']);
+  return arr
+    .filter((b) => b && typeof b.text === 'string' && b.text.trim())
+    .map((b) => ({ type: ok.has(b.type) ? b.type : 'paragraph', text: b.type === 'table' ? b.text.trim() : b.text.replace(/\s+/g, ' ').trim() }));
+}
+
 function buildMathPrompt(items) {
   const lines = items.map((it, i) => {
     const hint = String(it.hint || '').replace(/\s+/g, ' ').slice(0, 700);

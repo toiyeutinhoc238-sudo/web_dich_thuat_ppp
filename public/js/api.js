@@ -1,5 +1,5 @@
 import { localEngine } from './local-engine.js';
-import { hasConfiguredApiKey, ocrFigureWithGemini, transcribeMathWithGemini, extractNamesWithGemini } from './gemini-client.js';
+import { hasConfiguredApiKey, ocrFigureWithGemini, ocrPageWithGemini, transcribeMathWithGemini, extractNamesWithGemini } from './gemini-client.js';
 
 const SESSION_TOKEN_KEY = 'ppp_session_token_v1';
 const PDF_IDB_NAME = 'ppp_pdf_files_v1';
@@ -332,6 +332,18 @@ export const api = {
     }
   },
 
+  /** OCR one scanned page: user's own Gemini key if set, otherwise the server's key. Returns [{ type, text }]; throws on failure. */
+  ocrPage: async (imageDataUrl) => {
+    if (hasConfiguredApiKey()) return ocrPageWithGemini(imageDataUrl);
+    const r = await requestJson('/api/ocr-page', { method: 'POST', body: JSON.stringify({ imageDataUrl, runId: currentRunId }) });
+    if (r.failed) {
+      const e = new Error('Gemini chưa đọc được trang này.');
+      e.transient = true;
+      throw e;
+    }
+    return r.blocks || [];
+  },
+
   /** Gemini Vision: equation crops -> LaTeX, damaged paragraphs -> text. items: [{ id, kind, imageUrl, hint }] -> [{ n, latex?, text? }] */
   transcribeMath: async (items) => {
     if (hasConfiguredApiKey()) return transcribeMathWithGemini(items);
@@ -429,6 +441,24 @@ export const api = {
       throw err;
     }
     return res.blob();
+  },
+
+  /** Flattened LaTeX source of an arXiv paper ({ tex, bbl }). Not available on static hosting. */
+  async fetchArxivSource(id) {
+    if (useLocalFallback) {
+      const err = new Error('Bản web tĩnh không tải được mã nguồn LaTeX từ arXiv.');
+      err.noProxy = true;
+      throw err;
+    }
+    const token = getSavedSessionToken();
+    const res = await fetch(`/api/arxiv-source?id=${encodeURIComponent(id)}`, { credentials: 'same-origin', headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(j.error || `Không tải được mã nguồn LaTeX (${res.status}).`);
+      err.status = res.status;
+      throw err;
+    }
+    return j;
   },
 
   explainTerm: (phrase, domain) =>

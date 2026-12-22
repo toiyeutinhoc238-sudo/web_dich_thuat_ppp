@@ -9,6 +9,7 @@ import { createTableProvider } from './table-ai.js';
 import { prefetchLookups } from './lookup-prefetch.mjs';
 import { detectLanguageFromBlocks } from './lang-detect.js';
 import { extractDocxFile } from './doc-extractor.js';
+import { parseLatexPaper } from './latex-source.mjs';
 import { parseDocxForTranslation, buildTranslatedDocx } from './docx-inplace.js';
 import { extractPdfWithVisualLayout, renderOriginalPdfVisualsFromBuffer, EXTRACT_VERSION } from './pdf-layout-engine.js';
 import { LANGUAGES_19, runQualityAudit } from './rosettex-pipeline.js';
@@ -246,6 +247,7 @@ function sourceTypeLabel(type, meta = null) {
     pdf: 'PDF',
     tex: 'LaTeX (.tex)',
     docx: 'DOCX',
+    scan: 'PDF quét (OCR)',
     arxiv: 'arXiv',
     doi: 'DOI',
     md: 'Markdown',
@@ -1991,6 +1993,99 @@ async function repairMathBlocks(blocks, onProgress) {
   }
 }
 
+const SCAN_OCR_MAX_PAGES = 40;
+
+/** Scanned PDF -> Gemini Vision reads every page (reading order) -> blocks -> normal translation. Returns the document to save. */
+async function translateScannedPdf(file, pdfData) {
+  const pages = pdfData.visualPages.slice(0, SCAN_OCR_MAX_PAGES);
+  const skipped = pdfData.visualPages.length - pages.length;
+  const ocrBlocks = async (_blocks, onProgress) => {
+    const perPage = new Array(pages.length).fill(null);
+    let done = 0;
+    let failedPages = 0;
+    let next = 0;
+    const worker = async () => {
+      while (next < pages.length) {
+        const i = next++;
+        let result = null;
+        for (let attempt = 0; attempt < 2 && !result; attempt++) {
+          try {
+            result = await api.ocrPage(pages[i].imageUrl);
+          } catch (err) {
+            if (err?.status === 401 || err?.code === 'DAILY_LIMIT' || err?.code === 'OCR_DAILY_LIMIT' || err?.code === 'RUN_REQUIRED') throw err;
+            if (attempt === 0) await new Promise((r) => setTimeout(r, 2500));
+          }
+        }
+        if (!result) failedPages++;
+        perPage[i] = result || [];
+        done++;
+        if (onProgress) onProgress(0, 1, 0, pages.length, `Đang đọc chữ trong ảnh quét bằng Gemini Vision (${done}/${pages.length} trang)...`);
+      }
+    };
+    await Promise.all([worker(), worker()]);
+    const out = [];
+    perPage.forEach((items, pi) => {
+      items.forEach((it, n) => {
+        const type = it.type === 'table' ? 'paragraph' : it.type === 'caption' ? 'paragraph' : it.type;
+        const prev = out[out.length - 1];
+        // a paragraph that runs over the page break is one paragraph
+        if (n === 0 && prev && prev.type === 'paragraph' && type === 'paragraph' && prev.pageIdx === pi - 1 && !/[.!?:;。」”)\]]\s*$/.test(prev.source) && /^[a-zà-ỹ]/.test(it.text)) {
+          prev.source += ' ' + it.text;
+          prev.pageIdx = pi;
+          return;
+        }
+        out.push({ id: `ocr_${pi + 1}_${n}`, type: type === 'list' ? 'paragraph' : type, source: it.text, translated: '', edited: false, pageIdx: pi });
+      });
+    });
+    out.forEach((b) => delete b.pageIdx);
+    if (!out.length) {
+      const e = new Error('Gemini không đọc được chữ nào trong file quét này. Hãy thử file rõ nét hơn hoặc dán văn bản trực tiếp.');
+      e.code = 'SCANNED_PDF';
+      throw e;
+    }
+    if (failedPages) showToast(`Có ${failedPages}/${pages.length} trang chưa đọc được chữ nên bị bỏ qua.`, 5000);
+    return out;
+  };
+  const translated = await translateBlocksProgressively(
+    [],
+    {
+      sourceLang: els.sourceLangSelect.value,
+      targetLang: els.targetLangSelect.value,
+      domain: els.domainSelect.value,
+      tone: els.toneSelect.value,
+      glossary: state.glossary,
+      forceRetranslateFromSource: true,
+      beforeTranslate: async (b, onProgress) => {
+        const o = await ocrBlocks(b, onProgress);
+        applyAutoLanguages(o);
+        return o;
+      }
+    },
+    (chunkIdx, totalChunks, doneBlocks, totalBlocks, customMsg) => {
+      els.loaderProgressBar.style.width = `${Math.min(96, Math.round(35 + (chunkIdx / Math.max(1, totalChunks)) * 60))}%`;
+      els.loaderSubtitle.textContent = customMsg || `Đang dịch phần ${chunkIdx}/${totalChunks} (${doneBlocks}/${totalBlocks} đoạn)...`;
+    }
+  );
+  const firstTitle = translated.find((b) => b.type === 'title' || b.type === 'heading')?.source;
+  return {
+    title: (firstTitle || file.name.replace(/\.pdf$/i, '')).slice(0, 120),
+    folderId: state.activeFolderId || 'all',
+    sourceType: 'scan',
+    sourceMeta: {
+      fileName: file.name,
+      pages: pdfData.sourceMeta.pages,
+      layout: 'single-column',
+      citationId: `PDF quét - OCR Gemini (${pages.length} trang${skipped ? `, bỏ ${skipped} trang cuối` : ''})`,
+      scannedOcr: true
+    },
+    sourceLang: els.sourceLangSelect.value,
+    targetLang: els.targetLangSelect.value,
+    domain: els.domainSelect.value,
+    tone: els.toneSelect.value,
+    blocks: translated
+  };
+}
+
 async function translateBlocksProgressively(blocks, options, onProgress = null) {
   // Daily limit per account (5 translation runs/day): consumed once per translation job; throws a clear 429 message when exhausted
   const quota = await api.beginTranslationRun();
@@ -1999,6 +2094,11 @@ async function translateBlocksProgressively(blocks, options, onProgress = null) 
   const MAX_CHARS_PER_REQ = 6500;
   // Equations and damaged paragraphs are re-read from their pictures first, so the text below is translated from the repaired source
   blocks = await repairMathBlocks(blocks, onProgress);
+  if (options.beforeTranslate) {
+    blocks = await options.beforeTranslate(blocks, onProgress);
+    // the hook may have detected the language of the recognised text
+    options = { ...options, sourceLang: els.sourceLangSelect.value, targetLang: els.targetLangSelect.value };
+  }
   const total = blocks.length;
 
   // Build character-aware chunks so dense long papers never hit HTTP timeouts
@@ -2280,11 +2380,13 @@ async function handleFileUpload(file) {
             );
             // A scan (pictures of pages, no text layer) has nothing to translate: say so now instead of spending a run on an empty document
             if ((pdfData.sourceMeta?.scannedRatio || 0) >= 0.8) {
-              const e = new Error(
-                `PDF này là bản quét (ảnh), không có lớp chữ để dịch (${pdfData.sourceMeta.scannedPages}/${pdfData.sourceMeta.renderedPages} trang). Hãy dùng bản PDF có chữ chọn được, hoặc chạy OCR (Adobe Acrobat, ocrmypdf...) rồi tải lên lại.`
-              );
-              e.code = 'SCANNED_PDF';
-              throw e;
+              // A scan has no text layer: read each page with Gemini Vision, then translate the recognised text
+              try {
+                return await translateScannedPdf(file, pdfData);
+              } catch (scanErr) {
+                scanErr.scanFlow = true;
+                throw scanErr;
+              }
             }
             scannedPagesNote = (pdfData.sourceMeta?.scannedRatio || 0) >= 0.3 ? pdfData.sourceMeta?.scannedPages || 0 : 0;
             extractedVisualPages = pdfData.visualPages;
@@ -2325,7 +2427,7 @@ async function handleFileUpload(file) {
               blocks: translatedBlocks
             };
           } catch (pdfErr) {
-            if (pdfErr?.status === 401 || pdfErr?.code === 'SCANNED_PDF') throw pdfErr;
+            if (pdfErr?.status === 401 || pdfErr?.code === 'SCANNED_PDF' || pdfErr?.scanFlow) throw pdfErr;
             console.warn('Visual PDF fallback:', pdfErr);
           }
         }
@@ -2353,6 +2455,14 @@ async function handleFileUpload(file) {
         }
 
         let parsed = null;
+        if (isTextLike && /\.tex$/i.test(file.name) && /\\begin\{document\}/.test(payload.plainText || '')) {
+          try {
+            const p = parseLatexPaper(payload.plainText, { fileName: file.name });
+            if (p.blocks.filter((b) => b.type === 'paragraph').length >= 2) parsed = p;
+          } catch (texErr) {
+            console.warn('LaTeX parse failed, using generic parser:', texErr);
+          }
+        }
         if (isDocx) {
           try {
             const buf = await file.arrayBuffer();
@@ -2464,6 +2574,7 @@ function paperCardHtml(p, i) {
     <p class="paper-abs">${abs}</p>
     <div class="paper-actions">
       ${p.pdf ? '<button type="button" class="btn-primary" data-act="pdf">Dịch toàn văn (PDF)</button>' : ''}
+      ${p.arxivId ? '<button type="button" class="btn-primary" data-act="tex" title="Dịch thẳng từ mã nguồn .tex của arXiv: công thức giữ nguyên LaTeX">Dịch từ mã nguồn LaTeX</button>' : ''}
       ${absKey ? '<button type="button" class="btn-outline" data-act="abs">Dịch tóm tắt</button>' : ''}
       ${p.abstract ? '<button type="button" class="btn-outline" data-act="more">Xem đủ tóm tắt</button>' : ''}
       ${p.url ? `<a class="btn-outline" href="${escapeHtml(p.url)}" target="_blank" rel="noopener noreferrer">Trang gốc ↗</a>` : ''}
@@ -2531,11 +2642,36 @@ function onPaperResultsClick(e) {
   const p = card && paperSearchState.results[Number(card.dataset.i)];
   if (!p) return;
   if (btn.dataset.act === 'pdf') translatePaperPdf(p);
-  else if (btn.dataset.act === 'abs') handleUrlImport(p.arxivId || p.doi);
+  else if (btn.dataset.act === 'abs') handleUrlImport(p.arxivId || p.doi, { abstractOnly: true });
+  else if (btn.dataset.act === 'tex') handleUrlImport(p.arxivId, { requireSource: true });
   else if (btn.dataset.act === 'more') card.classList.toggle('open');
 }
 
-async function handleUrlImport(url) {
+/** arXiv id found in a link / id, or null. */
+function arxivIdFrom(text) {
+  const m = String(text || '').match(/(?:arxiv\.org\/(?:abs|pdf|html)\/|arxiv:)?(\d{4}\.\d{4,5})(?:v\d+)?/i);
+  return m ? m[1] : null;
+}
+
+/** Full text from the paper's LaTeX source (arXiv e-print). Returns the parsed document or null (then the caller falls back). */
+async function loadArxivLatexSource(id, { requireSource = false } = {}) {
+  try {
+    els.loaderSubtitle.textContent = 'Đang tải mã nguồn LaTeX của bài từ arXiv...';
+    const src = await api.fetchArxivSource(id);
+    const parsed = parseLatexPaper(src.tex, { bbl: src.bbl, id });
+    const real = parsed.blocks.filter((b) => b.type === 'paragraph').length;
+    if (real < 3) throw new Error('Không đọc được nội dung từ mã nguồn LaTeX của bài này.');
+    parsed.title = `${parsed.title} (arXiv:${id})`;
+    return parsed;
+  } catch (err) {
+    if (err?.status === 401) throw err;
+    if (requireSource) throw err;
+    console.warn('arXiv source unavailable, falling back:', err);
+    return null;
+  }
+}
+
+async function handleUrlImport(url, { abstractOnly = false, requireSource = false } = {}) {
   if (!url.trim()) return;
   if (!requireAuth('nhập bài báo từ arXiv / DOI để dịch thuật', () => openUploadModalGuarded(true))) return;
   els.uploadModal.classList.add('hidden');
@@ -2546,7 +2682,8 @@ async function handleUrlImport(url) {
       'Đang trích xuất bài báo từ arXiv / DOI...',
       `Nguồn: ${url.trim()}`,
       async () => {
-        const parsed = await api.parsePaperUrl(url.trim());
+        const axId = abstractOnly ? null : arxivIdFrom(url);
+        const parsed = (axId && (await loadArxivLatexSource(axId, { requireSource }))) || (await api.parsePaperUrl(url.trim()));
         applyAutoLanguages(parsed.blocks);
         const translatedBlocks = await translateBlocksProgressively(
           parsed.blocks,

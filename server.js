@@ -42,8 +42,10 @@ const {
 } = require('./lib/auth');
 const { parseAcademicText, parseUploadedFile, parsePaperUrl } = require('./lib/parser');
 const { downloadPdf } = require('./lib/pdf-proxy');
+const { fetchArxivSource } = require('./lib/arxiv-source');
+let sourceDownloads = 0;
 let pdfDownloads = 0;
-const { translateBlocks, extractNames, generateAcademicSummary, explainAcademicTerm, ocrFigureImage, transcribeMathImages, isServerQuotaBlocked } = require('./lib/translator');
+const { translateBlocks, extractNames, generateAcademicSummary, explainAcademicTerm, ocrFigureImage, ocrPageImage, transcribeMathImages, isServerQuotaBlocked } = require('./lib/translator');
 
 // The one and only administrator account (override with ADMIN_EMAIL; matched against the Google-verified e-mail)
 const ADMIN_EMAIL = String(process.env.ADMIN_EMAIL || 'phanphiphu04@gmail.com').trim().toLowerCase();
@@ -447,6 +449,25 @@ async function handleApi(req, res, pathname) {
     return sendJson(res, 200, { items: result.items });
   }
 
+  // POST /api/ocr-page -> Gemini Vision OCR of one scanned PDF page (server-side key, login + valid run required)
+  if (method === 'POST' && pathname === '/api/ocr-page') {
+    const body = await readRequestBody(req);
+    if (!(await hasTranslationRun(userId, body.runId, user?.email))) {
+      return sendJson(res, 429, { error: 'Cần bắt đầu một lượt dịch hợp lệ (hoặc đã hết lượt dịch hôm nay).', code: 'RUN_REQUIRED' });
+    }
+    const img = typeof body.imageDataUrl === 'string' ? body.imageDataUrl : '';
+    if (img.length > 9 * 1024 * 1024) return sendJson(res, 413, { error: 'Ảnh trang quá lớn để OCR.' });
+    if (isServerQuotaBlocked()) {
+      return sendJson(res, 429, { error: 'Máy chủ đang chạm giới hạn Gemini. Thử lại sau ít phút.', code: 'GEMINI_RATE_LIMIT' });
+    }
+    if (!takeOcrQuota(String(userId))) {
+      return sendJson(res, 429, { error: `Đã dùng hết ${OCR_DAILY_LIMIT_PER_USER} lượt OCR hôm nay.`, code: 'OCR_DAILY_LIMIT' });
+    }
+    const result = await ocrPageImage(img);
+    if (!result.available) return sendJson(res, 503, { error: 'Máy chủ chưa cấu hình GEMINI_API_KEY.', code: 'NO_SERVER_KEY' });
+    return sendJson(res, 200, { blocks: result.blocks, failed: Boolean(result.failed) });
+  }
+
   // POST /api/ocr-math -> Gemini Vision: equation crops -> LaTeX, damaged paragraphs -> text with $inline math$ (server-side key, login required)
   if (method === 'POST' && pathname === '/api/ocr-math') {
     const body = await readRequestBody(req);
@@ -579,6 +600,21 @@ async function handleApi(req, res, pathname) {
       return sendJson(res, 502, { error: String(err?.message || 'Không tải được PDF.') });
     } finally {
       pdfDownloads--;
+    }
+  }
+
+  // GET /api/arxiv-source?id= -> flattened LaTeX source (+ .bbl) of an arXiv paper (arxiv.org only)
+  if (method === 'GET' && pathname === '/api/arxiv-source') {
+    const id = new URL(req.url, 'http://localhost').searchParams.get('id') || '';
+    if (sourceDownloads >= 2) return sendJson(res, 429, { error: 'Máy chủ đang tải nhiều mã nguồn, thử lại sau ít giây.' });
+    sourceDownloads++;
+    try {
+      const r = await fetchArxivSource(id);
+      return sendJson(res, 200, { tex: r.tex, bbl: r.bbl, files: r.files });
+    } catch (err) {
+      return sendJson(res, 502, { error: String(err?.message || 'Không tải được mã nguồn LaTeX.') });
+    } finally {
+      sourceDownloads--;
     }
   }
 
