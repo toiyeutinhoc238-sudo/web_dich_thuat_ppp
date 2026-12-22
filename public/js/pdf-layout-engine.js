@@ -82,7 +82,9 @@ function splitLinesIntoCellSegments(allLines, pagePixels = null, pageW = 0, page
       const gap = it.x - prev.right;
       const border =
         pagePixels && gap > 2 && hasVerticalBorderBetween(pagePixels, pageW, pageH, prev.right, it.x, Math.min(prev.y, it.y), Math.max(prev.bottom, it.bottom));
-      if (gap > fsz * 0.4 || border) {
+      const bothWords = /[A-Za-zÀ-ỹ]/.test(prev.str) && /[A-Za-zÀ-ỹ]/.test(it.str);
+      const splitGap = bothWords ? fsz * 1.55 : fsz * 1.05;
+      if (gap > splitGap || border) {
         flush();
         cur = [it];
       } else cur.push(it);
@@ -2406,6 +2408,29 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     bodyFigureRegions.push({ x: Math.max(0, x0 - 2), y: Math.max(0, y0), right: Math.min(pageW, x1 + 2), bottom: y1, w: Math.min(pageW, x1 + 2) - Math.max(0, x0 - 2), h: y1 - Math.max(0, y0) });
   }
 
+  // Step 2a-quater: Absorb short sub-panel labels like (a), (b), (c) sitting directly beneath ANY single/merged figure box
+  // (above its caption) so they stay horizontally aligned under each sub-image instead of stacking vertically as loose paragraphs!
+  for (const reg of bodyFigureRegions) {
+    if (reg.isMath || reg.isShadedTable) continue;
+    const capBelow = figCaptions
+      .filter((c) => c.y >= reg.bottom - 2 && c.y - reg.bottom < pageH * 0.14 && c.x < reg.right + 20 && c.right > reg.x - 20)
+      .sort((a, b) => a.y - b.y)[0];
+    const maxY = capBelow ? capBelow.y - 2 : reg.bottom + 36;
+    const subPanels = lines.filter((ln) => {
+      if (ln === capBelow) return false;
+      if (ln.y < reg.bottom - 3 || ln.bottom > maxY) return false;
+      if (ln.y - reg.bottom > Math.max(28, (ln.fontSize || 10) * 3.2)) return false;
+      if (ln.x < reg.x - 16 || ln.right > reg.right + 16) return false;
+      const t = ln.text.trim();
+      return /^\([a-z0-9]{1,3}\)$/i.test(t) || /^\(?[a-h]\)\s+\S.{0,28}$/i.test(t);
+    });
+    if (subPanels.length >= 2) {
+      const newBottom = Math.min(pageH, Math.max(reg.bottom, ...subPanels.map((l) => l.bottom)) + 3);
+      reg.bottom = newBottom;
+      reg.h = reg.bottom - reg.y;
+    }
+  }
+
   // Step 2b: Detect full-width colored/shaded vector tables (e.g. UNESCO green Tables 1-7)
   // Crop them as crisp visual figures so complex multi-column tables NEVER shatter into jumbled words!
   const shadedTableRegions = detectShadedTableRegions(pagePixels, pageW, pageH, lines);
@@ -4535,7 +4560,7 @@ function linkSplitParagraphs(blocks) {
 
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
 const INK_BOLD_RATIO = 1.22;
-export const EXTRACT_VERSION = 44;
+export const EXTRACT_VERSION = 45;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();

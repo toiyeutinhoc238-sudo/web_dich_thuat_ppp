@@ -68,8 +68,16 @@ export async function translateFigureTexts(blocks, translateFn, chunkSize = 30, 
   const isViToEn = langOpts && langOpts.sourceLang === 'vi' && langOpts.targetLang === 'en';
   for (const b of blocks) {
     if (b.type !== 'figure' || !Array.isArray(b.figTexts)) continue;
+    // If an entire figure/table box is already in English inside a VI->EN paper (e.g. English ARTICLE INFO / ABSTRACT),
+    // skip the ENTIRE block so stray 2-letter words like "to" never get mistranslated as Vietnamese ("big")!
+    if (isViToEn) {
+      const combined = b.figTexts.map((ft) => String(ft.text || '').trim()).join(' ');
+      if (combined.length >= 40 && !VI_DIACRITIC_RE.test(combined) && EN_COMMON_WORDS_RE.test(combined)) {
+        continue;
+      }
+    }
     b.figTexts.forEach((ft, i) => {
-      const norm = String(ft.text || '').replace(/\s+/g, ' ').trim();
+      const norm = String(ft.text || '').normalize('NFC').replace(/\s+/g, ' ').trim();
       if (!isTranslatableFigureText(norm, langOpts)) return;
       jobs.push({ b, i, key: norm });
       if (isViToEn) {
@@ -136,26 +144,35 @@ export async function translateFigureTexts(blocks, translateFn, chunkSize = 30, 
  * Translate the cells of native tables (type 'table', source {headers, rows}) using deduplication + parallel workers.
  * The grid, numbers and units stay as they are; only cells that contain words are sent to the translator.
  */
-export async function translateTableCells(blocks, translateFn, chunkSize = 40, concurrency = 3) {
+export async function translateTableCells(blocks, translateFn, chunkSize = 40, concurrency = 3, langOpts = null) {
   const isTable = (b) => b.type === 'table' && b.source && Array.isArray(b.source.headers);
   const cellOf = (c) => String(c == null ? '' : c);
+  const isViToEn = langOpts && langOpts.sourceLang === 'vi' && langOpts.targetLang === 'en';
   const texts = new Map(); // normalized text -> original text
+  const done = new Map();
   for (const b of blocks) {
     if (!isTable(b)) continue;
     const all = [...b.source.headers, ...(b.source.rows || []).flat()];
     for (const c of all) {
-      const t = cellOf(c).replace(/\s+/g, ' ').trim();
-      if (t && isTranslatableFigureText(t) && !texts.has(t)) texts.set(t, t);
+      const t = cellOf(c).normalize('NFC').replace(/\s+/g, ' ').trim();
+      if (!t || !isTranslatableFigureText(t, langOpts)) continue;
+      if (isViToEn) {
+        const gloss = VI_TO_EN_TABLE_GLOSS.get(t.toLowerCase());
+        if (gloss) {
+          done.set(t, gloss);
+          continue;
+        }
+      }
+      if (!texts.has(t)) texts.set(t, t);
     }
   }
-  if (!texts.size) return blocks;
+  if (!texts.size && !done.size) return blocks;
 
   const list = [...texts.keys()];
   const chunks = [];
   for (let s = 0; s < list.length; s += chunkSize) {
     chunks.push(list.slice(s, s + chunkSize));
   }
-  const done = new Map();
   let nextIdx = 0;
   let fatalErr = null;
   const worker = async () => {
@@ -183,7 +200,7 @@ export async function translateTableCells(blocks, translateFn, chunkSize = 40, c
   if (!done.size) return blocks;
 
   const tr = (c) => {
-    const k = cellOf(c).replace(/\s+/g, ' ').trim();
+    const k = cellOf(c).normalize('NFC').replace(/\s+/g, ' ').trim();
     return done.has(k) ? done.get(k) : c;
   };
   return blocks.map((b) =>
@@ -397,8 +414,8 @@ function drawTableLabels(ctx, prepared, allTexts, W, fontFamily, stats = null) {
       if (b.x0 >= x1 - 2) rn = Math.min(rn, b.x0);
       else if (b.x1 <= x0 + 2) ln = Math.max(ln, b.x1);
     }
-    const gap = Math.max(8, baseFs * 0.7);
-    const sidePad = Math.max(5, baseFs * 0.42);
+    const gap = Math.max(12, baseFs * 1.1);
+    const sidePad = Math.max(8, baseFs * 0.65);
     let maxW;
     if (multiLine) {
       maxW = Math.min(boxW + 2, Math.max(boxW * 0.85, rn - x0 - sidePad));
@@ -607,9 +624,21 @@ export async function composeTranslatedFigure(imageUrl, figTexts, fontFamily = '
   const data = ctx.getImageData(0, 0, W, H).data; // pristine copy for sampling
 
   const tableMode = Boolean(opts && opts.tableMode);
-  const rawItems = (figTexts || []).filter((f) => {
+  const allBoxes = Array.isArray(figTexts) ? figTexts : [];
+  const rawItems = allBoxes.filter((f) => {
     if (!f.translated || f.translated === f.text) return false;
     if (isEchoNoiseOverlay(f)) return false;
+    // Never overwrite a tiny 1-word fragment that sits inside a LARGER UNTRANSLATED box (e.g. "to"->"big" inside an English Abstract!)
+    const fArea = Math.max(1, f.w * f.h);
+    const insideLargerUntranslated = allBoxes.some((other) => {
+      if (other === f || (other.translated && other.translated !== other.text)) return false;
+      const oArea = Math.max(1, other.w * other.h);
+      if (oArea <= fArea * 2.5) return false;
+      const ix = Math.min(f.x + f.w, other.x + other.w) - Math.max(f.x, other.x);
+      const iy = Math.min(f.y + f.h, other.y + other.h) - Math.max(f.y, other.y);
+      return ix > 0 && iy > 0 && (ix * iy) / fArea > 0.35;
+    });
+    if (insideLargerUntranslated) return false;
     // Never overwrite misplaced horizontal boxes derived from rotated vertical Y-axis labels on older extractions
     if (!tableMode && /^(?:Intensity|Transmittance|Absorbance|Magnetization|Reflectance|Conductivity)\b/i.test(String(f.text || '').trim()) && f.w > f.h * 2.2) {
       return false;

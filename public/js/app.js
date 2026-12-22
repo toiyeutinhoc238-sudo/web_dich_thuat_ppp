@@ -2830,7 +2830,10 @@ async function translateBlocksCore(blocks, options, onProgress = null) {
 
     const [tableBlocks, mathBlocks, figBlocks] = await Promise.all([
       hasTables
-        ? translateTableCells(preparedBlocks, translateSlice, 40, 3).catch((err) => {
+        ? translateTableCells(preparedBlocks, translateSlice, 40, 3, {
+            sourceLang: apiOptions.sourceLang,
+            targetLang: apiOptions.targetLang
+          }).catch((err) => {
             if (err?.status === 401) throw err;
             return preparedBlocks;
           })
