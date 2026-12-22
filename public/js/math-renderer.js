@@ -227,6 +227,29 @@ export function renderRichAcademicText(rawText, glossary = [], highlightGlossary
   // Escape HTML on plain text portion
   working = escapeHtml(working);
 
+  // 1c. Web addresses and DOIs in the text stay clickable (the text is already HTML-escaped, so only http(s) can reach href)
+  const linkTok = (url, label) => {
+    const idx = tokens.length;
+    tokens.push(`<a class="auto-link" href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`);
+    return `@@RICH_TOK_${idx}@@`;
+  };
+  const trimEnd = (u) => {
+    let tail = '';
+    while (/[.,;:!?)\]]$/.test(u) && !(u.endsWith(')') && u.includes('('))) {
+      tail = u.slice(-1) + tail;
+      u = u.slice(0, -1);
+    }
+    return [u, tail];
+  };
+  working = working.replace(/https?:\/\/(?:(?!&lt;|&gt;|&quot;|&#39;)[^\s<>"'@])+/g, (m) => {
+    const [u, tail] = trimEnd(m);
+    return u.length > 10 ? linkTok(u, u) + tail : m;
+  });
+  working = working.replace(/\b(10\.\d{4,9}\/(?:(?!&lt;|&gt;|&quot;|&#39;)[^\s<>"'@])+)/g, (m) => {
+    const [u, tail] = trimEnd(m);
+    return linkTok(`https://doi.org/${u}`, u) + tail;
+  });
+
   // 2. Style citations [1], [2, 3]
   working = working.replace(/\[(\d+(?:[\s,–-]+\d+)*)\]/g, (_, nums) => {
     const idx = tokens.length;
