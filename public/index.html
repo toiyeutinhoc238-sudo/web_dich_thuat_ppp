@@ -238,6 +238,20 @@
                 <span class="item-title">Song ngữ Markdown (.MD)</span>
                 <span class="item-sub">Bảng đối chiếu chuẩn cho Notion / Obsidian</span>
               </button>
+              <div class="dropdown-divider"></div>
+              <div class="dropdown-label">Sắp chữ chuẩn tạp chí (Typst WASM · Siêu tốc)</div>
+              <button class="dropdown-item" data-export="typst-ieee">
+                <span class="item-title">PDF chuẩn IEEE 2 cột (Typst WASM)</span>
+                <span class="item-sub">Biên dịch vector chuẩn hội nghị IEEE/ACM ngay trên trình duyệt (kèm nguồn .typ)</span>
+              </button>
+              <button class="dropdown-item" data-export="typst-springer">
+                <span class="item-title">PDF chuẩn Springer LNCS (Typst WASM)</span>
+                <span class="item-sub">Sắp chữ bài báo khoa học 1 cột thanh lịch chuẩn tạp chí Springer</span>
+              </button>
+              <button class="dropdown-item" data-export="typst-thesis">
+                <span class="item-title">PDF Luận văn / Báo cáo A4 (Typst WASM)</span>
+                <span class="item-sub">Định dạng lề chuẩn luận văn/báo cáo nghiên cứu 12pt, giãn dòng thoáng</span>
+              </button>
             </div>
           </div>
 
@@ -326,6 +340,45 @@
               <polyline points="22 4 12 14.01 9 11.01" />
             </svg>
             <span id="auditBadgeText">Kiểm tra: 100%</span>
+          </button>
+
+          <label class="reflection-pill" title="Chế độ Dịch Chuyên Sâu (Andrew Ng Reflection: Dịch nháp → AI phản biện thuật ngữ → Hiệu đính bản cuối)">
+            <input type="checkbox" id="reflectionToggle" />
+            <span class="reflection-dot"></span>
+            <span>Phản biện AI</span>
+          </label>
+
+          <button class="btn-tool-pill" id="openChatDrawerBtn" title="Tìm kiếm toàn văn siêu tốc (FlexSearch) & Hỏi đáp với bài báo (Ctrl+K)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+            </svg>
+            <span>Hỏi đáp</span>
+          </button>
+
+          <button class="btn-tool-pill" id="openCiteModalBtn" title="Xuất trích dẫn bài báo này chuẩn APA / IEEE / Chicago / Vancouver / BibTeX">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z" />
+              <path d="M15 21c3 0 7-1 7-8V5c0-1.25-.757-2.017-2-2h-4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2h.75c0 2.25.25 4-2.75 4v3c0 1 0 1 1 1z" />
+            </svg>
+            <span>Trích dẫn</span>
+          </button>
+
+          <button class="btn-tool-pill" id="speechReadBtn" title="Đọc to bản dịch bằng giọng nói (Web Speech API)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+              <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+              <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+            </svg>
+            <span id="speechReadLabel">Đọc to</span>
+          </button>
+
+          <button class="btn-tool-pill" id="offlineTranslateBtn" title="Dịch cục bộ 100% trên trình duyệt bằng AI ONNX (0 tốn quota, bảo mật nội bộ)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="4" y="4" width="16" height="16" rx="2" />
+              <rect x="9" y="9" width="6" height="6" />
+              <path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3" />
+            </svg>
+            <span>AI cục bộ</span>
           </button>
         </div>
 
@@ -553,7 +606,15 @@
               <span class="save-indicator" id="saveIndicator">Đã lưu lịch sử</span>
             </div>
             <div class="pane-tools">
-              <span class="hint-pill hide-md">Bôi đen từ để tra cứu · Nhấp đoạn để sửa</span>
+              <div class="view-mode-switch" id="viewModeSwitch" role="group" aria-label="Chế độ xem song ngữ">
+                <button type="button" class="view-mode-btn active" data-view-mode="split" title="Song ngữ 2 cột đối chiếu">2 cột</button>
+                <button type="button" class="view-mode-btn" data-view-mode="immersive" title="Song ngữ xen kẽ từng đoạn (Immersive Translate)">Xen kẽ</button>
+                <button type="button" class="view-mode-btn" data-view-mode="focus" title="Chỉ hiển thị bản dịch toàn chiều rộng">Chỉ dịch</button>
+              </div>
+              <button type="button" class="btn-diff-toggle hidden" id="toggleDiffBtn" title="Bật/tắt so sánh Diff đỏ/xanh giữa bản AI dịch và bản bạn đã chỉnh sửa">
+                <span>So sánh sửa</span>
+              </button>
+              <span class="hint-pill hide-md">Bôi đen để tra cứu · Nhấp đúp để sửa</span>
               <button class="icon-btn-sm" id="copyTranslationBtn" title="Sao chép toàn bộ bản dịch (Markdown)">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <rect x="9" y="9" width="13" height="13" rx="2" />
@@ -831,6 +892,115 @@
         </div>
       </div>
     </div>
+  </div>
+
+  <!-- =========================================================
+       DRAWER: Full-Text Search (FlexSearch) & Chat with Paper (RAG)
+  ========================================================== -->
+  <aside class="side-drawer hidden" id="chatPaperDrawer" aria-label="Tìm kiếm toàn văn và Hỏi đáp bài báo">
+    <div class="drawer-header">
+      <div>
+        <span class="ai-spark-badge">FlexSearch · RAG AI</span>
+        <h3>Tìm kiếm &amp; Hỏi đáp bài báo</h3>
+        <p class="drawer-sub">Tìm từ khóa dưới 1ms &amp; hỏi AI có trích dẫn đúng số trang</p>
+      </div>
+      <button class="icon-btn" id="closeChatDrawerBtn" aria-label="Đóng">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M18 6 6 18M6 6l12 12" />
+        </svg>
+      </button>
+    </div>
+
+    <div class="drawer-body chat-drawer-body">
+      <!-- Instant Full-Text Search -->
+      <div class="doc-search-box">
+        <div class="doc-search-input-wrap">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="8" />
+            <path d="m21 21-4.3-4.3" />
+          </svg>
+          <input type="text" id="docSearchInput" placeholder="Tìm nhanh trong bài (có/không dấu)..." autocomplete="off" />
+          <span class="doc-search-count" id="docSearchCount"></span>
+        </div>
+        <div class="doc-search-results hidden" id="docSearchResults"></div>
+      </div>
+
+      <!-- Optional Client-Side Transformers.js Semantic Reranker Toggle -->
+      <label class="semantic-rag-row" title="Chạy mô hình Embedding ONNX (all-MiniLM-L6-v2) trực tiếp trên trình duyệt để xếp hạng ngữ nghĩa sâu hơn">
+        <input type="checkbox" id="semanticRagToggle" />
+        <span>Semantic Embedding AI trên trình duyệt (Transformers.js)</span>
+      </label>
+      <div class="semantic-rag-status hidden" id="semanticRagStatus"></div>
+
+      <!-- Quick Starter Prompts -->
+      <div class="chat-quick-prompts" id="chatQuickPrompts">
+        <button type="button" class="quick-prompt-chip" data-prompt="Mục tiêu và đóng góp chính của bài báo này là gì?">Mục tiêu &amp; đóng góp</button>
+        <button type="button" class="quick-prompt-chip" data-prompt="Tóm tắt phương pháp nghiên cứu và kết quả thực nghiệm nổi bật.">Phương pháp &amp; kết quả</button>
+        <button type="button" class="quick-prompt-chip" data-prompt="Những hạn chế và hướng nghiên cứu tiếp theo mà tác giả đề cập là gì?">Hạn chế &amp; hướng mở</button>
+      </div>
+
+      <!-- Chat History -->
+      <div class="chat-messages" id="chatMessages">
+        <div class="chat-empty-hint">
+          Đặt câu hỏi bất kỳ về bài báo đang mở — hệ thống sẽ tìm đúng đoạn liên quan và trả lời kèm số trang <code>[Trang X]</code> có thể nhấp để cuộn tới ngay.
+        </div>
+      </div>
+    </div>
+
+    <div class="drawer-footer">
+      <form class="chat-form" id="chatPaperForm">
+        <input type="text" id="chatQuestionInput" placeholder="Hỏi về bài báo này (VD: Dataset gồm bao nhiêu mẫu?)..." autocomplete="off" required />
+        <button type="submit" class="btn-primary btn-sm" id="chatSendBtn">Gửi</button>
+      </form>
+    </div>
+  </aside>
+
+  <!-- =========================================================
+       MODAL: Citation Generator (APA / IEEE / Chicago / Vancouver / BibTeX)
+  ========================================================== -->
+  <div class="modal-backdrop hidden" id="citationModal" role="dialog" aria-modal="true" aria-labelledby="citationModalTitle">
+    <div class="modal-card citation-modal-card">
+      <div class="modal-header">
+        <div>
+          <h3 id="citationModalTitle">Trích dẫn bài báo này</h3>
+          <p id="citeEnrichStatus">Tự động chuẩn hóa từ siêu dữ liệu bài báo &amp; Crossref DOI</p>
+        </div>
+        <button class="icon-btn" id="closeCitationModalBtn" aria-label="Đóng">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M18 6 6 18M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="cite-tabs" id="citeFormatTabs" role="tablist">
+          <button type="button" class="cite-tab active" data-cite-fmt="apa">APA 7th</button>
+          <button type="button" class="cite-tab" data-cite-fmt="ieee">IEEE</button>
+          <button type="button" class="cite-tab" data-cite-fmt="chicago">Chicago</button>
+          <button type="button" class="cite-tab" data-cite-fmt="vancouver">Vancouver</button>
+          <button type="button" class="cite-tab" data-cite-fmt="bibtex">BibTeX</button>
+        </div>
+        <pre class="cite-output" id="citationOutput"></pre>
+        <div class="cite-modal-actions">
+          <button type="button" class="btn-primary btn-sm" id="copyCitationBtn">Sao chép trích dẫn</button>
+          <button type="button" class="btn-outline btn-sm" id="downloadBibBtn">Tải xuống (.bib)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       FLOATING TOOLTIP: Inline [n] Reference Preview
+  ========================================================== -->
+  <div class="citation-tooltip hidden" id="citationTooltip" role="tooltip">
+    <div class="cite-tooltip-header">
+      <span id="citeTooltipTitle">Tài liệu tham khảo</span>
+      <button type="button" class="icon-btn-xs" id="closeCiteTooltipBtn" aria-label="Đóng">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M18 6 6 18M6 6l12 12" />
+        </svg>
+      </button>
+    </div>
+    <div class="cite-tooltip-body" id="citeTooltipBody"></div>
   </div>
 
   <!-- Toast Notification -->

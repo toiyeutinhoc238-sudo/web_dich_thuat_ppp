@@ -25,6 +25,22 @@ import {
   figureCacheKey,
   composeTranslatedFigure
 } from './figure-translator.js';
+import {
+  expandCitationNumbers,
+  buildReferenceIndex,
+  extractDocumentCitationMeta,
+  enrichCitationFromCrossref,
+  formatAllCitations
+} from './citation-engine.js';
+import { computeWordDiff } from './diff-engine.js';
+import { buildDocSearchIndex, searchDocIndex, retrieveRagPassages } from './paper-search-chat.js';
+import {
+  getOfflineTranslationModel,
+  translateBlocksLocallyInBrowser,
+  getBrowserSemanticReranker,
+  PaperSpeechReader
+} from './browser-ai.js';
+import { exportTypstPublication } from './typst-exporter.js';
 
 const SESSION_EXP_STORAGE_KEY = 'ppp_last_session_exp';
 const DEFAULT_SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
@@ -62,7 +78,15 @@ const state = {
   docLoadingIds: new Set(), // docIds currently lazy-loading full blocks[] from /api/documents/:id
   editingBlockId: null,
   selectedPhrase: '',
-  aiBlockOriginals: new Map() // blockId -> original AI translation before manual edit
+  aiBlockOriginals: new Map(), // blockId -> original AI translation before manual edit
+  viewMode: 'split', // 'split' | 'immersive' | 'focus'
+  showDiff: false,
+  docSearchCache: { key: '', index: null },
+  chatHistoryByDoc: new Map(), // docId -> [{ role, text }]
+  citationFormats: null,
+  activeCiteFormat: 'apa',
+  semanticReranker: null,
+  speechReader: null
 };
 
 // DOM References
@@ -115,10 +139,41 @@ const els = {
   toneSelect: $('toneSelect'),
   openAuditBtn: $('openAuditBtn'),
   auditBadgeText: $('auditBadgeText'),
+  reflectionToggle: $('reflectionToggle'),
+  openChatDrawerBtn: $('openChatDrawerBtn'),
+  openCiteModalBtn: $('openCiteModalBtn'),
+  speechReadBtn: $('speechReadBtn'),
+  speechReadLabel: $('speechReadLabel'),
+  offlineTranslateBtn: $('offlineTranslateBtn'),
+  viewModeSwitch: $('viewModeSwitch'),
+  toggleDiffBtn: $('toggleDiffBtn'),
   auditDrawer: $('auditDrawer'),
   closeAuditDrawerBtn: $('closeAuditDrawerBtn'),
   auditDrawerBody: $('auditDrawerBody'),
   rerunAuditBtn: $('rerunAuditBtn'),
+  chatPaperDrawer: $('chatPaperDrawer'),
+  closeChatDrawerBtn: $('closeChatDrawerBtn'),
+  docSearchInput: $('docSearchInput'),
+  docSearchCount: $('docSearchCount'),
+  docSearchResults: $('docSearchResults'),
+  semanticRagToggle: $('semanticRagToggle'),
+  semanticRagStatus: $('semanticRagStatus'),
+  chatQuickPrompts: $('chatQuickPrompts'),
+  chatMessages: $('chatMessages'),
+  chatPaperForm: $('chatPaperForm'),
+  chatQuestionInput: $('chatQuestionInput'),
+  chatSendBtn: $('chatSendBtn'),
+  citationModal: $('citationModal'),
+  closeCitationModalBtn: $('closeCitationModalBtn'),
+  citeEnrichStatus: $('citeEnrichStatus'),
+  citeFormatTabs: $('citeFormatTabs'),
+  citationOutput: $('citationOutput'),
+  copyCitationBtn: $('copyCitationBtn'),
+  downloadBibBtn: $('downloadBibBtn'),
+  citationTooltip: $('citationTooltip'),
+  citeTooltipTitle: $('citeTooltipTitle'),
+  citeTooltipBody: $('citeTooltipBody'),
+  closeCiteTooltipBtn: $('closeCiteTooltipBtn'),
   syncScrollCheckbox: $('syncScrollCheckbox'),
   translateBtn: $('translateBtn'),
 
@@ -570,17 +625,31 @@ function renderBlockInner(block, side) {
        </div>`
     : '';
 
-  if (block.type === 'reference' && block.refNumber) {
-    return `${actionsHtml}<strong>${escapeHtml(block.refNumber)}</strong> ${renderRichAcademicText(value, state.glossary, isTarget)}`;
-  }
-  if (block.type === 'bullet') {
-    return `${actionsHtml}• ${formatLeadInRichText(value, state.glossary, isTarget)}`;
-  }
-  if (block.type === 'note-line') {
-    return `${actionsHtml}${formatLeadInRichText(value, state.glossary, isTarget)}`;
+  const immersiveSrcHtml =
+    isTarget &&
+    state.viewMode === 'immersive' &&
+    typeof block.source === 'string' &&
+    block.source.trim() &&
+    block.source.trim() !== String(value || '').trim()
+      ? `<div class="immersive-src-line">${escapeHtml(block.source)}</div>`
+      : '';
+
+  if (isTarget && state.showDiff && block.edited && state.aiBlockOriginals.has(block.id)) {
+    const diff = computeWordDiff(state.aiBlockOriginals.get(block.id), value);
+    return `${actionsHtml}${immersiveSrcHtml}<div class="diff-block-view">${diff.html}</div>`;
   }
 
-  return `${actionsHtml}${renderRichAcademicText(value, state.glossary, isTarget)}`;
+  if (block.type === 'reference' && block.refNumber) {
+    return `${actionsHtml}${immersiveSrcHtml}<strong>${escapeHtml(block.refNumber)}</strong> ${renderRichAcademicText(value, state.glossary, isTarget)}`;
+  }
+  if (block.type === 'bullet') {
+    return `${actionsHtml}${immersiveSrcHtml}• ${formatLeadInRichText(value, state.glossary, isTarget)}`;
+  }
+  if (block.type === 'note-line') {
+    return `${actionsHtml}${immersiveSrcHtml}${formatLeadInRichText(value, state.glossary, isTarget)}`;
+  }
+
+  return `${actionsHtml}${immersiveSrcHtml}${renderRichAcademicText(value, state.glossary, isTarget)}`;
 }
 
 function attachBlockInteractions(el, block, side) {
@@ -811,7 +880,10 @@ function closeActiveDocument() {
   els.summaryDrawer?.classList.add('hidden');
   els.glossaryDrawer?.classList.add('hidden');
   els.auditDrawer?.classList.add('hidden');
+  els.chatPaperDrawer?.classList.add('hidden');
+  els.citationTooltip?.classList.add('hidden');
   els.selectionPopover?.classList.add('hidden');
+  state.speechReader?.stop();
   renderHistory();
   renderWorkspacePanes();
   showToast('Đã đóng tài liệu đang mở (file vẫn được lưu trong Lịch sử bản dịch)');
@@ -909,6 +981,10 @@ function renderWorkspacePanes() {
   els.sourceStats.textContent = `${words.toLocaleString('vi-VN')} từ · ${chars.toLocaleString('vi-VN')} ký tự`;
 
   // Check if this document is a PDF — Left Pane ALWAYS preserves the original PDF file!
+  els.workspace.classList.toggle('view-mode-focus', state.viewMode === 'focus');
+  els.workspace.classList.toggle('view-mode-immersive', state.viewMode === 'immersive');
+  updateDiffToggleVisibility();
+
   const pdfDoc = isPdfDoc(doc);
   const visualPages = state.pdfVisualCache.get(doc.id);
   const hasVisual = Boolean(visualPages && visualPages.length > 0);
@@ -916,7 +992,7 @@ function renderWorkspacePanes() {
   els.pdfVisualModeBtn.classList.toggle('active', state.pdfViewMode === 'visual');
   els.pdfTextModeBtn.classList.toggle('active', state.pdfViewMode === 'text');
 
-  if (pdfDoc && state.pdfViewMode === 'visual') {
+  if (pdfDoc && state.pdfViewMode === 'visual' && state.viewMode !== 'immersive') {
     if (hasVisual) {
       renderVisualPdfPanes(doc, visualPages);
       refreshQualityAuditBadge();
@@ -1180,6 +1256,10 @@ function buildPaperBlockInnerHtml(block, glossary = [], highlightGlossary = true
   }
   if (block.type === 'copyright') {
     return `<div class="paper-copyright">${renderRichAcademicText(val, glossary, false)}</div>`;
+  }
+  if (state.showDiff && block.edited && state.aiBlockOriginals.has(block.id)) {
+    const diff = computeWordDiff(state.aiBlockOriginals.get(block.id), val);
+    return `<p class="paper-paragraph">${diff.html}</p>`;
   }
   const indented = block.pdfLayout?.hasIndent ? 'indented' : '';
   return `<p class="paper-paragraph ${indented}">${renderRichAcademicText(val, glossary, highlightGlossary)}</p>`;
@@ -2307,9 +2387,14 @@ async function translateScannedPdf(file, pdfData) {
 }
 
 async function translateBlocksProgressively(blocks, options, onProgress = null) {
+  // Always honor the Reflection (Andrew Ng 3-step self-critique) toggle unless explicitly overridden
+  options = { reflection: Boolean(els.reflectionToggle?.checked), ...options };
   // Daily limit per account (5 translation runs/day): consumed once per translation job; throws a clear 429 message when exhausted
   const quota = await api.beginTranslationRun();
-  showToast(`Lượt dịch hôm nay: ${quota.used}/${quota.limit} (còn ${quota.remaining})`, 3800);
+  showToast(
+    `Lượt dịch hôm nay: ${quota.used}/${quota.limit} (còn ${quota.remaining})${options.reflection ? ' · Chế độ Phản biện AI' : ''}`,
+    3800
+  );
   const MAX_BLOCKS_PER_REQ = 18;
   const MAX_CHARS_PER_REQ = 6500;
   // Equations and damaged paragraphs are re-read from their pictures first, so the text below is translated from the repaired source
@@ -2646,7 +2731,16 @@ async function translateActiveDocument(forceRetranslateFromSource = true) {
     }
     showToast('Đã hoàn tất dịch toàn bộ tài liệu & bảo toàn định dạng');
   } catch (err) {
-    showToast(`Lỗi dịch: ${err.message}`);
+    if (err?.status === 429 && err?.code === 'DAILY_LIMIT') {
+      showActionToast(
+        `${err.message}`,
+        'Dịch cục bộ (0 quota)',
+        () => runOfflineBrowserTranslation(),
+        9000
+      );
+    } else {
+      showToast(`Lỗi dịch: ${err.message}`);
+    }
   } finally {
     els.translateBtn.disabled = false;
   }
@@ -3437,6 +3531,24 @@ async function handleExport(format) {
   if (!state.activeDoc) return;
   els.exportDropdown.classList.remove('open');
 
+  if (format === 'typst-ieee' || format === 'typst-springer' || format === 'typst-thesis') {
+    const tpl = format.replace('typst-', '');
+    showToast(`Đang sắp chữ bài báo chuẩn ${tpl.toUpperCase()} bằng Typst WASM...`, 4000);
+    try {
+      const out = await exportTypstPublication(state.activeDoc, tpl, (msg) => showToast(msg, 3000));
+      triggerDownload(out.filename, out.blob);
+      showToast(
+        out.mode === 'pdf'
+          ? `Đã xuất PDF chuẩn ${tpl.toUpperCase()} (${out.filename}) bằng Typst WASM!`
+          : `Đã tải mã nguồn Typst chuẩn ${tpl.toUpperCase()} (${out.filename}) — mở trực tiếp tại typst.app`,
+        5000
+      );
+    } catch (err) {
+      showToast(`Lỗi xuất Typst: ${err.message}`, 4500);
+    }
+    return;
+  }
+
   if (format === 'pdf-inplace' || format === 'pdf-bilingual-inplace') {
     const isBilingual = format === 'pdf-bilingual-inplace';
     showToast(
@@ -3574,9 +3686,20 @@ function setInputMode(mode) {
 }
 
 function selectDocument(doc) {
+  state.speechReader?.stop();
+  els.citationTooltip?.classList.add('hidden');
   state.activeDoc = doc;
   state.editingBlockId = null;
+  state.showDiff = false;
   state.aiBlockOriginals.clear();
+  state.docSearchCache = { key: '', index: null };
+  if (els.docSearchInput) els.docSearchInput.value = '';
+  if (els.docSearchResults) {
+    els.docSearchResults.innerHTML = '';
+    els.docSearchResults.classList.add('hidden');
+  }
+  if (els.docSearchCount) els.docSearchCount.textContent = '';
+  renderChatHistory();
   if (isPdfDoc(doc)) state.pdfViewMode = 'visual';
   setInputMode('document');
   renderHistory();
@@ -4527,12 +4650,489 @@ function setupHero3dInteractions() {
   }
 }
 
+/* ==========================================================================
+   4-PILLAR CONTROLLERS:
+   1. Reflection & Offline Browser NMT (Transformers.js ONNX, 0 quota)
+   2. Interactive Citations ([n] Hover/Click Tooltip + APA/IEEE/BibTeX Modal)
+   3. Sub-ms Full-Text Search (FlexSearch/BM25) + Chat with Paper (RAG + ONNX Rerank)
+   4. 3-Mode Bilingual View Switch, Word-Level Revision Diff & Read-Aloud TTS
+   ========================================================================== */
+function showActionToast(msg, btnLabel, onClick, duration = 7000) {
+  const el = document.createElement('div');
+  el.className = 'toast';
+  const span = document.createElement('span');
+  span.textContent = msg;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'toast-action-btn';
+  btn.textContent = btnLabel;
+  btn.addEventListener('click', () => {
+    el.remove();
+    onClick?.();
+  });
+  el.append(span, btn);
+  els.toastContainer.appendChild(el);
+  setTimeout(() => {
+    if (!el.isConnected) return;
+    el.style.opacity = '0';
+    el.style.transition = 'opacity 0.2s';
+    setTimeout(() => el.remove(), 220);
+  }, duration);
+}
+
+function updateDiffToggleVisibility() {
+  if (!els.toggleDiffBtn) return;
+  const doc = state.activeDoc;
+  const hasEditedDiff = Boolean(
+    doc && (doc.blocks || []).some((b) => b.edited && state.aiBlockOriginals.has(b.id))
+  );
+  els.toggleDiffBtn.classList.toggle('hidden', !hasEditedDiff);
+  els.toggleDiffBtn.classList.toggle('active', hasEditedDiff && state.showDiff);
+  if (!hasEditedDiff && state.showDiff) state.showDiff = false;
+}
+
+function getActiveDocSearchIndex() {
+  const doc = state.activeDoc;
+  if (!doc || !Array.isArray(doc.blocks)) return null;
+  const key = `${doc.id}:${doc.blocks.length}:${doc.updatedAt || ''}`;
+  if (state.docSearchCache.key === key && state.docSearchCache.index) {
+    return state.docSearchCache.index;
+  }
+  const idx = buildDocSearchIndex(doc);
+  state.docSearchCache = { key, index: idx };
+  return idx;
+}
+
+function scrollToBlockOrPage(blockId, pageNum = null) {
+  let targetEl = null;
+  if (blockId) {
+    targetEl =
+      els.targetPane.querySelector(`.paper-block[data-block-id="${blockId}"], .doc-block[data-block-id="${blockId}"]`) ||
+      els.sourcePane.querySelector(`.doc-block[data-block-id="${blockId}"]`);
+  }
+  if (!targetEl && pageNum) {
+    targetEl =
+      els.targetPane.querySelector(`.paper-mirror-sheet[data-page-num="${pageNum}"]`) ||
+      els.sourcePane.querySelector(`.pdf-page-sheet[data-page-num="${pageNum}"]`);
+  }
+  if (targetEl) {
+    targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    targetEl.classList.add('paired-hover');
+    setTimeout(() => targetEl.classList.remove('paired-hover'), 1600);
+  }
+}
+
+async function runOfflineBrowserTranslation() {
+  if (!state.activeDoc) {
+    showToast('Vui lòng mở một tài liệu trước khi dịch cục bộ.');
+    return;
+  }
+  if (!isDocumentBodyLoaded(state.activeDoc)) await ensureDocumentLoaded(state.activeDoc);
+  const srcLang = els.sourceLangSelect.value || state.activeDoc.sourceLang || 'en';
+  const tgtLang = els.targetLangSelect.value || state.activeDoc.targetLang || 'vi';
+  const modelId = getOfflineTranslationModel(srcLang, tgtLang);
+  if (!modelId) {
+    showToast(`AI cục bộ hiện hỗ trợ Anh ↔ Việt/Trung/Pháp/Đức/Nhật/Tây Ban Nha/Nga (chưa có cặp ${srcLang.toUpperCase()}→${tgtLang.toUpperCase()}).`, 4800);
+    return;
+  }
+
+  try {
+    if (els.offlineTranslateBtn) els.offlineTranslateBtn.disabled = true;
+    await runHeavyLoader(
+      'Dịch ngoại tuyến 100% trên trình duyệt (ONNX AI)',
+      '0 tốn quota API · Bảo mật dữ liệu trên máy của bạn',
+      async () => {
+        const translated = await translateBlocksLocallyInBrowser(state.activeDoc.blocks, {
+          sourceLang: srcLang,
+          targetLang: tgtLang,
+          onProgress: (done, total, msg) => {
+            const pct = total > 0 ? Math.min(96, Math.round(12 + (done / total) * 84)) : 20;
+            els.loaderProgressBar.style.width = `${pct}%`;
+            if (msg) els.loaderSubtitle.textContent = msg;
+          }
+        });
+        state.activeDoc.sourceLang = srcLang;
+        state.activeDoc.targetLang = tgtLang;
+        state.activeDoc.blocks = translated;
+        state.aiBlockOriginals.clear();
+        await persistActiveDocument();
+        renderWorkspacePanes();
+      }
+    );
+    showToast('Đã hoàn tất dịch cục bộ trên trình duyệt (0 tốn lượt dịch)!', 4200);
+  } catch (err) {
+    showToast(`Không thể chạy AI cục bộ: ${err.message}`, 5200);
+  } finally {
+    if (els.offlineTranslateBtn) els.offlineTranslateBtn.disabled = false;
+  }
+}
+
+function renderChatHistory() {
+  if (!els.chatMessages) return;
+  const docId = state.activeDoc?.id || '';
+  const history = state.chatHistoryByDoc.get(docId) || [];
+  if (!history.length) {
+    els.chatMessages.innerHTML = `<div class="chat-empty-hint">Đặt câu hỏi bất kỳ về bài báo đang mở — hệ thống sẽ tìm đúng đoạn liên quan và trả lời kèm số trang <code>[Trang X]</code> có thể nhấp để cuộn tới ngay.</div>`;
+    return;
+  }
+  els.chatMessages.innerHTML = '';
+  for (const m of history) {
+    const div = document.createElement('div');
+    div.className = `chat-bubble ${m.role === 'user' ? 'chat-bubble-user' : 'chat-bubble-ai'}`;
+    if (m.role === 'user') {
+      div.textContent = m.text;
+    } else {
+      const safe = escapeHtml(m.text).replace(
+        /\[Trang\s+(\d+)\]/gi,
+        '<button type="button" class="chat-page-jump" data-jump-page="$1">[Trang $1]</button>'
+      );
+      div.innerHTML = safe;
+    }
+    els.chatMessages.appendChild(div);
+  }
+  els.chatMessages.scrollTop = els.chatMessages.scrollHeight;
+}
+
+async function askPaperQuestion(rawQuestion) {
+  const question = String(rawQuestion || '').trim();
+  if (!question) return;
+  if (!state.activeDoc) {
+    showToast('Vui lòng mở một bài báo trước khi hỏi đáp.');
+    return;
+  }
+  if (!requireAuth('hỏi đáp AI với bài báo')) return;
+  if (!isDocumentBodyLoaded(state.activeDoc)) await ensureDocumentLoaded(state.activeDoc);
+
+  const docId = state.activeDoc.id;
+  const history = state.chatHistoryByDoc.get(docId) || [];
+  history.push({ role: 'user', text: question });
+  history.push({ role: 'ai', text: 'Đang tra cứu các đoạn liên quan trong bài báo...' });
+  state.chatHistoryByDoc.set(docId, history);
+  renderChatHistory();
+
+  try {
+    if (els.chatSendBtn) els.chatSendBtn.disabled = true;
+    const index = getActiveDocSearchIndex();
+    let reranker = null;
+    if (els.semanticRagToggle?.checked) {
+      try {
+        if (els.semanticRagStatus) els.semanticRagStatus.classList.remove('hidden');
+        reranker = state.semanticReranker || await getBrowserSemanticReranker((st) => {
+          if (els.semanticRagStatus) els.semanticRagStatus.textContent = st;
+        });
+        state.semanticReranker = reranker;
+      } catch (err) {
+        if (els.semanticRagStatus) els.semanticRagStatus.textContent = 'Đang dùng BM25 tốc độ cao (không nạp được ONNX).';
+      }
+    }
+    const passages = await retrieveRagPassages(index, question, { semanticReranker: reranker, topK: 8 });
+    const res = await api.chatPaper({
+      question,
+      passages,
+      docMeta: {
+        title: state.activeDoc.title,
+        domain: state.activeDoc.domain,
+        targetLang: state.activeDoc.targetLang
+      }
+    });
+    history[history.length - 1] = {
+      role: 'ai',
+      text: res?.answer || 'Không có câu trả lời cho câu hỏi này.'
+    };
+  } catch (err) {
+    history[history.length - 1] = {
+      role: 'ai',
+      text: `Không thể trả lời lúc này: ${err.message}`
+    };
+  } finally {
+    if (els.chatSendBtn) els.chatSendBtn.disabled = false;
+    renderChatHistory();
+  }
+}
+
+async function openCitationModal() {
+  if (!state.activeDoc) {
+    showToast('Vui lòng mở một bài báo để trích dẫn.');
+    return;
+  }
+  if (!isDocumentBodyLoaded(state.activeDoc)) await ensureDocumentLoaded(state.activeDoc);
+
+  const baseMeta = extractDocumentCitationMeta(state.activeDoc);
+  state.citationFormats = formatAllCitations(baseMeta);
+  state.activeCiteFormat = 'apa';
+
+  const renderCiteTab = () => {
+    if (!els.citationOutput || !state.citationFormats) return;
+    els.citationOutput.textContent = state.citationFormats[state.activeCiteFormat] || '';
+    els.citeFormatTabs?.querySelectorAll('.cite-tab').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.citeFmt === state.activeCiteFormat);
+    });
+  };
+
+  renderCiteTab();
+  if (els.citeEnrichStatus) {
+    els.citeEnrichStatus.textContent = baseMeta.doi
+      ? `Phát hiện DOI ${baseMeta.doi} — đang chuẩn hóa thêm dữ liệu từ Crossref...`
+      : 'Trích xuất trực tiếp từ siêu dữ liệu tiêu đề, tác giả và tạp chí của bài báo';
+  }
+  els.citationModal?.classList.remove('hidden');
+
+  if (baseMeta.doi) {
+    const enriched = await enrichCitationFromCrossref(baseMeta);
+    state.citationFormats = formatAllCitations(enriched);
+    renderCiteTab();
+    if (els.citeEnrichStatus) {
+      els.citeEnrichStatus.textContent = `Đã chuẩn hóa tự động từ Crossref (DOI: ${enriched.doi})`;
+    }
+  }
+}
+
+function showInlineCitationTooltip(pillEl) {
+  if (!pillEl || !state.activeDoc || !els.citationTooltip) return;
+  const nums = expandCitationNumbers(pillEl.textContent);
+  if (!nums.length) return;
+  const { byNum } = buildReferenceIndex(state.activeDoc);
+  const matched = nums.map((n) => ({ num: n, entry: byNum.get(n) || null }));
+
+  els.citeTooltipTitle.textContent = `Trích dẫn ${pillEl.textContent.trim()}`;
+  els.citeTooltipBody.innerHTML = '';
+
+  let foundAny = false;
+  for (const item of matched) {
+    const row = document.createElement('div');
+    row.className = 'cite-tooltip-item';
+    if (item.entry) {
+      foundAny = true;
+      const textDiv = document.createElement('div');
+      textDiv.textContent = `[${item.num}] ${item.entry.translated || item.entry.source}`;
+      const jumpBtn = document.createElement('button');
+      jumpBtn.type = 'button';
+      jumpBtn.className = 'cite-tooltip-jump';
+      jumpBtn.textContent = item.entry.page ? `Cuộn tới TLTK (Trang ${item.entry.page})` : 'Cuộn tới TLTK';
+      jumpBtn.addEventListener('click', () => {
+        els.citationTooltip.classList.add('hidden');
+        scrollToBlockOrPage(item.entry.blockId, item.entry.page);
+      });
+      row.append(textDiv, jumpBtn);
+    } else {
+      row.textContent = `[${item.num}] Không tìm thấy mục tương ứng trong danh sách Tài liệu tham khảo.`;
+    }
+    els.citeTooltipBody.appendChild(row);
+  }
+
+  if (!foundAny && byNum.size === 0) {
+    els.citeTooltipBody.innerHTML = `<div class="cite-tooltip-item">Bài báo này chưa có mục Tài liệu tham khảo được đánh số [1]..[n].</div>`;
+  }
+
+  const rect = pillEl.getBoundingClientRect();
+  els.citationTooltip.classList.remove('hidden');
+  const tipW = els.citationTooltip.offsetWidth || 360;
+  const tipH = els.citationTooltip.offsetHeight || 160;
+  const left = Math.max(12, Math.min(window.innerWidth - tipW - 12, rect.left + rect.width / 2 - tipW / 2));
+  const top = rect.top > tipH + 18 ? rect.top - tipH - 10 : Math.min(window.innerHeight - tipH - 12, rect.bottom + 10);
+  els.citationTooltip.style.left = `${left}px`;
+  els.citationTooltip.style.top = `${top}px`;
+}
+
+function bindFourPillarEvents() {
+  // 1. 3-Mode Bilingual View Switch (2 cột / Xen kẽ / Chỉ dịch)
+  els.viewModeSwitch?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-view-mode]');
+    if (!btn) return;
+    const mode = btn.dataset.viewMode;
+    if (!mode || mode === state.viewMode) return;
+    state.viewMode = mode;
+    els.viewModeSwitch.querySelectorAll('.view-mode-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.viewMode === mode);
+    });
+    renderWorkspacePanes();
+  });
+
+  // 2. Word-level Revision Diff Toggle
+  els.toggleDiffBtn?.addEventListener('click', () => {
+    state.showDiff = !state.showDiff;
+    renderWorkspacePanes();
+  });
+
+  // 3. Offline Browser AI Translation (Transformers.js ONNX, 0 quota)
+  els.offlineTranslateBtn?.addEventListener('click', () => {
+    runOfflineBrowserTranslation();
+  });
+
+  // 4. Read-Aloud TTS (Web Speech API)
+  state.speechReader = new PaperSpeechReader({
+    onBlockHighlight: (blockId) => {
+      document.querySelectorAll('.speech-speaking-block').forEach((n) => n.classList.remove('speech-speaking-block'));
+      if (!blockId) return;
+      const el = els.targetPane.querySelector(`.paper-block[data-block-id="${blockId}"], .doc-block[data-block-id="${blockId}"]`);
+      if (el) {
+        el.classList.add('speech-speaking-block');
+        el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    },
+    onStateChange: (speaking, current, total) => {
+      els.speechReadBtn?.classList.toggle('is-active', speaking);
+      if (els.speechReadLabel) {
+        els.speechReadLabel.textContent = speaking ? `Dừng (${current}/${total})` : 'Đọc to';
+      }
+    }
+  });
+
+  els.speechReadBtn?.addEventListener('click', () => {
+    if (!state.speechReader?.isSupported()) {
+      showToast('Trình duyệt hiện tại không hỗ trợ đọc giọng nói (Web Speech API).');
+      return;
+    }
+    if (state.speechReader.speaking) {
+      state.speechReader.stop();
+      return;
+    }
+    if (!state.activeDoc) {
+      showToast('Vui lòng mở một tài liệu trước khi bật Đọc to.');
+      return;
+    }
+    const ok = state.speechReader.start(state.activeDoc, state.activeDoc.targetLang || els.targetLangSelect.value || 'vi');
+    if (!ok) showToast('Không có đoạn văn bản phù hợp để đọc to.');
+  });
+
+  // 5. Chat with Paper & Sub-ms Full-Text Search Drawer (+ Ctrl+K shortcut)
+  const openChatDrawer = () => {
+    if (!state.activeDoc) {
+      showToast('Vui lòng mở một bài báo để tìm kiếm & hỏi đáp.');
+      return;
+    }
+    els.summaryDrawer?.classList.add('hidden');
+    els.glossaryDrawer?.classList.add('hidden');
+    els.auditDrawer?.classList.add('hidden');
+    els.chatPaperDrawer?.classList.remove('hidden');
+    renderChatHistory();
+    setTimeout(() => els.docSearchInput?.focus(), 60);
+  };
+  els.openChatDrawerBtn?.addEventListener('click', openChatDrawer);
+  els.closeChatDrawerBtn?.addEventListener('click', () => els.chatPaperDrawer?.classList.add('hidden'));
+
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      if (state.activeDoc) {
+        e.preventDefault();
+        openChatDrawer();
+      }
+    } else if (e.key === 'Escape') {
+      els.citationTooltip?.classList.add('hidden');
+      els.citationModal?.classList.add('hidden');
+    }
+  });
+
+  els.docSearchInput?.addEventListener('input', () => {
+    const q = els.docSearchInput.value.trim();
+    if (!q) {
+      els.docSearchResults?.classList.add('hidden');
+      if (els.docSearchCount) els.docSearchCount.textContent = '';
+      return;
+    }
+    const t0 = performance.now();
+    const index = getActiveDocSearchIndex();
+    const hits = searchDocIndex(index, q, 14);
+    const ms = Math.max(0.1, performance.now() - t0).toFixed(1);
+    if (els.docSearchCount) els.docSearchCount.textContent = `${hits.length} kết quả · ${ms}ms`;
+    if (!els.docSearchResults) return;
+    els.docSearchResults.innerHTML = '';
+    if (!hits.length) {
+      els.docSearchResults.innerHTML = `<div class="doc-search-hit" style="color:var(--text-muted);cursor:default;">Không tìm thấy đoạn chứa "${escapeHtml(q)}"</div>`;
+    } else {
+      for (const h of hits) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'doc-search-hit';
+        const snippet = h.trg.length > 150 ? `${h.trg.slice(0, 150)}…` : h.trg;
+        btn.innerHTML = `<span class="doc-search-hit-page">Trang ${h.page}</span>${escapeHtml(snippet)}`;
+        btn.addEventListener('click', () => scrollToBlockOrPage(h.blockId, h.page));
+        els.docSearchResults.appendChild(btn);
+      }
+    }
+    els.docSearchResults.classList.remove('hidden');
+  });
+
+  els.chatQuickPrompts?.addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-prompt]');
+    if (!chip) return;
+    askPaperQuestion(chip.dataset.prompt);
+  });
+
+  els.chatPaperForm?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const q = els.chatQuestionInput?.value.trim();
+    if (!q) return;
+    els.chatQuestionInput.value = '';
+    askPaperQuestion(q);
+  });
+
+  els.chatMessages?.addEventListener('click', (e) => {
+    const jump = e.target.closest('[data-jump-page]');
+    if (!jump) return;
+    const pageNum = Number(jump.dataset.jumpPage);
+    if (pageNum > 0) scrollToBlockOrPage(null, pageNum);
+  });
+
+  // 6. Citation Generator Modal (APA / IEEE / Chicago / Vancouver / BibTeX)
+  els.openCiteModalBtn?.addEventListener('click', openCitationModal);
+  els.closeCitationModalBtn?.addEventListener('click', () => els.citationModal?.classList.add('hidden'));
+  els.citationModal?.addEventListener('click', (e) => {
+    if (e.target === els.citationModal) els.citationModal.classList.add('hidden');
+  });
+  els.citeFormatTabs?.addEventListener('click', (e) => {
+    const tab = e.target.closest('[data-cite-fmt]');
+    if (!tab || !state.citationFormats) return;
+    state.activeCiteFormat = tab.dataset.citeFmt;
+    els.citationOutput.textContent = state.citationFormats[state.activeCiteFormat] || '';
+    els.citeFormatTabs.querySelectorAll('.cite-tab').forEach((b) => {
+      b.classList.toggle('active', b.dataset.citeFmt === state.activeCiteFormat);
+    });
+  });
+  els.copyCitationBtn?.addEventListener('click', async () => {
+    const text = els.citationOutput?.textContent || '';
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast(`Đã sao chép trích dẫn chuẩn ${state.activeCiteFormat.toUpperCase()}`);
+    } catch {
+      showToast('Không thể sao chép tự động — vui lòng bôi đen & Ctrl+C.');
+    }
+  });
+  els.downloadBibBtn?.addEventListener('click', () => {
+    const bib = state.citationFormats?.bibtex || '';
+    if (!bib) return;
+    const base = String(state.activeDoc?.title || 'citation').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 48);
+    triggerDownload(`${base}.bib`, bib, 'application/x-bibtex;charset=utf-8');
+    showToast(`Đã tải xuống ${base}.bib`);
+  });
+
+  // 7. Interactive Inline [n] Citation Tooltip (click or hover on .cite-pill)
+  const handleCiteEvent = (e) => {
+    const pill = e.target.closest('.cite-pill');
+    if (pill) {
+      e.stopPropagation();
+      showInlineCitationTooltip(pill);
+    }
+  };
+  els.targetPane?.addEventListener('click', handleCiteEvent);
+  els.sourcePane?.addEventListener('click', handleCiteEvent);
+  els.closeCiteTooltipBtn?.addEventListener('click', () => els.citationTooltip?.classList.add('hidden'));
+  document.addEventListener('click', (e) => {
+    if (!els.citationTooltip || els.citationTooltip.classList.contains('hidden')) return;
+    if (!e.target.closest('#citationTooltip') && !e.target.closest('.cite-pill')) {
+      els.citationTooltip.classList.add('hidden');
+    }
+  });
+}
+
 async function init() {
   populate19Languages();
   populateAcademicDomains();
   bindEvents();
   bindAuditEvents();
   bindAuthEvents();
+  bindFourPillarEvents();
   setupHero3dInteractions();
   setupSyncScroll();
   setupSplitResizer();

@@ -49,7 +49,7 @@ const { downloadPdf } = require('./lib/pdf-proxy');
 const { fetchArxivSource } = require('./lib/arxiv-source');
 let sourceDownloads = 0;
 let pdfDownloads = 0;
-const { translateBlocks, extractNames, generateAcademicSummary, explainAcademicTerm, ocrFigureImage, ocrPageImage, transcribeMathImages, isServerQuotaBlocked } = require('./lib/translator');
+const { translateBlocks, extractNames, generateAcademicSummary, explainAcademicTerm, answerPaperQuestion, ocrFigureImage, ocrPageImage, transcribeMathImages, isServerQuotaBlocked } = require('./lib/translator');
 
 // The one and only administrator account (override with ADMIN_EMAIL; matched against the Google-verified e-mail)
 const ADMIN_EMAIL = String(process.env.ADMIN_EMAIL || 'phanphiphu04@gmail.com').trim().toLowerCase();
@@ -607,6 +607,7 @@ async function handleApi(req, res, pathname) {
       domain: body.domain || 'general',
       tone: body.tone || 'formal',
       glossary,
+      reflection: Boolean(body.reflection),
       forceRetranslateFromSource: Boolean(body.forceRetranslateFromSource)
     });
     return sendJson(res, 200, result);
@@ -837,6 +838,17 @@ async function handleApi(req, res, pathname) {
     } finally {
       sourceDownloads--;
     }
+  }
+
+  // POST /api/chat-paper -> Grounded RAG Q&A over retrieved paper passages with [Trang X] citations
+  if (method === 'POST' && pathname === '/api/chat-paper') {
+    const rl = checkRateLimit('chat-paper', String(userId), 40, 15 * 60 * 1000);
+    if (!rl.ok) {
+      return sendJson(res, 429, { error: 'Bạn đặt quá nhiều câu hỏi liên tiếp. Vui lòng thử lại sau ít phút.', code: 'RATE_LIMITED' }, { 'Retry-After': String(rl.retryAfterSec) });
+    }
+    const body = await readRequestBody(req);
+    const out = await answerPaperQuestion(body.question || '', body.passages || [], body.docMeta || {});
+    return sendJson(res, 200, out);
   }
 
   // POST /api/explain-term -> Explain highlighted term

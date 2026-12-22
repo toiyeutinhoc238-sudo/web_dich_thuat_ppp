@@ -398,6 +398,18 @@ export const api = {
           () => localEngine.summarizeDocument(doc)
         ),
 
+  chatPaper: ({ question, passages, docMeta }) =>
+    withFallback(
+      () => requestJson('/api/chat-paper', { method: 'POST', body: JSON.stringify({ question, passages, docMeta }) }),
+      async () => {
+        const top = (passages || []).slice(0, 3);
+        const answer = top.length
+          ? `Các đoạn liên quan nhất trong bài báo:\n\n${top.map((p) => `• [Trang ${p.page || 1}] ${String(p.text || '').slice(0, 320)}`).join('\n\n')}`
+          : 'Không tìm thấy đoạn văn phù hợp trong bài báo.';
+        return { answer, engine: 'local-extractive', citedPages: [...new Set(top.map((p) => Number(p.page) || 1))] };
+      }
+    ),
+
   /**
    * Dictionary / Wikipedia entry through the server (its MongoDB cache is shared by all users and spares each browser the rate limits).
    * Returns the entry, or undefined when the server cannot answer (static hosting, signed out, offline, nothing found there):
