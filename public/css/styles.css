@@ -2680,7 +2680,7 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
   border-radius: 99px;
   margin-bottom: 5px;
 }
-.drawer-body { flex: 1; overflow-y: auto; padding: 18px 22px; }
+.drawer-body { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 18px 22px; }
 .drawer-footer { padding: 14px 22px; border-top: 1px solid var(--border); background: var(--bg-surface-subtle); }
 
 /* AI Summary & Audit Cards */
@@ -2754,7 +2754,10 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
   gap: 10px;
 }
 .form-row { display: flex; flex-direction: column; gap: 4px; }
-.form-row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.form-row-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.form-row-2 > .form-row, .form-row > input, .form-row > select { min-width: 0; }
+.form-row select, .form-row input { width: 100%; box-sizing: border-box; text-overflow: ellipsis; }
+@media (max-width: 460px) { .form-row-2 { grid-template-columns: minmax(0, 1fr); } }
 .form-row label { font-size: 11.5px; font-weight: 600; color: var(--text-secondary); }
 .form-row input, .form-row select {
   padding: 8px 10px;
