@@ -1720,6 +1720,7 @@ function setupSelectionTermLookup() {
               .map((e) => `<div class="popover-dict-pos"><em>${escapeHtml(e.pos)}</em> ${escapeHtml(e.defs.map((x) => clip2(x, 140)).join('; '))}</div>`)
               .join('') +
             (d.entries[0]?.example ? `<div class="popover-dict-ex">“${escapeHtml(clip2(d.entries[0].example, 140))}”</div>` : '') +
+            (!d.entries[0]?.example && d.examples?.length ? d.examples.map((x) => `<div class="popover-dict-ex">“${escapeHtml(clip2(x.text, 140))}”<br><span class="popover-dict-extr">${escapeHtml(clip2(x.translation, 140))}</span></div>`).join('') : '') +
             (d.translations.length ? `<div class="popover-dict-tr">→ ${escapeHtml(d.translations.join(', '))}</div>` : '') +
             (d.synonyms.length ? `<div class="popover-dict-syn">≈ ${escapeHtml(d.synonyms.join(', '))}</div>` : '') +
             `<a class="popover-dict-src" href="${escapeHtml(d.url)}" target="_blank" rel="noopener noreferrer">Wiktionary ↗</a>`;

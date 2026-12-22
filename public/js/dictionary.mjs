@@ -5,7 +5,7 @@
  * Best effort: any failure or timeout just returns null and the popover shows its other sections.
  */
 import { cget, cset } from './lookup-cache.mjs';
-import { offlineTranslations } from './wordlist.mjs';
+import { offlineTranslations, offlineExamples } from './wordlist.mjs';
 const ISO3 = { zh: 'cmn' }; // freedictionaryapi uses ISO 639-3 for Chinese
 
 async function getJson(url, ms = 6000) {
@@ -98,6 +98,7 @@ export async function lookupWord(word, sourceLang = 'en', targetLang = 'vi', { r
   // the online dictionaries know no (or no Vietnamese) translation: fall back to the bundled word list
   if (!out.translations.length) out.translations = await offlineTranslations(w, sl, tl);
   if (out.translations.length && !out.offlineList && !trs.size) out.offlineList = true;
+  if (!out.entries.some((x) => x.example)) out.examples = await offlineExamples(w, sl, tl);
 
   if (!out.entries.length && !out.translations.length) {
     // a definite "not a word" is remembered; a network failure is not

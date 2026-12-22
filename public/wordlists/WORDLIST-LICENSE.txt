@@ -6,3 +6,7 @@ CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/) and GFDL; the wor
 you may share and adapt them if you credit Wiktionary contributors and keep the same licence.
 
 Rebuild with scripts/build-wordlist.js (instructions at the top of that file).
+
+examples-en-vi.json
+English-Vietnamese sentence pairs from Tatoeba (https://tatoeba.org), licensed CC BY 2.0 FR
+(https://creativecommons.org/licenses/by/2.0/fr/) - credit: Tatoeba contributors. Rebuild with scripts/build-examples.js.

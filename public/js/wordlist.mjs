@@ -35,3 +35,37 @@ export async function offlineTranslations(word, sourceLang, targetLang, max = 6)
   const w = String(word || '').trim().toLowerCase().replace(/\s+/g, ' ');
   return (Object.prototype.hasOwnProperty.call(list, w) ? list[w] : []).slice(0, max);
 }
+
+let examplesPromise = null;
+/** Example sentence pairs [[en, vi], ...] (Tatoeba, CC BY 2.0 FR), shortest first. */
+function loadExamples() {
+  if (!examplesPromise) examplesPromise = readList('examples-en-vi.json').catch(() => null);
+  return examplesPromise;
+}
+
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Up to `max` real example sentences that contain the word (whole word, any case): [{ text, translation }] with `text` in the
+ * language of the word. Only English <-> Vietnamese; [] otherwise.
+ */
+export async function offlineExamples(word, sourceLang, targetLang, max = 2) {
+  const sl = base(sourceLang);
+  const tl = base(targetLang);
+  if (!((sl === 'en' && tl === 'vi') || (sl === 'vi' && tl === 'en'))) return [];
+  const w = String(word || '').trim();
+  if (w.length < 3) return [];
+  const pairs = await loadExamples();
+  if (!pairs) return [];
+  const idx = sl === 'en' ? 0 : 1;
+  const re = new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRe(w)}(?![\\p{L}\\p{N}])`, 'iu');
+  const hits = [];
+  for (const p of pairs) {
+    if (re.test(p[idx])) {
+      hits.push(p);
+      if (hits.length >= 12) break; // pairs are sorted shortest first: take a few short ones and pick well-sized ones among them
+    }
+  }
+  hits.sort((a, b) => Math.abs(a[idx].length - 55) - Math.abs(b[idx].length - 55));
+  return hits.slice(0, max).map((p) => ({ text: p[idx], translation: p[1 - idx] }));
+}

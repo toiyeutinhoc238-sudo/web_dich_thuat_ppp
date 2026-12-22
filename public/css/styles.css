@@ -3519,6 +3519,7 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
 .popover-audio { border: 0; background: transparent; cursor: pointer; font-size: 1.15em; padding: 0 2px; }
 .popover-dict-pos { margin-top: 3px; }
 .popover-dict-ex { margin-top: 2px; font-style: italic; opacity: .75; }
+.popover-dict-extr { font-style: normal; }
 .popover-dict-tr { margin-top: 3px; font-weight: 600; }
 .popover-dict-syn { margin-top: 2px; opacity: .8; }
 .popover-dict-src { display: inline-block; margin-top: 4px; font-size: .85em; opacity: .7; color: inherit; }
