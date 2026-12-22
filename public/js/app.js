@@ -2079,6 +2079,10 @@ function setupSelectionTermLookup() {
         .then((d) => {
           if (!d || state.selectedPhrase !== phrase || els.selectionPopover.classList.contains('hidden')) return;
           const clip2 = (t, n) => (t.length > n ? t.slice(0, n).replace(/\s+\S*$/, '') + '…' : t);
+          const dictSrcLabel =
+            d.source === 'kaikki' ? 'Kaikki · Atlas ↗'
+              : d.source === 'atlas-dict' || d.source === 'skypediacode' ? 'Kho từ điển Atlas ↗'
+                : 'Wiktionary ↗';
           els.popoverDict.innerHTML =
             `<div class="popover-dict-head"><span>Từ điển · ${escapeHtml(d.lang.toUpperCase())}</span>` +
             (d.ipa ? `<span class="popover-ipa">${escapeHtml(d.ipa)}</span>` : '') +
@@ -2091,7 +2095,7 @@ function setupSelectionTermLookup() {
             (!d.entries[0]?.example && d.examples?.length ? d.examples.map((x) => `<div class="popover-dict-ex">“${escapeHtml(clip2(x.text, 140))}”<br><span class="popover-dict-extr">${escapeHtml(clip2(x.translation, 140))}</span></div>`).join('') : '') +
             (d.translations.length ? `<div class="popover-dict-tr">→ ${escapeHtml(d.translations.join(', '))}</div>` : '') +
             (d.synonyms.length ? `<div class="popover-dict-syn">≈ ${escapeHtml(d.synonyms.join(', '))}</div>` : '') +
-            `<a class="popover-dict-src" href="${escapeHtml(d.url)}" target="_blank" rel="noopener noreferrer">Wiktionary ↗</a>`;
+            `<a class="popover-dict-src" href="${escapeHtml(d.url)}" target="_blank" rel="noopener noreferrer">${dictSrcLabel}</a>`;
           els.popoverDict.classList.remove('hidden');
           const ab = $('popoverAudioBtn');
           if (ab) ab.addEventListener('click', () => { try { new Audio(d.audio).play(); } catch { /* audio blocked */ } });
@@ -2102,7 +2106,7 @@ function setupSelectionTermLookup() {
         .then((w) => {
           if (!w || state.selectedPhrase !== phrase || els.selectionPopover.classList.contains('hidden')) return;
           const clip = (t, n) => (t.length > n ? t.slice(0, n).replace(/\s+\S*$/, '') + '…' : t);
-          const srcName = w.source === 'wiktionary' ? 'Wiktionary' : 'Wikipedia';
+          const srcName = w.source === 'wikidata' ? `Wikidata${w.qid ? ' · ' + w.qid : ''}` : w.source === 'wiktionary' ? 'Wiktionary' : 'Wikipedia';
           els.popoverWiki.innerHTML =
             `<div class="popover-wiki-head"><span>${srcName} · ${escapeHtml(w.lang.toUpperCase())}</span><a href="${escapeHtml(w.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(w.title)} ↗</a></div>` +
             `<p>${escapeHtml(clip(w.extract, 260))}</p>` +

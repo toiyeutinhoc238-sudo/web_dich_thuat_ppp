@@ -1,12 +1,37 @@
 /**
- * Word dictionary lookups for the "select a word" popover (browser; no API key):
- *  - freedictionaryapi.com  : multilingual, structured from Wiktionary (definitions, IPA, synonyms, translations)
- *  - api.dictionaryapi.dev  : English only, adds recorded pronunciation audio
+ * Word & Academic Phrase Dictionary Lookups (browser & Node server; 0 API key):
+ *  - Priority 0 (Server): MongoDB Atlas `dictionary_entries` (Kaikki / skypediacode EN-VI / FreeDict, <10ms, 0 MB RAM)
+ *  - Tier 1 (Online):     freedictionaryapi.com (Wiktionary) + Wiktionary REST API + api.dictionaryapi.dev (IPA + audio)
+ *  - Tier 2 (Offline):    bundled EN↔VI wordlists & example sentences
  * Best effort: any failure or timeout just returns null and the popover shows its other sections.
  */
 import { cget, cset } from './lookup-cache.mjs';
 import { offlineTranslations, offlineExamples } from './wordlist.mjs';
 const ISO3 = { zh: 'cmn' }; // freedictionaryapi uses ISO 639-3 for Chinese
+
+let mongoLookupFn = null;
+export function setMongoLookup(fn) {
+  mongoLookupFn = typeof fn === 'function' ? fn : null;
+}
+
+const stripHtml = (h) => String(h || '').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/\s+/g, ' ').trim();
+
+async function fetchWiktionaryRest(word, sl = 'en') {
+  const host = /^[a-z]{2,3}$/.test(sl) ? sl : 'en';
+  const slug = encodeURIComponent(word.toLowerCase().replace(/\s+/g, '_'));
+  const j = await getJson(`https://${host}.wiktionary.org/api/rest_v1/page/definition/${slug}`, 4500);
+  const rawList = j?.[sl] || j?.en || (j && typeof j === 'object' ? Object.values(j).find((v) => Array.isArray(v) && v.length) : null);
+  if (!Array.isArray(rawList) || !rawList.length) return [];
+  const parsed = [];
+  for (const item of rawList.slice(0, 3)) {
+    const defs = (item.definitions || []).map((d) => stripHtml(d.definition)).filter(Boolean).slice(0, 2);
+    if (!defs.length) continue;
+    const exObj = (item.definitions || []).find((d) => Array.isArray(d.examples) && d.examples.length);
+    const example = exObj ? stripHtml(exObj.examples[0]) : '';
+    parsed.push({ pos: item.partOfSpeech || '', defs, example });
+  }
+  return parsed;
+}
 
 async function getJson(url, ms = 6000) {
   const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -28,8 +53,9 @@ const baseCode = (c) => String(c || '').toLowerCase().split('-')[0];
  * @returns {Promise<null | { word, lang, ipa, audio, entries: Array<{pos, defs: string[], example: string}>, synonyms: string[], translations: string[], url }>}
  */
 export async function lookupWord(word, sourceLang = 'en', targetLang = 'vi', { remote = null } = {}) {
-  const w = String(word || '').trim();
-  if (!/^[\p{L}][\p{L}'’-]{1,40}$/u.test(w)) return null; // one word only
+  const w = String(word || '').trim().replace(/\s+/g, ' ');
+  // Support single words AND short academic phrases up to 4 words (e.g. "gradient descent", "in vitro", "p-value")
+  if (!/^[\p{L}][\p{L}\p{N}'’ -]{0,58}[\p{L}\p{N}]$/u.test(w) || w.split(' ').length > 4) return null;
   const sl = baseCode(sourceLang) === 'auto' || !sourceLang ? 'en' : baseCode(sourceLang);
   const tl = baseCode(targetLang) || 'vi';
   const key = `${sl}|${tl}|${w.toLowerCase()}`;
@@ -44,18 +70,40 @@ export async function lookupWord(word, sourceLang = 'en', targetLang = 'vi', { r
     }
   }
 
+  // Priority 0 (Server): Query massive MongoDB Atlas `dictionary_entries` collection (<10ms, 0 MB RAM)
+  let mongoHit = null;
+  if (mongoLookupFn) {
+    try {
+      mongoHit = await mongoLookupFn(w, sl, tl);
+    } catch {
+      mongoHit = null;
+    }
+  }
+
   const code = (l) => ISO3[l] || l;
+  const isSingleWord = !w.includes(' ');
   const [free, en] = await Promise.all([
-    getJson(`https://freedictionaryapi.com/api/v1/entries/${encodeURIComponent(sl)}/${encodeURIComponent(w.toLowerCase())}?translations=true`),
-    sl === 'en' ? getJson(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(w.toLowerCase())}`) : Promise.resolve(null)
+    isSingleWord ? getJson(`https://freedictionaryapi.com/api/v1/entries/${encodeURIComponent(sl)}/${encodeURIComponent(w.toLowerCase())}?translations=true`) : Promise.resolve(null),
+    isSingleWord && sl === 'en' ? getJson(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(w.toLowerCase())}`) : Promise.resolve(null)
   ]);
 
-  const out = { word: w, lang: sl, ipa: '', audio: '', entries: [], synonyms: [], translations: [], url: '' };
+  const out = {
+    word: mongoHit?.word || w,
+    lang: sl,
+    ipa: mongoHit?.ipa || '',
+    audio: mongoHit?.audio || '',
+    entries: Array.isArray(mongoHit?.entries) ? [...mongoHit.entries] : [],
+    synonyms: [],
+    translations: [],
+    examples: Array.isArray(mongoHit?.examples) ? [...mongoHit.examples] : [],
+    source: mongoHit ? (mongoHit.source || 'atlas-dict') : 'wiktionary',
+    url: mongoHit?.url || ''
+  };
 
   const entries = Array.isArray(free?.entries) ? free.entries : [];
-  const seenPos = new Set();
-  const syn = new Set();
-  const trs = new Set();
+  const seenPos = new Set(out.entries.map((e) => e.pos));
+  const syn = new Set(mongoHit?.synonyms || []);
+  const trs = new Set(mongoHit?.translations || []);
   for (const e of entries) {
     if (!out.ipa) out.ipa = (e.pronunciations || []).find((p) => p.type === 'ipa' && p.text)?.text || '';
     const senses = (e.senses || []).filter((s) => s.definition);
@@ -80,12 +128,12 @@ export async function lookupWord(word, sourceLang = 'en', targetLang = 'vi', { r
   }
   out.synonyms = [...syn].filter(Boolean).slice(0, 6);
   out.translations = [...trs].filter(Boolean).slice(0, 6);
-  if (free?.source?.url) out.url = free.source.url;
+  if (free?.source?.url && !out.url) out.url = free.source.url;
 
   const e0 = Array.isArray(en) ? en[0] : null;
   if (e0) {
     const ph = e0.phonetics || [];
-    out.audio = (ph.find((p) => p.audio && /-(us|au)\.mp3/.test(p.audio)) || ph.find((p) => p.audio))?.audio || '';
+    if (!out.audio) out.audio = (ph.find((p) => p.audio && /-(us|au)\.mp3/.test(p.audio)) || ph.find((p) => p.audio))?.audio || '';
     if (!out.ipa) out.ipa = e0.phonetic || ph.find((p) => p.text)?.text || '';
     if (!out.entries.length) {
       for (const m of (e0.meanings || []).slice(0, 3)) {
@@ -95,18 +143,24 @@ export async function lookupWord(word, sourceLang = 'en', targetLang = 'vi', { r
     if (!out.synonyms.length) out.synonyms = [...new Set((e0.meanings || []).flatMap((m) => m.synonyms || []))].slice(0, 6);
   }
 
+  // Fallback to Wiktionary REST API for multi-word phrases or rare multilingual terms
+  if (!out.entries.length) {
+    const wkEntries = await fetchWiktionaryRest(w, sl);
+    if (wkEntries.length) out.entries.push(...wkEntries);
+  }
+
   // the online dictionaries know no (or no Vietnamese) translation: fall back to the bundled word list
-  if (!out.translations.length) out.translations = await offlineTranslations(w, sl, tl);
-  if (out.translations.length && !out.offlineList && !trs.size) out.offlineList = true;
-  if (!out.entries.some((x) => x.example)) out.examples = await offlineExamples(w, sl, tl);
+  if (!out.translations.length && isSingleWord) out.translations = await offlineTranslations(w, sl, tl);
+  if (out.translations.length && !out.offlineList && !trs.size && !mongoHit) out.offlineList = true;
+  if (!out.entries.some((x) => x.example) && !out.examples.length && isSingleWord) out.examples = await offlineExamples(w, sl, tl);
 
   if (!out.entries.length && !out.translations.length) {
     // a definite "not a word" is remembered; a network failure is not
-    if (free !== null || (en && en.notFound)) return cset(key, null);
+    if (free !== null || (en && en.notFound) || !isSingleWord) return cset(key, null);
     return (await cget(key, { stale: true }))?.v ?? null; // offline: an older answer beats none
   }
-  if (!out.url) out.url = `https://en.wiktionary.org/wiki/${encodeURIComponent(w.toLowerCase())}`;
-  if (free === null && !e0) return out; // online sources unreachable: show the offline list but do not cache this partial answer
+  if (!out.url) out.url = `https://${sl === 'vi' ? 'vi' : 'en'}.wiktionary.org/wiki/${encodeURIComponent(w.toLowerCase().replace(/\s+/g, '_'))}`;
+  if (!mongoHit && free === null && !e0 && !out.entries.length) return out;
   return cset(key, out);
 }
 

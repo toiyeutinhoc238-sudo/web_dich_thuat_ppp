@@ -114,7 +114,7 @@ function securityHeaders(req) {
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com",
     "font-src 'self' data: https://fonts.gstatic.com https://cdn.jsdelivr.net",
     "img-src 'self' data: blob: https:",
-    "connect-src 'self' data: blob: https://accounts.google.com https://cdn.jsdelivr.net https://huggingface.co https://*.huggingface.co https://*.hf.co https://api.crossref.org https://api.openalex.org https://*.wikipedia.org https://api.dictionaryapi.dev https://generativelanguage.googleapis.com https://aiplatform.googleapis.com",
+    "connect-src 'self' data: blob: https://accounts.google.com https://cdn.jsdelivr.net https://huggingface.co https://*.huggingface.co https://*.hf.co https://api.crossref.org https://api.openalex.org https://*.wikipedia.org https://*.wiktionary.org https://www.wikidata.org https://freedictionaryapi.com https://api.dictionaryapi.dev https://generativelanguage.googleapis.com https://aiplatform.googleapis.com",
     "worker-src 'self' blob: https://cdn.jsdelivr.net https://cdnjs.cloudflare.com",
     "frame-src 'self' https://accounts.google.com",
     "object-src 'none'",
@@ -779,7 +779,14 @@ async function handleApi(req, res, pathname) {
     return sendJson(res, 200, { summary });
   }
 
-  // GET /api/lookup/word?w=&sl=&tl= and /api/lookup/term?q=&sl=&tl= -> dictionary / Wikipedia entry, cached in MongoDB for everyone
+  // GET /api/dictionary/stats -> count of entries indexed in MongoDB Atlas dictionary_entries
+  if (method === 'GET' && pathname === '/api/dictionary/stats') {
+    const { getMongoDictionaryStats } = require('./lib/store');
+    const stats = await getMongoDictionaryStats();
+    return sendJson(res, 200, stats);
+  }
+
+  // GET /api/lookup/word?w=&sl=&tl= and /api/lookup/term?q=&sl=&tl= -> dictionary / Wikipedia / Wikidata entry, cached in MongoDB for everyone
   if (method === 'GET' && (pathname === '/api/lookup/word' || pathname === '/api/lookup/term')) {
     const rl = checkRateLimit('lookup', String(userId), 150, 5 * 60 * 1000);
     if (!rl.ok) {

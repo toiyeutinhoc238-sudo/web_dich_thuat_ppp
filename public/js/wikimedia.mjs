@@ -119,9 +119,14 @@ export async function lookupTerm(phrase, sourceLang = 'en', targetLang = 'vi', {
     page = pickPage(j?.query?.pages, term);
   }
   if (!page) {
-    const wk = sl === 'en' && !/\s/.test(term) ? await wiktionary(term) : null;
-    if (failed && !wk) return (await cget(key, { stale: true }))?.v ?? null; // offline: an older answer beats none
-    return cset(key, wk);
+    // Try Wikidata (100M+ multilingual academic/scientific entities across 300 languages) & Wiktionary REST in parallel!
+    const [wd, wk] = await Promise.all([
+      lookupWikidataTerm(term, sl, tl),
+      wiktionary(term, sl)
+    ]);
+    const best = wd || wk;
+    if (failed && !best) return (await cget(key, { stale: true }))?.v ?? null; // offline: an older answer beats none
+    return cset(key, best);
   }
   const out = {
     source: 'wikipedia',
@@ -141,32 +146,123 @@ export async function lookupTerm(phrase, sourceLang = 'en', targetLang = 'vi', {
     const t = await getJson(api(tl, { action: 'query', titles: ll.title, prop: 'extracts', exintro: '1', explaintext: '1', exsentences: '2', redirects: '1' }));
     const tp = t?.query?.pages?.[0];
     if (tp?.extract) out.targetExtract = String(tp.extract).trim();
+  } else if (tl !== sl) {
+    // Wikipedia had no direct langlink -> ask Wikidata for the exact official label in target language!
+    const wd = await lookupWikidataTerm(page.title || term, sl, tl);
+    if (wd?.targetTitle) {
+      out.targetTitle = wd.targetTitle;
+      out.targetUrl = wd.targetUrl || wd.url;
+      if (wd.targetExtract) out.targetExtract = wd.targetExtract;
+    }
   }
   return cset(key, out);
 }
 
-async function wiktionary(word) {
-  const j = await getJson(`https://en.wiktionary.org/api/rest_v1/page/definition/${encodeURIComponent(word.toLowerCase())}`);
-  const entries = j?.en;
-  if (!Array.isArray(entries) || !entries.length) return null;
-  const strip = (h) => String(h || '').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
-  const lines = [];
-  for (const e of entries.slice(0, 2)) {
-    const d = (e.definitions || []).map((x) => strip(x.definition)).filter(Boolean)[0];
-    if (d) lines.push(`${e.partOfSpeech ? e.partOfSpeech.toLowerCase() + ': ' : ''}${d}`);
-  }
-  if (!lines.length) return null;
+/**
+ * Wikidata Entities API (100M+ scientific concepts, compounds, algorithms, theorems across 300 languages).
+ * Free, zero API key, exact 1-to-1 multilingual labels & descriptions.
+ */
+export async function lookupWikidataTerm(term, sl = 'en', tl = 'vi') {
+  const clean = String(term || '').trim();
+  if (clean.length < 2 || clean.length > 80) return null;
+  const searchUrl = `https://www.wikidata.org/w/api.php?${new URLSearchParams({
+    action: 'wbsearchentities',
+    search: clean,
+    language: sl,
+    uselang: sl,
+    limit: '4',
+    format: 'json',
+    origin: '*'
+  }).toString()}`;
+
+  const sr = await getJson(searchUrl, 5000);
+  const hits = Array.isArray(sr?.search) ? sr.search : [];
+  if (!hits.length) return null;
+
+  const want = norm(clean).replace(/ /g, '');
+  const matched =
+    hits.find((h) => {
+      const lbl = norm(h.label || '').replace(/ /g, '');
+      const mt = norm(h.match?.text || '').replace(/ /g, '');
+      return lbl === want || mt === want || lbl === want + 's' || lbl + 's' === want;
+    }) || null;
+  if (!matched || !matched.id) return null;
+
+  const langs = [...new Set([sl, tl, 'en'])].join('|');
+  const entityUrl = `https://www.wikidata.org/w/api.php?${new URLSearchParams({
+    action: 'wbgetentities',
+    ids: matched.id,
+    props: 'labels|descriptions|aliases|sitelinks',
+    languages: langs,
+    format: 'json',
+    origin: '*'
+  }).toString()}`;
+  const er = await getJson(entityUrl, 5000);
+  const ent = er?.entities?.[matched.id];
+  if (!ent) return null;
+
+  const srcLabel = ent.labels?.[sl]?.value || ent.labels?.en?.value || matched.label || clean;
+  const srcDesc = ent.descriptions?.[sl]?.value || ent.descriptions?.en?.value || matched.description || '';
+  const trgLabel = tl !== sl ? (ent.labels?.[tl]?.value || '') : '';
+  const trgDesc = tl !== sl ? (ent.descriptions?.[tl]?.value || '') : '';
+  const trgWikiTitle = ent.sitelinks?.[`${tl}wiki`]?.title || '';
+  const aliases = (ent.aliases?.[tl] || ent.aliases?.[sl] || []).slice(0, 3).map((a) => a.value).filter(Boolean);
+
+  if (!srcDesc && !trgLabel && !trgDesc) return null;
+
+  const descParts = [];
+  if (trgDesc) descParts.push(trgDesc);
+  else if (srcDesc) descParts.push(srcDesc);
+  if (aliases.length) descParts.push(`Tên khác: ${aliases.join(', ')}`);
+
   return {
-    source: 'wiktionary',
-    lang: 'en',
-    title: word,
-    extract: lines.join(' · '),
-    url: `https://en.wiktionary.org/wiki/${encodeURIComponent(word.toLowerCase())}`,
-    targetLang: '',
-    targetTitle: '',
-    targetExtract: '',
-    targetUrl: ''
+    source: 'wikidata',
+    qid: matched.id,
+    lang: sl,
+    title: srcLabel,
+    extract: descParts.join(' · ') || srcLabel,
+    url: `https://www.wikidata.org/wiki/${matched.id}`,
+    targetLang: tl,
+    targetTitle: trgLabel || trgWikiTitle || '',
+    targetExtract: trgDesc,
+    targetUrl: trgWikiTitle
+      ? `https://${tl}.wikipedia.org/wiki/${encodeURIComponent(trgWikiTitle.replace(/ /g, '_'))}`
+      : `https://www.wikidata.org/wiki/${matched.id}`
   };
+}
+
+async function wiktionary(word, sl = 'en') {
+  const clean = String(word || '').trim().toLowerCase();
+  if (!clean || clean.length > 60) return null;
+  const lang = wikiLang(sl, 'en');
+  const strip = (h) => String(h || '').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+
+  // Try source-language Wiktionary first (e.g. vi.wiktionary.org or en.wiktionary.org), then en.wiktionary.org fallback
+  const hosts = lang === 'en' ? ['en'] : [lang, 'en'];
+  for (const host of hosts) {
+    const j = await getJson(`https://${host}.wiktionary.org/api/rest_v1/page/definition/${encodeURIComponent(clean)}`, 5000);
+    const entries = j?.[lang] || j?.en || (j && typeof j === 'object' ? Object.values(j).find((v) => Array.isArray(v) && v.length) : null);
+    if (!Array.isArray(entries) || !entries.length) continue;
+    const lines = [];
+    for (const e of entries.slice(0, 3)) {
+      const d = (e.definitions || []).map((x) => strip(x.definition)).filter(Boolean)[0];
+      if (d) lines.push(`${e.partOfSpeech ? e.partOfSpeech.toLowerCase() + ': ' : ''}${d}`);
+    }
+    if (lines.length) {
+      return {
+        source: 'wiktionary',
+        lang,
+        title: word,
+        extract: lines.join(' · '),
+        url: `https://${host}.wiktionary.org/wiki/${encodeURIComponent(clean)}`,
+        targetLang: '',
+        targetTitle: '',
+        targetExtract: '',
+        targetUrl: ''
+      };
+    }
+  }
+  return null;
 }
 
 /* ------------------------------------------------------------------ 2. glossary hints */
