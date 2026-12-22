@@ -11,7 +11,32 @@ export function getLangStyleRules(lang) {
   return d.style.map((s, i) => `(${i + 1}) ${s}`).join(' ') + terms;
 }
 
+/** Grammar fidelity rules for every translation direction (kept short: the model already knows each language's grammar). */
+export const GRAMMAR_FIDELITY =
+  'Grammar fidelity: keep the tense/aspect, voice (active vs passive) and modality of each sentence (may/can/should/must, hedges such as "suggests", "appears to"); never drop or flip a negation (not, no, never, cannot, neither/nor); keep quantifiers and scope words exactly ("only", "all", "most", "at least", "respectively", "both"); keep comparatives and superlatives as such; resolve pronouns (it, this, these, they) to the right noun instead of guessing; keep coordinated lists in the same order; translate one source sentence into one target sentence unless it is longer than about 40 words (then split at a clause boundary, never merge two sentences into one).';
+
+/** Field conventions: how papers of each discipline cluster conventionally phrase methods / results (tense and voice). */
+const DOMAIN_CLUSTERS = [
+  [/^(cs-ai|data-science|cv-nlp|cybersecurity|software-eng|mathematics)$/, 'Computing / mathematics papers: general statements, definitions and results in the present tense ("we propose", "Theorem 1 states"); experiments that were run in the past tense; keep algorithm, model, metric and dataset names in English.'],
+  [/^(physics|chemistry|biology|earth-env|materials-chem-eng|engineering|electrical-eng|mechanical-eng|civil-arch|energy-aero|textile-garment)$/, 'Natural-science / engineering papers: methods and results in the objective passive past ("samples were annealed at 500 °C", "peaks were observed at"); general laws and conclusions in the present; keep units, chemical formulas, symbols and sample codes untouched.'],
+  [/^(biomed|pharmacy|public-health|neuroscience|nursing-dentistry|agriculture|veterinary|food-science|forestry)$/, 'Medical / life-science papers: methods and results in the past tense ("patients were randomised", "mortality was lower"), interpretation hedged in the present ("may indicate"); keep drug names (INN), gene/protein symbols, abbreviations and statistics (p, CI, OR, HR) exactly.'],
+  [/^(economics|finance-banking|business-mgmt|tourism-hospitality|real-estate|trade-logistics)$/, 'Economics / business papers: hypotheses and theory in the present, data description and estimation in the past; keep model names, variable names and ticker / index names; "significant" means statistically significant only where a test is reported.'],
+  [/^(education|psychology|law|sociology|media-comm)$/, 'Social-science / education / law papers: the study design, sample and procedure in the past tense, findings in the past, discussion in the present; keep instrument and scale names (e.g. TAM, SUS), legal citations and article numbers exactly; keep participants anonymised as in the source.'],
+  [/^(linguistics|literature-culture|history-philosophy|arts-design)$/, 'Humanities papers: argumentative present tense for claims, past tense for historical events; keep quotations, titles of works and foreign-language terms (translate them only in brackets if the source does).']
+];
+export function getDomainStyleNote(domain) {
+  const id = String(domain || '');
+  for (const [re, note] of DOMAIN_CLUSTERS) if (re.test(id)) return note;
+  return '';
+}
+
 const PLACEHOLDER = /⟦[^⟧]*⟧/g;
+// Vietnamese: colloquial markers have no place in scholarly prose; function words never repeat back to back
+const VI_COLLOQUIAL = /(?:^|[\s,.;:!?(])(nhé|nhỉ|nè|nha|ạ|hen|hén|đấy nhé|rất là|thật là|ok|okay|ừ|ờ|các bạn|bạn đọc ơi)(?=[\s,.;:!?)]|$)/iu;
+const VI_REPEAT = /(?:^|[\s,.;:(])(của|và|là|được|các|những|trong|với|để|tại|theo|nếu)\s+\1(?=[\s,.;:)]|$)/iu;
+const VI_NEGATION = /(không|chưa|chẳng|chả|đừng|khó|cấm|vô|phi|bất|thiếu|ngoại trừ|trừ khi|nếu không|chớ|ngăn|tránh|từ chối)/iu;
+const EN_NEGATION_SRC = /\b(?:not|cannot|can't|isn't|aren't|doesn't|don't|didn't|won't|wasn't|weren't|never|neither)\b/i;
+const EN_REPEAT = /\b(the|a|an|of|to|in|is|are|that|and)\s+\1\b/i;
 const NON_ASCII_DIGITS = /[\u0660-\u0669\u06F0-\u06F9\u0966-\u096F\u09E6-\u09EF\uFF10-\uFF19]/;
 
 function numberTokens(text) {
@@ -64,7 +89,41 @@ export function checkTranslation({ source, translated, type }, targetLang) {
     else if (r > d.ratio[1] * 1.8) issues.push({ kind: 'length', level: 'error', msg: `translation is far too long (ratio ${r.toFixed(2)}); do not add commentary` });
     else if (r < d.ratio[0] || r > d.ratio[1]) issues.push({ kind: 'length', level: 'warning', msg: `length ratio ${r.toFixed(2)} outside [${d.ratio[0]}, ${d.ratio[1]}]` });
   }
+  issues.push(...checkGrammar(src, dst, targetLang));
   return issues;
+}
+
+/** Rule-based grammar / register checks on the translation (no external service). */
+function checkGrammar(src, dst, targetLang) {
+  const out = [];
+  const tl = String(targetLang || '').split('-')[0];
+  const clean = dst.replace(PLACEHOLDER, 'X').replace(/\$[^$]*\$/g, 'X');
+  if (tl === 'vi') {
+    const m = clean.match(VI_COLLOQUIAL);
+    if (m && !new RegExp('\\b' + m[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'i').test(src)) {
+      out.push({ kind: 'register', level: 'error', msg: `remove the colloquial word "${m[1]}": use formal academic Vietnamese (no particles such as nhé/nè/ạ, no "mình", no "các bạn")` });
+    }
+    const r = clean.match(VI_REPEAT);
+    if (r) out.push({ kind: 'repeat', level: 'error', msg: `the word "${r[1]}" is repeated twice in a row: fix the grammar` });
+    if (/\s[,.;:!?]/.test(clean.replace(/\d\s[.,]\s?\d/g, '')) && !/\.\.\./.test(clean)) {
+      out.push({ kind: 'spacing', level: 'warning', msg: 'stray space before punctuation' });
+    }
+  }
+  if (tl === 'en') {
+    const r = clean.match(EN_REPEAT);
+    if (r && !new RegExp('\\b' + r[1] + '\\s+' + r[1] + '\\b', 'i').test(src)) {
+      out.push({ kind: 'repeat', level: 'error', msg: `the word "${r[1]}" is repeated twice in a row: fix the grammar` });
+    }
+    const an = clean.match(/\b(a)\s+([aeiou]\w+)/i);
+    if (an && !/^(un|uni|use|usu|eu|one|once|ubiq|ufo|ur)/i.test(an[2])) out.push({ kind: 'article', level: 'warning', msg: `"a ${an[2]}" should be "an ${an[2]}"` });
+  }
+  // a negation of the source must survive (dropping "not" flips the meaning of a scientific claim)
+  if (src.length < 500 && EN_NEGATION_SRC.test(src)) {
+    if (tl === 'vi' && !VI_NEGATION.test(dst) && /[ăâđêôơưáàảãạ]/i.test(dst)) {
+      out.push({ kind: 'negation', level: 'error', msg: 'the source contains a negation (not / cannot / never ...) that is missing from the translation: do not drop or flip it' });
+    }
+  }
+  return out;
 }
 
 export const blockingIssues = (issues) => issues.filter((i) => i.level === 'error');

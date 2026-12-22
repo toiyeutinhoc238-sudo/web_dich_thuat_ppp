@@ -14,7 +14,7 @@ import {
   maskAcademicPlaceholders,
   restoreAcademicPlaceholders
 } from './rosettex-pipeline.js';
-import { checkTranslation, blockingIssues, issueNote } from './translation-checks.mjs';
+import { checkTranslation, blockingIssues, issueNote, GRAMMAR_FIDELITY, getDomainStyleNote } from './translation-checks.mjs';
 import { DOMAIN_NAMES } from './domains.js';
 
 const KEY_STORAGE = 'ppp_gemini_api_key';
@@ -389,6 +389,8 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
         `Academic field: ${DOMAIN_NAMES[domain] || domain}.`,
         `Style & Tone: ${TONE_INSTRUCTIONS[tone] || TONE_INSTRUCTIONS.formal}`,
         `Language-specific academic style guide: ${styleGuide}`,
+        getDomainStyleNote(domain) ? `Field conventions: ${getDomainStyleNote(domain)}` : '',
+        GRAMMAR_FIDELITY,
         strictRetry
           ? 'URGENT RETRY: Translate 100% of EVERY SINGLE sentence and heading below completely — leave ZERO untranslated sentences!'
           : '',
