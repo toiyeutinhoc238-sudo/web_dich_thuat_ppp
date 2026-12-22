@@ -227,13 +227,77 @@ function applyParagraph(para, translated) {
   return true;
 }
 
+const W = (doc, name) => doc.createElementNS(W_NS, 'w:' + name);
+const SCRIPTS = {
+  ar: { lang: 'ar-SA', rtl: true, cs: 'Arial' },
+  hi: { lang: 'hi-IN', cs: 'Nirmala UI' },
+  th: { lang: 'th-TH', cs: 'Tahoma' },
+  zh: { lang: 'zh-CN', ea: 'Microsoft YaHei' },
+  'zh-tw': { lang: 'zh-TW', ea: 'PMingLiU' },
+  ja: { lang: 'ja-JP', ea: 'Yu Gothic' },
+  ko: { lang: 'ko-KR', ea: 'Malgun Gothic' }
+};
+function scriptFor(code) {
+  const c = String(code || '').toLowerCase().replace('_', '-');
+  if (SCRIPTS[c]) return { ...SCRIPTS[c], key: c };
+  if (/^zh-(tw|hk|hant)/.test(c)) return { ...SCRIPTS['zh-tw'], key: 'zh-tw' };
+  const base = c.split('-')[0];
+  return SCRIPTS[base] ? { ...SCRIPTS[base], key: base } : null;
+}
+/** Language tag, complex-script/East Asian fonts and right-to-left flags for a translated paragraph. */
+function tagParagraph(para, sc) {
+  const doc = para.p.ownerDocument;
+  const attr = (el, k, v) => el.setAttributeNS(W_NS, 'w:' + k, v);
+  if (sc.rtl) {
+    let pPr = childrenW(para.p, 'pPr')[0];
+    if (!pPr) { pPr = W(doc, 'pPr'); para.p.insertBefore(pPr, para.p.firstChild); }
+    if (!childrenW(pPr, 'bidi').length) {
+      // schema order: ... tabs, suppressAutoHyphens, ..., bidi, adjustRightInd, snapToGrid, spacing ...
+      const after = ['spacing', 'ind', 'contextualSpacing', 'mirrorIndents', 'jc', 'textDirection', 'textAlignment', 'outlineLvl', 'rPr', 'sectPr']
+        .map((n) => childrenW(pPr, n)[0]).filter(Boolean)[0];
+      pPr.insertBefore(W(doc, 'bidi'), after || null);
+    }
+  }
+  const seen = new Set();
+  for (const seg of para.segs) for (const t of seg.nodes) {
+    const run = t.parentNode;
+    if (seen.has(run) || !isW(run, 'r')) continue;
+    seen.add(run);
+    let rPr = childrenW(run, 'rPr')[0];
+    if (!rPr) { rPr = W(doc, 'rPr'); run.insertBefore(rPr, run.firstChild); }
+    let fonts = childrenW(rPr, 'rFonts')[0];
+    if (!fonts) {
+      fonts = W(doc, 'rFonts');
+      const first = childrenW(rPr, 'rStyle')[0];
+      rPr.insertBefore(fonts, first ? first.nextSibling : rPr.firstChild);
+    }
+    if (sc.ea) { attr(fonts, 'eastAsia', sc.ea); attr(fonts, 'hint', 'eastAsia'); }
+    if (sc.cs) attr(fonts, 'cs', sc.cs);
+    if (sc.rtl && !childrenW(rPr, 'rtl').length) {
+      const lang0 = childrenW(rPr, 'lang')[0];
+      const anchor = ['eastAsianLayout', 'specVanish', 'oMath'].map((n) => childrenW(rPr, n)[0]).filter(Boolean)[0] || lang0 || null;
+      rPr.insertBefore(W(doc, 'rtl'), anchor);
+    }
+    let lang = childrenW(rPr, 'lang')[0];
+    if (!lang) {
+      lang = W(doc, 'lang');
+      const anchor = ['eastAsianLayout', 'specVanish', 'oMath'].map((n) => childrenW(rPr, n)[0]).filter(Boolean)[0] || null;
+      rPr.insertBefore(lang, anchor);
+    }
+    if (sc.ea) attr(lang, 'eastAsia', sc.lang);
+    else if (sc.cs) attr(lang, 'bidi', sc.lang);
+    else attr(lang, 'val', sc.lang);
+  }
+}
+
 /**
  * Writes the translations into the original docx.
  * @param {ArrayBuffer} arrayBuffer original file
  * @param {{id:string, translated?:string}[]} blocks blocks produced by parseDocxForTranslation
  * @returns {Promise<{blob:Blob, replaced:number, total:number}>}
  */
-export async function buildTranslatedDocx(arrayBuffer, blocks) {
+export async function buildTranslatedDocx(arrayBuffer, blocks, opts = {}) {
+  const script = scriptFor(opts.targetLang);
   const JSZip = await getJsZip();
   const zip = await JSZip.loadAsync(arrayBuffer);
   const names = partsOf(zip);
@@ -250,6 +314,7 @@ export async function buildTranslatedDocx(arrayBuffer, blocks) {
       if (tr && applyParagraph(para, tr)) {
         replaced++;
         changed = true;
+        if (script) tagParagraph(para, script);
       }
     });
     if (changed) {

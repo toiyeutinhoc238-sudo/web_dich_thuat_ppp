@@ -3924,7 +3924,7 @@ async function handleExport(format) {
       const exportBlocks = state.activeDoc.blocks.map((b) =>
         b.dxTranslated && stripDocxMarks(b.dxTranslated) === b.translated ? { ...b, translated: b.dxTranslated } : b
       );
-      const out = await buildTranslatedDocx(buf, exportBlocks);
+      const out = await buildTranslatedDocx(buf, exportBlocks, { targetLang: state.activeDoc.targetLang });
       const base = String(state.activeDoc.sourceMeta?.fileName || 'document.docx').replace(/\.docx$/i, '');
       triggerDownload(`${base}_translated.docx`, out.blob);
       showToast(`Đã xuất ${base}_translated.docx giữ nguyên định dạng gốc (${out.replaced}/${out.total} đoạn đã thay bằng bản dịch)`);
