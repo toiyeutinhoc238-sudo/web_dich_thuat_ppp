@@ -19,6 +19,18 @@ services:
         sync: false
       - key: GEMINI_API_KEY
         sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: OLLAMA_URL
+        sync: false
+      - key: OLLAMA_MODEL
+        sync: false
+      - key: DEEPLX_URL
+        sync: false
+      - key: LIBRETRANSLATE_URL
+        sync: false
+      - key: LANGUAGETOOL_URL
+        sync: false
       - key: USAGE_RESET_TOKEN
         sync: false
       - key: USAGE_RESET_USERS

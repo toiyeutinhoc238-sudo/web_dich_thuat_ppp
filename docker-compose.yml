@@ -1,0 +1,77 @@
+# ==============================================================================
+# PPP Translate — 100% FREE Self-Hosted Full 3-Step Open-Source AI Stack
+#   Step 1 (Raw MT):            LibreTranslate (Argos Translate)
+#   Step 2 (Academic Rewrite):  Ollama (Qwen 2.5 7B / Llama 3.1 8B)
+#   Step 3 (Grammar & Style):   LanguageTool + built-in Vale Academic Linter
+#
+# Run locally on Windows/Mac/Linux OR on Oracle Cloud Always Free (24 GB RAM):
+#   docker compose up -d
+#   docker exec -it ppp-ollama ollama pull qwen2.5:7b
+#
+# Optional: expose local Ollama/LibreTranslate/LanguageTool to your Render web
+# for FREE using Cloudflare Tunnel (`cloudflared tunnel --url http://localhost:11434`).
+# ==============================================================================
+
+services:
+  web:
+    build: .
+    container_name: ppp-translate-web
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-976502172307-q6lsed0gssm2udppc8cda0ai8u5e4alg.apps.googleusercontent.com}
+      - MONGODB_DB=${MONGODB_DB:-web_dich_thuat}
+      - MONGODB_URI=${MONGODB_URI:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - LLM_PROVIDER=${LLM_PROVIDER:-auto}
+      - OLLAMA_URL=http://ollama:11434
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen2.5:7b}
+      - LIBRETRANSLATE_URL=http://libretranslate:5000
+      - LANGUAGETOOL_URL=http://languagetool:8010/v2/check
+    depends_on:
+      - ollama
+      - libretranslate
+      - languagetool
+    volumes:
+      - ppp_data:/app/data
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ppp-ollama
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_models:/root/.ollama
+
+  libretranslate:
+    image: libretranslate/libretranslate:latest
+    container_name: ppp-libretranslate
+    restart: unless-stopped
+    ports:
+      - "5000:5000"
+    environment:
+      # Load core academic languages (keeps RAM ~1.8 GB)
+      - LT_LOAD_ONLY=en,vi,zh,ja,fr,de,ko
+      - LT_DISABLE_WEB_UI=true
+    volumes:
+      - lt_models:/home/libretranslate/.local/share/argos-translate
+
+  languagetool:
+    image: erikvl87/languagetool:latest
+    container_name: ppp-languagetool
+    restart: unless-stopped
+    ports:
+      - "8010:8010"
+    environment:
+      - Java_Xms=256m
+      - Java_Xmx=1024m
+
+volumes:
+  ppp_data:
+  ollama_models:
+  lt_models:

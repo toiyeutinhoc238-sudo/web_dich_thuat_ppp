@@ -410,6 +410,12 @@ export const api = {
       }
     ),
 
+  checkGrammar: ({ blocks, targetLang }) =>
+    withFallback(
+      () => requestJson('/api/grammar-check', { method: 'POST', body: JSON.stringify({ blocks, targetLang }) }),
+      async () => ({ engine: 'offline', checkedBlocks: 0, issues: [], fixes: [] })
+    ),
+
   /**
    * Dictionary / Wikipedia entry through the server (its MongoDB cache is shared by all users and spares each browser the rate limits).
    * Returns the entry, or undefined when the server cannot answer (static hosting, signed out, offline, nothing found there):

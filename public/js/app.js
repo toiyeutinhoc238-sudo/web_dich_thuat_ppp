@@ -186,6 +186,7 @@ const els = {
   auditDrawer: $('auditDrawer'),
   closeAuditDrawerBtn: $('closeAuditDrawerBtn'),
   auditDrawerBody: $('auditDrawerBody'),
+  runGrammarFixBtn: $('runGrammarFixBtn'),
   rerunAuditBtn: $('rerunAuditBtn'),
   chatPaperDrawer: $('chatPaperDrawer'),
   closeChatDrawerBtn: $('closeChatDrawerBtn'),
@@ -4541,6 +4542,51 @@ function bindAuditEvents() {
   els.rerunAuditBtn.addEventListener('click', () => {
     renderAuditDrawer();
     showToast('Đã cập nhật kết quả kiểm tra PPP Check');
+  });
+  els.runGrammarFixBtn?.addEventListener('click', async () => {
+    if (!requireAuth('kiểm tra & sửa ngữ pháp (LanguageTool + Vale)')) return;
+    if (!state.activeDoc) return;
+    if (!isDocumentBodyLoaded(state.activeDoc)) await ensureDocumentLoaded(state.activeDoc);
+    try {
+      els.runGrammarFixBtn.disabled = true;
+      els.runGrammarFixBtn.textContent = 'Đang kiểm tra LanguageTool + Vale...';
+      const slim = (state.activeDoc.blocks || []).map((b) => ({
+        id: b.id,
+        type: b.type,
+        source: typeof b.source === 'string' ? b.source : '',
+        translated: typeof b.translated === 'string' ? b.translated : ''
+      }));
+      const res = await api.checkGrammar({
+        blocks: slim,
+        targetLang: state.activeDoc.targetLang || els.targetLangSelect.value || 'vi'
+      });
+      const fixes = Array.isArray(res?.fixes) ? res.fixes : [];
+      if (!fixes.length) {
+        showToast(`Đã rà soát ${res?.checkedBlocks || 0} đoạn (${res?.engine || 'Vale'}) — văn phong & ngữ pháp chuẩn, không có lỗi cần sửa!`, 4200);
+        return;
+      }
+      const fixMap = new Map(fixes.map((f) => [f.id, f.fixed]));
+      let applied = 0;
+      for (const b of state.activeDoc.blocks || []) {
+        if (fixMap.has(b.id) && fixMap.get(b.id) !== b.translated) {
+          if (!state.aiBlockOriginals.has(b.id)) state.aiBlockOriginals.set(b.id, b.translated);
+          b.translated = fixMap.get(b.id);
+          b.edited = true;
+          applied++;
+        }
+      }
+      if (applied > 0) {
+        await persistActiveDocument();
+        renderWorkspacePanes();
+        renderAuditDrawer();
+        showToast(`Đã chuẩn hóa ${applied} đoạn (${res.issues?.length || applied} lỗi ngữ pháp/văn phong · ${res.engine})! Bấm "So sánh sửa" để xem Diff.`, 5200);
+      }
+    } catch (err) {
+      showToast(`Lỗi kiểm tra ngữ pháp: ${err.message}`);
+    } finally {
+      els.runGrammarFixBtn.disabled = false;
+      els.runGrammarFixBtn.textContent = 'Sửa ngữ pháp & văn phong (LanguageTool + Vale)';
+    }
   });
 }
 
