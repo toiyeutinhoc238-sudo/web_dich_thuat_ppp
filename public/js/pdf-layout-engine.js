@@ -1372,7 +1372,7 @@ function mapToSafeFontFamily(realName, styleFamily = '') {
 const BULLET_GLYPH_RE = /^[•●▪▫◦‣⁃■□▸▹►◆◇➢➤➔»¾]$/;
 const BULLET_LINE_RE = /^([•●▪▫◦‣⁃■□▸▹►◆◇➢➤➔»¾]\s*|[-–—*]\s+|[-–—](?=[A-ZÀ-Ỹ][a-zà-ỹ])|\([a-z0-9]+\)\s+)/;
 const NUMBERED_STEP_RE = /^\d{1,2}\.\s+[A-ZÀ-Ỹ]/;
-const REF_TAG_ONLY_RE = /^\[\d{1,3}\]$/;
+const REF_TAG_ONLY_RE = /^(?:\[\d{1,3}\]\.?|\d{1,3}\.)$/;
 const REF_HEADING_RE = /^(\d+(\.\d+)*\.?\s*)?(References|Bibliography|Works\s+Cited|Reference\s+List|Tài\s+liệu\s+tham\s+khảo|参\s*考\s*文\s*献)\s*$/i;
 const ENDNOTES_HEADING_RE = /^(Endnotes|Notes|Footnotes|Appendix|Appendices|Phụ\s+lục|Chú\s+thích)\b/i;
 const REF_START_RE = /^(\[\d{1,3}\]\.?\s+|\d{1,3}\.\s+[A-ZÀ-Ỹ]|[A-ZÀ-Ỹ][A-Za-zÀ-ỹ'’\-]+,\s+[A-Z]\.|[-—–]{2,}\.\s*\d{4})/;
@@ -1758,15 +1758,20 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
           ? Math.max(Math.max(item.fontSize, ln.fontSize) * 3.4, 44)
           : Math.max(Math.max(item.fontSize, ln.fontSize) * 2.45, 32);
 
-      // a "[4]" tag that opens a reference in the next column must not hang on the end of this column's text line (an inline citation sits a word-space away)
-      if (item.isRefTagOnly && !ln.startsWithRefTagOnly && !item.isBulletGlyph && item.x >= ln.right && horizGap > Math.max(item.fontSize, ln.fontSize) * 1.6) continue;
+      // a "[4]" or "26." tag that opens a reference in the next column must not hang on the end of this column's text line
+      if (item.isRefTagOnly && !ln.startsWithRefTagOnly && !item.isBulletGlyph && item.x >= ln.right && horizGap > Math.max(item.fontSize, ln.fontSize) * 1.4) continue;
+      // Conversely, a standalone ref-tag line ("26.") in the left column must not swallow text across the main column gutter into the right column
+      const refTagBridgesMainCol =
+        (ln.startsWithRefTagOnly || item.isRefTagOnly) &&
+        horizGap > Math.max(Math.max(item.fontSize, ln.fontSize) * 3.8, 44);
 
-      // Guard against bridging across ANY multi-column gutter (2, 3, 4, 5, 6+ columns!) — never block bullet/ref-tag attachments!
+      // Guard against bridging across ANY multi-column gutter (2, 3, 4, 5, 6+ columns!) — never block bullet/ref-tag attachments within the same column!
       const crossesColumnGutter =
-        !isBulletAttach &&
-        !item.isRefTagOnly &&
-        !ln.startsWithRefTagOnly &&
-        spansCrossAnyGutter(leftBox, rightBox, horizGap, Math.min(item.fontSize, ln.fontSize));
+        refTagBridgesMainCol ||
+        (!isBulletAttach &&
+          !item.isRefTagOnly &&
+          !ln.startsWithRefTagOnly &&
+          spansCrossAnyGutter(leftBox, rightBox, horizGap, Math.min(item.fontSize, ln.fontSize)));
       if (!crossesColumnGutter && horizGap >= -Math.min(item.fontSize, ln.fontSize) * 0.65 && horizGap <= maxGap) {
         if (
           horizGap > Math.max(2, Math.min(item.fontSize, ln.fontSize) * 0.45) && // a bracket's own stem right behind the previous word is not a table rule
@@ -1842,8 +1847,9 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       const containedInside =
         (b.x >= a.x - 4 && b.right <= a.right + 4) ||
         (a.x >= b.x - 4 && a.right <= b.right + 4);
-      const crossesMid = !containedInside && spansCrossAnyGutter(leftBox, rightBox, gap, Math.min(a.fontSize, b.fontSize));
-      const maxGap = Math.max(Math.max(a.fontSize, b.fontSize) * 2.45, 32);
+      const isLeftRefTag = leftBox.startsWithRefTagOnly && gap >= -4 && gap <= Math.max(Math.max(a.fontSize, b.fontSize) * 3.8, 44);
+      const crossesMid = !containedInside && !isLeftRefTag && spansCrossAnyGutter(leftBox, rightBox, gap, Math.min(a.fontSize, b.fontSize));
+      const maxGap = isLeftRefTag ? Math.max(Math.max(a.fontSize, b.fontSize) * 3.8, 44) : Math.max(Math.max(a.fontSize, b.fontSize) * 2.45, 32);
       if (containedInside || (!crossesMid && gap >= -Math.min(a.fontSize, b.fontSize) * 0.65 && gap <= maxGap)) {
         if (!containedInside && gap > Math.max(2, Math.min(a.fontSize, b.fontSize) * 0.45) && hasVerticalBorderBetween(pagePixels, pageW, pageH, leftBox.right, rightBox.x, Math.min(a.y, b.y), Math.max(a.bottom, b.bottom))) {
           continue;
@@ -3164,9 +3170,19 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       continue;
     }
 
-    // Page 1 Copyright notice at very bottom (y > 88.5%)
-    if (pageNum === 1 && ln.y > pageH * 0.885 && ln.fontSize < 16) {
-      copyrightLines.push(ln);
+    // Page 1 Copyright / Publisher notice at very bottom (y > 88.5%) — NEVER hijack the last line of an affiliation block!
+    const isRealCopyrightOrPublisher =
+      /(?:copyright|©|all rights reserved|creative commons|open access|cc-?by|licen[cs]e|published by|springer|elsevier|wiley|taylor\s*&\s*francis|ieee|acm\b|vol\.?\s*:\s*\(\d+\))/i.test(ln.text);
+    if (
+      pageNum === 1 &&
+      ln.y > pageH * 0.885 &&
+      ln.fontSize < 16 &&
+      (isRealCopyrightOrPublisher || (copyrightLines.length > 0 && ln.x >= copyrightLines[0].x - 10 && ln.y >= copyrightLines[copyrightLines.length - 1].y - 4))
+    ) {
+      // Strip Springer's technical "Vol.:(0123456789)" placeholder stamp if it stands alone
+      if (!/^Vol\.?\s*:\s*\(0123456789\)$/i.test(ln.text.trim())) {
+        copyrightLines.push(ln);
+      }
       continue;
     }
 
@@ -3223,32 +3239,56 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     if (inReferences) {
       if (prev && !prev.isRefHeading) {
         const verticalGap = ln.y - prev.bottom;
-        const startsNumberedTag = /^\[\d{1,3}\]\.?\s+/.test(ln.text);
+        const startsNumberedTag = /^(?:\[\d{1,3}\]\.?|\d{1,3}\.)\s+/.test(ln.text);
+        const isStandaloneRefTag = REF_TAG_ONLY_RE.test(ln.text.trim());
+        const prevIsStandaloneRefTag = REF_TAG_ONLY_RE.test(prev.text.trim());
         const prevEndsCommaOrAnd = /(?:,|and|&)\s*$/i.test(prev.text);
         const isHangingCont =
           !startsNumberedTag &&
+          !isStandaloneRefTag &&
           (ln.x > prev.firstLineX + Math.max(8, prev.fontSize * 0.65) ||
             (prev.refTextStartX && Math.abs(ln.x - prev.refTextStartX) <= 14));
         const startsNewRef =
           startsNumberedTag ||
+          isStandaloneRefTag ||
           (REF_START_RE.test(ln.text) && !isHangingCont && !prevEndsCommaOrAnd) ||
           (prev.hadHangingCont && Math.abs(ln.x - prev.firstLineX) <= 10 && !prevEndsCommaOrAnd) ||
           (verticalGap > prev.fontSize * 0.58 && !prevEndsCommaOrAnd && /[.?!\d\/)]$/.test(prev.text)) ||
           ln.zone !== prev.zone;
 
-        if (!startsNewRef && verticalGap >= -prev.fontSize * 0.35 && verticalGap <= prev.fontSize * 1.15) {
+        // If `prev` is a standalone ref tag ("26.") on the same baseline as `ln` ("S. Singh..."), attach `ln` to `prev`
+        if (prevIsStandaloneRefTag && Math.abs(ln.y - prev.y) <= Math.max(7, prev.fontSize * 0.7) && ln.zone === prev.zone) {
+          prev.refTextStartX = ln.x;
+          candidate = prev;
+        } else if (!startsNewRef && verticalGap >= -prev.fontSize * 0.35 && verticalGap <= prev.fontSize * 1.15) {
           if (isHangingCont) prev.hadHangingCont = true;
           candidate = prev;
         }
       }
     } else if (prev) {
+      const isPage1SmallNote = isPageOne && ln.fontSize <= earlyMedianFs * 0.94;
+      const prevIsPage1SmallNote = isPageOne && prev.fontSize <= earlyMedianFs * 0.94;
+      const isNumberedAffilStart =
+        isPage1SmallNote &&
+        /^(?:[1-9]\d?|[¹²³⁴⁵⁶⁷⁸⁹])\s+[A-ZÀ-Ỹ]/.test(ln.text) &&
+        !/^(?:19|20)\d{2}\b/.test(ln.text);
+      const isCorrOrEmailLine =
+        isPage1SmallNote &&
+        (/^[*✉†‡]\s*[A-ZÀ-Ỹ]/.test(ln.text) || /^[\w.+-]+@[\w-]+\.[\w.-]+$/.test(ln.text.trim()));
+      const prevWasCorrOrEmail =
+        prevIsPage1SmallNote &&
+        (/^[*✉†‡]\s*[A-ZÀ-Ỹ]/.test(prev.text) || /@[\w-]+\.[\w.-]+/.test(prev.text));
+
       const isMetaBoundary =
         /^(Corresponding Author|ACCEPTED:|PUBLISHED:|DOI:|Funding:|Conflicts of Interest:|Publisher’s Note:|Publisher's Note:|\|\s*[A-Z]{3,}|收稿日期[:：]|摘\s*要|关\s*键\s*词|——)/i.test(ln.text) ||
         /^(Corresponding Author|ACCEPTED:|Funding:|Conflicts of Interest:|\|\s*[A-Z]{3,}|收稿日期[:：]|摘\s*要|关\s*键\s*词|——)/i.test(prev.text) ||
+        isNumberedAffilStart ||
+        isCorrOrEmailLine ||
+        (prevWasCorrOrEmail && (isNumberedAffilStart || /^[\w.+-]+@[\w-]+\.[\w.-]+$/.test(ln.text.trim()))) ||
         (isPageOne && ln.y < pageH * 0.42 && /(大学|学院|研究所|实验室|University|Faculty|Department|Institute)/i.test(ln.text) && !/(大学|学院|研究所|实验室|University|Faculty|Department|Institute)/i.test(prev.text)) ||
         (ln.isItalic && /^\d+\s*[A-Z]/.test(ln.text)) ||
         // affiliation lines that start with a letter marker (ᵃ / a, ᵇ / b ...) each open their own affiliation
-        (isPageOne && ln.y < pageH * 0.46 && /^[a-d\u1D43\u1D47\u1D9C\u1D48](?=[A-Z])/.test(ln.text) && /^[a-d\u1D43\u1D47\u1D9C\u1D48](?=[A-Z])/.test(ln.text)) ||
+        (isPageOne && ln.y < pageH * 0.46 && /^[a-d\u1D43\u1D47\u1D9C\u1D48](?=[A-Z])/.test(ln.text)) ||
         // the keyword / article-history list of the ARTICLE INFO sidebar: one entry per line
         (ln.bandColInfo?.maxSingleColW && ln.colIndex === 0 && prev.bandColInfo?.maxSingleColW && prev.colIndex === 0 && ln.text.length < 48 && !/[.:]$/.test(prev.text) === true && /^[A-ZÀ-Ỹ]/.test(ln.text)) ||
         (ln.bandColInfo?.maxSingleColW && ln.colIndex === 0 && /^(Keywords?|Article history|Received|Accepted|Available online|Revised)\b/i.test(ln.text)) ||
@@ -3292,6 +3332,16 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         ln.x > prev.firstLineX &&
         ln.x - prev.firstLineX <= prev.fontSize * 4.2;
 
+      // Hanging continuation of a numbered Page 1 affiliation ("1 Department of..." + indented line 2 "for Research...")
+      const isHangingAffilCont =
+        isPageOne &&
+        prev.fontSize <= earlyMedianFs * 0.98 &&
+        /^(?:[1-9]\d?|[¹²³⁴⁵⁶⁷⁸⁹])\s+[A-ZÀ-Ỹ]/.test(prev.text) &&
+        !isNumberedAffilStart &&
+        !isCorrOrEmailLine &&
+        ln.x > prev.firstLineX &&
+        ln.x - prev.firstLineX <= Math.max(36, prev.fontSize * 3.6);
+
       // A long URL wrapped at "-" or "/" leaves its tail alone on the next line ("…kT-" + "TDgoo/edit"): it belongs to the same block
       const isUrlWrapCont =
         /https?:\/\/\S*$/.test(prev.text) &&
@@ -3303,6 +3353,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         !prev.isBulletStart &&
         !prevIsNumberedStep &&
         !isHangingHeadingCont &&
+        !isHangingAffilCont &&
         !isUrlWrapCont &&
         !isHangingStepCont &&
         !ln.isBulletStart &&
@@ -3340,6 +3391,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       const sameLeftOrIndent =
         isHangingHeadingCont ||
         isHangingStepCont ||
+        isHangingAffilCont ||
         Math.abs(ln.x - prevAnchorX) <= Math.max(24, prev.fontSize * 1.6) ||
         (prev.lineCount === 1 && !prev.isBulletStart && prev.x > ln.x && prev.x - ln.x <= prev.fontSize * 5.5) ||
         (isTrulyCenteredShortLine && Math.abs((ln.x + ln.right) / 2 - (prev.x + prev.right) / 2) <= 24);
@@ -3686,11 +3738,18 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       type = 'heading';
     } else if (b.isRefEntry) {
       type = 'reference';
-      const m = clean.match(/^(\[\d{1,3}\])\.?\s+([\s\S]+)$/);
+      const m = clean.match(/^(\[\d{1,3}\]|\d{1,3}\.)\s+([\s\S]+)$/);
       if (m) {
         refNumber = m[1];
         sourceText = m[2].trim();
       }
+    } else if (
+      isPageOne &&
+      (b.fontSize <= medianBodySize * 0.98 || b.y > pageH * 0.55) &&
+      (/^(?:[*✉†‡]\s*[A-ZÀ-Ỹ]|[1-9]\d?\s+(?:Department|Institute|Faculty|School|Center|Centre|College|University|Imam|Laboratory|Lab\b|Hospital|Division|Instrument|Khoa|Viện|Trường|Trung\s*tâm)|[\w.+-]+@[\w-]+\.[\w.-]+$)/i.test(clean))
+    ) {
+      type = 'affiliation';
+      sourceText = clean;
     } else if (b.isBulletStart) {
       type = 'bullet';
       sourceText = clean.replace(/^[•●▪▫◦‣⁃■□▸▹►◆◇➢➤➔»¾]\s*/, '').trim();
@@ -3940,7 +3999,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
-export const EXTRACT_VERSION = 28;
+export const EXTRACT_VERSION = 29;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();
