@@ -5,6 +5,7 @@
  * Best effort: any failure or timeout just returns null and the popover shows its other sections.
  */
 import { cget, cset } from './lookup-cache.mjs';
+import { offlineTranslations } from './wordlist.mjs';
 const ISO3 = { zh: 'cmn' }; // freedictionaryapi uses ISO 639-3 for Chinese
 
 async function getJson(url, ms = 6000) {
@@ -94,12 +95,17 @@ export async function lookupWord(word, sourceLang = 'en', targetLang = 'vi', { r
     if (!out.synonyms.length) out.synonyms = [...new Set((e0.meanings || []).flatMap((m) => m.synonyms || []))].slice(0, 6);
   }
 
+  // the online dictionaries know no (or no Vietnamese) translation: fall back to the bundled word list
+  if (!out.translations.length) out.translations = await offlineTranslations(w, sl, tl);
+  if (out.translations.length && !out.offlineList && !trs.size) out.offlineList = true;
+
   if (!out.entries.length && !out.translations.length) {
     // a definite "not a word" is remembered; a network failure is not
     if (free !== null || (en && en.notFound)) return cset(key, null);
     return (await cget(key, { stale: true }))?.v ?? null; // offline: an older answer beats none
   }
   if (!out.url) out.url = `https://en.wiktionary.org/wiki/${encodeURIComponent(w.toLowerCase())}`;
+  if (free === null && !e0) return out; // online sources unreachable: show the offline list but do not cache this partial answer
   return cset(key, out);
 }
 

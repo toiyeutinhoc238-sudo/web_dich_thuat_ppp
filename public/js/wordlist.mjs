@@ -1,0 +1,37 @@
+// Offline English <-> Vietnamese word list (built by scripts/build-wordlist.js from Wiktionary via kaikki.org, CC BY-SA 4.0).
+// Used by the word popover when the online dictionaries have no Vietnamese translation or cannot be reached.
+// Shared by the browser (fetch) and the Node server (reads public/wordlists from disk). Every failure returns [] quietly.
+
+const files = { 'en-vi': 'wordlist-en-vi.json', 'vi-en': 'wordlist-vi-en.json' };
+const loaded = new Map();
+
+async function readList(name) {
+  if (typeof window === 'undefined' && typeof process !== 'undefined' && process.versions?.node) {
+    const fs = await import('node:fs/promises');
+    const url = await import('node:url');
+    const p = url.fileURLToPath(new URL(`../wordlists/${name}`, import.meta.url));
+    return JSON.parse(await fs.readFile(p, 'utf8'));
+  }
+  const res = await fetch(new URL(`../wordlists/${name}`, import.meta.url));
+  if (!res.ok) throw new Error(String(res.status));
+  return res.json();
+}
+
+function load(pair) {
+  if (!loaded.has(pair)) loaded.set(pair, readList(files[pair]).catch(() => null));
+  return loaded.get(pair);
+}
+
+const base = (c) => String(c || '').toLowerCase().split('-')[0];
+
+/** Translations of one word (en -> vi or vi -> en) from the bundled list; [] when unsupported, unknown or unavailable. */
+export async function offlineTranslations(word, sourceLang, targetLang, max = 6) {
+  const sl = base(sourceLang);
+  const tl = base(targetLang);
+  const pair = sl === 'en' && tl === 'vi' ? 'en-vi' : sl === 'vi' && tl === 'en' ? 'vi-en' : null;
+  if (!pair) return [];
+  const list = await load(pair);
+  if (!list) return [];
+  const w = String(word || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  return (Object.prototype.hasOwnProperty.call(list, w) ? list[w] : []).slice(0, max);
+}

@@ -1,0 +1,8 @@
+wordlist-en-vi.json / wordlist-vi-en.json
+
+Derived from Wiktionary (English and Vietnamese editions) through the machine-readable extracts of kaikki.org,
+produced with wiktextract (https://github.com/tatuylonen/wiktextract). Wiktionary content is available under
+CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/) and GFDL; the word lists inherit that licence:
+you may share and adapt them if you credit Wiktionary contributors and keep the same licence.
+
+Rebuild with scripts/build-wordlist.js (instructions at the top of that file).
