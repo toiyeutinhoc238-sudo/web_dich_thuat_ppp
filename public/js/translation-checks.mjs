@@ -2,7 +2,38 @@
 // Shared by the browser (gemini-client.js) and the Node server (lib/translator.js).
 import LANG_STYLE from './lang-style-data.mjs';
 
+const EN_STYLE =
+  '(1) Write natural, precise scholarly English: concrete verbs and noun phrases instead of word-for-word calques of the source; no contractions; no colloquialisms. ' +
+  '(2) Keep one spelling variety (American) and one term per concept throughout. ' +
+  '(3) Use the conventional section wording (Introduction, Literature review, Methods, Results and discussion, Conclusion, References). ' +
+  '(4) Put the main clause first and keep sentences readable: split a very long source sentence only where the meaning is unchanged. ' +
+  '(5) Decimal point and comma thousands separators (3.5, 1,000); write dates unambiguously ("15 October 2025").';
+
+/** Notes for the SOURCE language: what it leaves implicit and the target language must make explicit. */
+export function getSourceLangNote(sourceLang, targetLang) {
+  const sl = String(sourceLang || '').split('-')[0];
+  const tl = String(targetLang || '').split('-')[0];
+  if (sl === tl) return '';
+  if (sl === 'vi') {
+    return (
+      'Source-language notes (Vietnamese): Vietnamese leaves subjects, articles, plural and tense implicit, so infer them from context: "các/những" signal plural, ' +
+      '"đã" past, "đang" progressive, "sẽ" future, "được/bị" passive; supply the subject the sentence needs (this study, the authors, students) instead of leaving it out; ' +
+      'add articles (a/an/the) where the target language needs them; render nominalisations ("sự/việc/quá trình + verb") as natural verbs or noun phrases, not word for word; ' +
+      'split a Vietnamese sentence strung together with commas into the clauses it really contains; resolve "này/đó/nó/họ" to the right antecedent; ' +
+      'translate classifier and filler words ("cái", "con", "những", "thực hiện", "tiến hành", "làm cho") by meaning, never literally; ' +
+      'keep the author-given order of Vietnamese personal names (family name first) with every diacritic, and give an institution its official name in the target language ("Trường Đại học Mở Hà Nội" -> "Hanoi Open University"); ' +
+      'Vietnamese uses a decimal comma and a thousands point (3,5 and 1.000): convert them to the target language convention; ' +
+      'keep reference entries, DOIs and URLs exactly as written.'
+    );
+  }
+  if (sl === 'zh' || sl === 'ja' || sl === 'ko') {
+    return 'Source-language notes: the source leaves subjects, articles, plural and tense implicit: infer them from context and make them explicit in the target language; render long modifier chains as relative clauses; do not translate literally.';
+  }
+  return '';
+}
+
 export function getLangStyleRules(lang) {
+  if (String(lang || '').split('-')[0] === 'en') return EN_STYLE;
   const d = LANG_STYLE[lang] || LANG_STYLE[String(lang || '').split('-')[0]];
   if (!d || !d.style.length) return '';
   const terms = d.terms.length
@@ -37,6 +68,7 @@ const VI_REPEAT = /(?:^|[\s,.;:(])(của|và|là|được|các|những|trong|v�
 const VI_NEGATION = /(không|chưa|chẳng|chả|đừng|khó|cấm|vô|phi|bất|thiếu|ngoại trừ|trừ khi|nếu không|chớ|ngăn|tránh|từ chối)/iu;
 const EN_NEGATION_SRC = /\b(?:not|cannot|can't|isn't|aren't|doesn't|don't|didn't|won't|wasn't|weren't|never|neither)\b/i;
 const EN_REPEAT = /\b(the|a|an|of|to|in|is|are|that|and)\s+\1\b/i;
+const VI_DIAC_G = /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/gi;
 const NON_ASCII_DIGITS = /[\u0660-\u0669\u06F0-\u06F9\u0966-\u096F\u09E6-\u09EF\uFF10-\uFF19]/;
 
 function numberTokens(text) {
@@ -88,6 +120,16 @@ export function checkTranslation({ source, translated, type }, targetLang) {
     if (r < d.ratio[0] * 0.6) issues.push({ kind: 'length', level: 'error', msg: `translation is far too short (ratio ${r.toFixed(2)}); do not omit any sentence` });
     else if (r > d.ratio[1] * 1.8) issues.push({ kind: 'length', level: 'error', msg: `translation is far too long (ratio ${r.toFixed(2)}); do not add commentary` });
     else if (r < d.ratio[0] || r > d.ratio[1]) issues.push({ kind: 'length', level: 'warning', msg: `length ratio ${r.toFixed(2)} outside [${d.ratio[0]}, ${d.ratio[1]}]` });
+  }
+  // 5. A Vietnamese source that still shows Vietnamese words in the translation was only partly translated
+  if (String(targetLang || '').split('-')[0] !== 'vi' && (!type || !/reference/i.test(type))) {
+    const viCount = (s) => (s.match(VI_DIAC_G) || []).length;
+    const letters = (s) => (s.match(/\p{L}/gu) || []).length;
+    const sl = letters(cleanSrc) || 1;
+    const dl = letters(cleanDst) || 1;
+    if (viCount(cleanSrc) / sl > 0.03 && viCount(cleanDst) >= 6 && viCount(cleanDst) / dl > 0.05) {
+      issues.push({ kind: 'untranslated', level: 'error', msg: 'part of the text is still in Vietnamese: translate every sentence into the target language (only personal names may keep their diacritics)' });
+    }
   }
   issues.push(...checkGrammar(src, dst, targetLang));
   return issues;

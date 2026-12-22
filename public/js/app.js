@@ -2344,6 +2344,12 @@ function isClientBlockUnderTranslated(b, options) {
 
   const viRe = /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/i;
   if (targetLang === 'vi' && (src.match(viRe) || []).length >= 3) return false;
+  // Vietnamese source that still reads as Vietnamese in the translation: unfinished
+  if (targetLang !== 'vi' && b.type !== 'reference') {
+    const dia = (t) => (t.match(new RegExp(viRe.source, 'gi')) || []).length;
+    const lets = (t) => (t.match(/\p{L}/gu) || []).length || 1;
+    if (dia(src) / lets(src) > 0.03 && dia(val) >= 6 && dia(val) / lets(val) > 0.05) return true;
+  }
 
   const norm = (t) =>
     t

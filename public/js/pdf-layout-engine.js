@@ -4212,7 +4212,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
 
   // A wrapped tail of the "Keywords:" / "Abstract:" line ("... QUIZIZZ" + "software") may fall into the next layout band and
   // become its own block: glue short lowercase fragments sitting right under such a label back onto it.
-  const LABEL_RE = /^(Abstract|Keywords?|Key\s*words|Tóm\s*tắt|Từ\s*khóa)\s*[:：]/i;
+  const LABEL_RE = /^\**(Abstract|Keywords?|Key\s*words|Tóm\s*tắt|Từ\s*khóa)\s*[:：]/i;
   for (let t = pageItems.length - 1; t >= 0; t--) {
     const tail = pageItems[t];
     if (
@@ -4220,8 +4220,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       typeof tail.source !== 'string' ||
       !tail.bbox ||
       LABEL_RE.test(tail.source) ||
-      tail.source.trim().split(/\s+/).length > 4 ||
-      !/^[a-zà-ỹ0-9]/.test(tail.source.trim())
+      tail.source.trim().split(/\s+/).length > 10 ||
+      !/^\**[a-zà-ỹ0-9]/.test(tail.source.trim())
     ) {
       continue;
     }
@@ -4241,7 +4241,10 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       }
     }
     if (head) {
-      head.source = `${head.source} ${tail.source.trim()}`.replace(/\s+/g, ' ');
+      // both parts may carry inline italic markers (*...*): join them into one italic run
+      head.source = (/\*$/.test(head.source.trim()) && /^\*/.test(tail.source.trim()) && !/\*\*$/.test(head.source.trim())
+        ? `${head.source.trim().slice(0, -1)} ${tail.source.trim().slice(1)}`
+        : `${head.source} ${tail.source.trim()}`).replace(/\s+/g, ' ');
       head.bbox = { ...head.bbox, h: tail.bbox.y + tail.bbox.h - head.bbox.y };
       pageItems.splice(t, 1);
     }
@@ -4393,7 +4396,7 @@ function linkSplitParagraphs(blocks) {
 
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
 const INK_BOLD_RATIO = 1.22;
-export const EXTRACT_VERSION = 36;
+export const EXTRACT_VERSION = 37;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();

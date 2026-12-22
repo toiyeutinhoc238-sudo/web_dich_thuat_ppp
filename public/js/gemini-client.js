@@ -14,7 +14,7 @@ import {
   maskAcademicPlaceholders,
   restoreAcademicPlaceholders
 } from './rosettex-pipeline.js';
-import { checkTranslation, blockingIssues, issueNote, GRAMMAR_FIDELITY, getDomainStyleNote } from './translation-checks.mjs';
+import { checkTranslation, blockingIssues, issueNote, GRAMMAR_FIDELITY, getDomainStyleNote, getSourceLangNote } from './translation-checks.mjs';
 import { DOMAIN_NAMES } from './domains.js';
 
 const KEY_STORAGE = 'ppp_gemini_api_key';
@@ -372,6 +372,10 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
     return chunks;
   };
 
+  const viGuess = (() => {
+    const all = joinedSource;
+    return (all.match(/[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/gi) || []).length > all.length / 40 ? 'vi' : 'auto';
+  })();
   const translateChunkList = async (list, maxBlocks, maxChars, strictRetry = false) => {
     const chunks = buildChunks(list, maxBlocks, maxChars);
     for (const rawChunk of chunks) {
@@ -390,6 +394,7 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
         `Style & Tone: ${TONE_INSTRUCTIONS[tone] || TONE_INSTRUCTIONS.formal}`,
         `Language-specific academic style guide: ${styleGuide}`,
         getDomainStyleNote(domain) ? `Field conventions: ${getDomainStyleNote(domain)}` : '',
+        getSourceLangNote(sourceLang === 'auto' ? viGuess : sourceLang, targetLang),
         GRAMMAR_FIDELITY,
         strictRetry
           ? 'URGENT RETRY: Translate 100% of EVERY SINGLE sentence and heading below completely — leave ZERO untranslated sentences!'
