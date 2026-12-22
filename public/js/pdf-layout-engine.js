@@ -1993,9 +1993,161 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     }
   }
 
-  // Step 2: Detect pure vector figures above `Figure X.` / `Fig. X` captions (column-aware so multi-column pages never slice the top of a figure!)
+  // Helper: find maximum right edge across a left-margin side caption and its wrapped continuation lines
+  const getSideCaptionMaxRight = (cap) => {
+    let maxR = cap.right;
+    let lastBot = cap.bottom;
+    const cands = lines
+      .filter((ln) => ln !== cap && ln.y >= cap.y - 2 && ln.y <= cap.y + pageH * 0.14 && Math.abs(ln.x - cap.x) <= 6 && ln.right < pageW * 0.36)
+      .sort((a, b) => a.y - b.y);
+    for (const ln of cands) {
+      if (TABLE_CAPTION_RE.test(ln.text) || FIG_CAPTION_RE.test(ln.text)) break;
+      if (ln.y - lastBot > Math.max(12, cap.fontSize * 1.6)) break;
+      maxR = Math.max(maxR, ln.right);
+      lastBot = Math.max(lastBot, ln.bottom);
+    }
+    return maxR;
+  };
+
+  // Step 1.9: Detect SIDE-MARGIN BOOKTABS TABLES (Springer / Nature / Elsevier style: narrow "Table N" caption in left margin,
+  // horizontal-rule table sitting immediately to its RIGHT at the same vertical band — e.g. Page 2 Table 1, Page 8 Table 3!).
+  // Must run BEFORE Step 2 (figCaptions) so a figure caption below never steals the table above it, and BEFORE Step 3b so
+  // caption continuation lines on the left never get merged into table cells!
+  {
+    const sideTableCaps = lines.filter(
+      (ln) => TABLE_CAPTION_RE.test(ln.text) && ln.x < pageW * 0.22 && ln.right < pageW * 0.36
+    );
+    for (const cap of sideTableCaps) {
+      const capMaxRight = getSideCaptionMaxRight(cap);
+      const sideXMin = Math.max(capMaxRight + 4, pageW * 0.25);
+      const yTopSearch = Math.max(pageH * 0.055, cap.y - 18);
+      const yBotSearch = Math.min(pageH * 0.94, cap.y + pageH * 0.65);
+      const rules = findHorizontalRules(pagePixels, pageW, pageH, yTopSearch, yBotSearch, pageW * 0.30).filter(
+        (r) => r.x0 >= sideXMin - 18 && r.x1 - r.x0 >= pageW * 0.34
+      );
+      if (rules.length < 2) continue;
+      const anchor = rules.find((r) => r.y0 >= cap.y - 16 && r.y0 <= cap.y + pageH * 0.09);
+      if (!anchor) continue;
+
+      const kept = [anchor];
+      let ux0 = anchor.x0;
+      let ux1 = anchor.x1;
+      for (const r of rules) {
+        if (r === anchor || r.y0 < anchor.y0) continue;
+        if (Math.abs(r.x0 - anchor.x0) > pageW * 0.06 || Math.abs(r.x1 - anchor.x1) > pageW * 0.06) continue;
+        const prev = kept[kept.length - 1];
+        if (r.y0 - prev.y1 > pageH * 0.35) break;
+        const capBetween = lines.some(
+          (ln) =>
+            ln !== cap &&
+            ln.y >= prev.y1 - 1 &&
+            ln.bottom <= r.y0 + 1 &&
+            (TABLE_CAPTION_RE.test(ln.text) || FIG_CAPTION_RE.test(ln.text))
+        );
+        if (capBetween) break;
+        kept.push(r);
+        ux0 = Math.min(ux0, r.x0);
+        ux1 = Math.max(ux1, r.x1);
+      }
+      if (kept.length < 2) continue;
+
+      const region = {
+        x: Math.max(sideXMin - 4, ux0 - 3),
+        right: Math.min(pageW - 4, ux1 + 3),
+        y: Math.max(0, kept[0].y0 - 3),
+        bottom: Math.min(pageH, kept[kept.length - 1].y1 + 3)
+      };
+      region.w = region.right - region.x;
+      region.h = region.bottom - region.y;
+      if (region.w < pageW * 0.32 || region.h < 28) continue;
+
+      // Split any line that accidentally fused left-margin caption text with the table's first cell at region.x
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const ln = lines[i];
+        if (ln.x >= region.x - 3 || ln.right <= region.x + 8 || ln.bottom <= region.y || ln.y >= region.bottom) continue;
+        const segs = splitLinesIntoCellSegments([ln], pagePixels, pageW, pageH);
+        if (segs.length >= 2) lines.splice(i, 1, ...segs);
+      }
+
+      const already = bodyFigureRegions.some(
+        (r) => Math.min(r.bottom, region.bottom) - Math.max(r.y, region.y) > region.h * 0.4 && Math.min(r.right, region.right) - Math.max(r.x, region.x) > region.w * 0.4
+      );
+      if (!already) {
+        bodyFigureRegions.push({ ...region, isShadedTable: true, isRuleTable: true, isSideCaptionTable: true });
+      }
+    }
+  }
+
+  // Step 2: Detect pure vector figures above OR beside `Figure X.` / `Fig. X` captions (column-aware & side-margin-aware!)
   const figCaptions = lines.filter((ln) => FIG_CAPTION_RE.test(ln.text));
   for (const cap of figCaptions) {
+    // 2a. SIDE-MARGIN FIGURE CHECK (Springer / Nature style: narrow "Fig. N" caption in left margin, artwork to its RIGHT starting at cap.y — e.g. Fig. 4, Fig. 6!)
+    const isLeftMarginSideCap = cap.x < pageW * 0.22 && cap.right < pageW * 0.36;
+    if (isLeftMarginSideCap) {
+      const capMaxRight = getSideCaptionMaxRight(cap);
+      const sideXMin = Math.max(capMaxRight + 4, pageW * 0.25);
+      const sideXMax = pageW - 12;
+      // Check if an embedded raster figure ALREADY sits to the right of this side caption (e.g. Fig. 4 SEM/EDX maps)
+      const hasSideRaster = bodyFigureRegions.some(
+        (r) =>
+          !r.isRuleTable &&
+          !r.isMath &&
+          r.x >= sideXMin - 24 &&
+          r.y <= cap.y + pageH * 0.14 &&
+          r.bottom > cap.y + 24
+      );
+      if (hasSideRaster) continue;
+
+      // Determine safe vertical bottom bound below cap.y (stop before next caption, wide body prose, or running footer)
+      let sideBottomY = pageH * 0.92;
+      for (const ln of lines) {
+        if (ln === cap || ln.y <= cap.y + 24) continue;
+        if (ln.y >= sideBottomY) continue;
+        // Another caption below this side caption ends the artwork band
+        if ((FIG_CAPTION_RE.test(ln.text) || TABLE_CAPTION_RE.test(ln.text)) && ln.y > cap.y + pageH * 0.08) {
+          sideBottomY = Math.min(sideBottomY, ln.y - 4);
+          continue;
+        }
+        // Body prose starting below the figure (wide paragraph line across left or right column)
+        const isBodyProse =
+          ln.y > cap.y + pageH * 0.12 &&
+          ln.width > pageW * 0.34 &&
+          ln.text.length >= 34 &&
+          (ln.text.match(/\p{L}{2,}/gu) || []).length >= 5;
+        if (isBodyProse) {
+          sideBottomY = Math.min(sideBottomY, ln.y - 4);
+        }
+      }
+      // Also stop before any already-detected table sitting below cap.y
+      for (const r of bodyFigureRegions) {
+        if (r.isRuleTable && r.y > cap.y + pageH * 0.08 && r.y < sideBottomY) {
+          sideBottomY = Math.min(sideBottomY, r.y - 4);
+        }
+      }
+
+      const sideBox = findVectorArtworkBounds(
+        pagePixels,
+        pageW,
+        pageH,
+        Math.max(pageH * 0.055, cap.y - 12),
+        sideBottomY,
+        sideXMin,
+        sideXMax
+      );
+      if (sideBox && sideBox.w >= pageW * 0.32 && sideBox.h >= pageH * 0.10) {
+        const clashesTable = bodyFigureRegions.some(
+          (r) =>
+            r.isRuleTable &&
+            Math.min(r.bottom, sideBox.bottom) - Math.max(r.y, sideBox.y) > sideBox.h * 0.25 &&
+            Math.min(r.right, sideBox.right) - Math.max(r.x, sideBox.x) > sideBox.w * 0.25
+        );
+        if (!clashesTable) {
+          bodyFigureRegions.push(sideBox);
+          continue;
+        }
+      }
+    }
+
     // Determine whether this figure caption belongs to one column (e.g. Fig. 1 left col, Fig. 2 right col) or full width
     const hasRowSiblingCap = figCaptions.some((c2) => c2 !== cap && Math.abs(c2.y - cap.y) <= Math.max(36, cap.fontSize * 3.5));
     const isNarrowCap = cap.width < pageW * 0.52;
@@ -2024,6 +2176,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
 
     const hasRasterAbove = bodyFigureRegions.some(
       (r) =>
+        !r.isRuleTable &&
         overlapsFigCol(r) &&
         r.bottom <= cap.y + 12 &&
         cap.y - r.bottom < pageH * 0.28 &&
@@ -2034,6 +2187,12 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
 
     // Find bottom of last normal (non-diagram) body prose/heading line above this Figure caption IN THE SAME COLUMN!
     let proseBottomAbove = Math.max(pageH * 0.04, ...lines.filter((ln) => ln.y <= pageH * 0.05 && ln.bottom < pageH * 0.09).map((ln) => ln.bottom + 2));
+    // Never steal or crop over an already-detected table or figure sitting above this caption!
+    for (const r of bodyFigureRegions) {
+      if (overlapsFigCol(r) && r.bottom <= cap.y + 4 && r.bottom + 4 > proseBottomAbove) {
+        proseBottomAbove = r.bottom + 4;
+      }
+    }
     const wideProse = [];
     for (const ln of lines) {
       if (ln.y >= cap.y - 8 || ln.y <= pageH * 0.05) continue;
@@ -2479,6 +2638,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
   // Step 3b: tables with NO vertical rules (only horizontal lines, or none): rebuild them from the text geometry under a "Table N." caption
   for (const cap of cleanLines.filter((ln) => TABLE_CAPTION_RE.test(ln.text) && !consumedTableLines.has(ln))) {
     if (nativeTableBlocks.some((t) => t.y >= cap.bottom - 6 && t.y - cap.bottom < pageH * 0.06)) continue;
+    // Skip side-margin captions whose table was already captured to their right (Step 1.9)
+    if (bodyFigureRegions.some((r) => r.isRuleTable && r.x >= cap.right - 14 && Math.min(r.bottom, cap.bottom + 28) > Math.max(r.y, cap.y - 24))) continue;
     const below = cleanLines
       .filter((ln) => !consumedTableLines.has(ln) && ln !== cap && ln.y >= cap.bottom - 2 && ln.text.trim())
       .sort((a, b) => a.y - b.y || a.x - b.x);
@@ -4135,7 +4296,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
  * Full Publication-Grade PDF Mirror Extraction Pipeline v4
  */
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
-export const EXTRACT_VERSION = 32;
+export const EXTRACT_VERSION = 33;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();
