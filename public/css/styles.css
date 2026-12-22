@@ -862,6 +862,7 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
   gap: 2px;
   transition: background 0.12s;
 }
+.dropdown-item[hidden] { display: none; }
 .dropdown-item:hover { background: var(--bg-hover); }
 .dropdown-item .item-title { font-size: 13px; font-weight: 600; color: var(--text-primary); }
 .dropdown-item .item-sub { font-size: 11.5px; color: var(--text-muted); }

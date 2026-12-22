@@ -57,6 +57,7 @@ async function deletePdfLocal(docId) {
   try {
     const db = await openPdfDb();
     if (!db || !docId) return;
+    try { db.transaction(PDF_IDB_STORE, 'readwrite').objectStore(PDF_IDB_STORE).delete('docx_' + String(docId)); } catch {}
     await new Promise((resolve) => {
       const tx = db.transaction(PDF_IDB_STORE, 'readwrite');
       tx.objectStore(PDF_IDB_STORE).delete(String(docId));
@@ -238,6 +239,10 @@ export const api = {
       () => localEngine.deleteDocument(id)
     );
   },
+
+  /** Original .docx bytes (kept only in this browser's IndexedDB) for in-place export. */
+  saveOriginalDocx: (docId, arrayBuffer) => savePdfLocal('docx_' + docId, arrayBuffer),
+  getOriginalDocx: (docId) => getPdfLocal('docx_' + docId),
 
   uploadDocumentPdf: async (docId, arrayBuffer) => {
     if (!docId || !arrayBuffer) return { saved: false };

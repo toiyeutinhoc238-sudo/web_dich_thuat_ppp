@@ -9,6 +9,7 @@ import { createTableProvider } from './table-ai.js';
 import { prefetchLookups } from './lookup-prefetch.mjs';
 import { detectLanguageFromBlocks } from './lang-detect.js';
 import { extractDocxFile } from './doc-extractor.js';
+import { parseDocxForTranslation, buildTranslatedDocx } from './docx-inplace.js';
 import { extractPdfWithVisualLayout, renderOriginalPdfVisualsFromBuffer, EXTRACT_VERSION } from './pdf-layout-engine.js';
 import { LANGUAGES_19, runQualityAudit } from './rosettex-pipeline.js';
 import { buildDomainOptgroupsHtml, getDomainLabel } from './domains.js';
@@ -2259,6 +2260,7 @@ async function handleFileUpload(file) {
   try {
     let extractedVisualPages = null;
     let extractedPdfBytes = null;
+    let originalDocxBytes = null;
     let extractedAssetsMap = null;
     let scannedPagesNote = 0;
 
@@ -2350,7 +2352,31 @@ async function handleFileUpload(file) {
           payload.contentBase64 = String(dataUrl).split(',')[1] || '';
         }
 
-        const parsed = await api.uploadFile(payload);
+        let parsed = null;
+        if (isDocx) {
+          try {
+            const buf = await file.arrayBuffer();
+            const inplace = await parseDocxForTranslation(buf, file.name);
+            if (inplace.blocks.length) {
+              originalDocxBytes = buf;
+              parsed = {
+                title: inplace.title,
+                sourceType: 'docx',
+                sourceMeta: {
+                  fileName: file.name,
+                  pages: Math.max(1, Math.ceil(inplace.blocks.length / 18)),
+                  layout: 'single-column',
+                  citationId: 'File DOCX',
+                  inplaceDocx: true
+                },
+                blocks: inplace.blocks
+              };
+            }
+          } catch (docxErr) {
+            console.warn('In-place DOCX parse failed, using text extraction:', docxErr);
+          }
+        }
+        if (!parsed) parsed = await api.uploadFile(payload);
         applyAutoLanguages(parsed.blocks);
         const translatedBlocks = await translateBlocksProgressively(
           parsed.blocks,
@@ -2370,6 +2396,16 @@ async function handleFileUpload(file) {
           }
         );
 
+        if (parsed.sourceMeta?.inplaceDocx) {
+          for (const b of translatedBlocks) {
+            if (/⟦F\d+⟧/.test(`${b.source}${b.translated}`)) {
+              b.dxSource = b.source;
+              b.dxTranslated = b.translated;
+              b.source = stripDocxMarks(b.source);
+              b.translated = stripDocxMarks(b.translated);
+            }
+          }
+        }
         return {
           title: parsed.title,
           folderId: state.activeFolderId || 'all',
@@ -2395,6 +2431,9 @@ async function handleFileUpload(file) {
         // Persist original PDF binary to IndexedDB + MongoDB Atlas so Left Pane ALWAYS shows original PDF!
         api.uploadDocumentPdf(state.activeDoc.id, extractedPdfBytes).catch(() => {});
       }
+    }
+    if (originalDocxBytes && state.activeDoc?.id) {
+      await api.saveOriginalDocx(state.activeDoc.id, originalDocxBytes);
     }
     renderWorkspacePanes();
     showToast(
@@ -2596,6 +2635,8 @@ async function handleParseAndTranslatePaste() {
 /* ==========================================================================
    EXPORT ENGINE (PDF Layout-Preserved, DOCX, Markdown, Bilingual)
    ========================================================================== */
+const stripDocxMarks = (t) => String(t || '').replace(/⟦F\d+⟧/g, '');
+
 function triggerDownload(filename, content, mime) {
   const blob = content instanceof Blob ? content : new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
@@ -2894,6 +2935,27 @@ async function handleExport(format) {
       return;
     }
     exportLayoutPreservedPdf(state.activeDoc, format === 'pdf-2col');
+    return;
+  }
+
+  if (format === 'docx-original') {
+    try {
+      const buf = await api.getOriginalDocx(state.activeDoc.id);
+      if (!buf) {
+        showToast('Không còn file .docx gốc trên trình duyệt này — hãy tải lên và dịch lại để dùng chức năng này.');
+        return;
+      }
+      // keep the run formatting only for blocks whose translation was not edited afterwards
+      const exportBlocks = state.activeDoc.blocks.map((b) =>
+        b.dxTranslated && stripDocxMarks(b.dxTranslated) === b.translated ? { ...b, translated: b.dxTranslated } : b
+      );
+      const out = await buildTranslatedDocx(buf, exportBlocks);
+      const base = String(state.activeDoc.sourceMeta?.fileName || 'document.docx').replace(/\.docx$/i, '');
+      triggerDownload(`${base}_translated.docx`, out.blob);
+      showToast(`Đã xuất ${base}_translated.docx giữ nguyên định dạng gốc (${out.replaced}/${out.total} đoạn đã thay bằng bản dịch)`);
+    } catch (err) {
+      showToast(`Không thể xuất .docx gốc: ${err.message}`);
+    }
     return;
   }
 
@@ -3205,6 +3267,8 @@ function bindEvents() {
   // Export dropdown
   els.exportMenuBtn.addEventListener('click', (e) => {
     e.stopPropagation();
+    const dxItem = document.getElementById('exportDocxOriginal');
+    if (dxItem) dxItem.hidden = !state.activeDoc?.sourceMeta?.inplaceDocx;
     els.exportDropdown.classList.toggle('open');
   });
   document.addEventListener('click', () => els.exportDropdown.classList.remove('open'));
