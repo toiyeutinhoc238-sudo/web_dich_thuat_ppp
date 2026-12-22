@@ -239,7 +239,7 @@ function wrapLines(ctx, text, maxW) {
  * Table images: labels may use the free space up to the neighbouring cell, keep the column's alignment (left or centred),
  * and share one font size per column so the table stays tidy after translation.
  */
-function drawTableLabels(ctx, prepared, allTexts, W, fontFamily) {
+function drawTableLabels(ctx, prepared, allTexts, W, fontFamily, stats = null) {
   const tol = Math.max(6, W * 0.012);
   const boxes = allTexts.map((f) => ({ ref: f, x0: f.x, x1: f.x + f.w, y0: f.y, y1: f.y + f.h, cx: f.x + f.w / 2 }));
   const info = prepared.map((p) => {
@@ -303,6 +303,10 @@ function drawTableLabels(ctx, prepared, allTexts, W, fontFamily) {
     ctx.font = `${it.style}${it.weight}${it.fs}px ${fontFamily}`;
     const lines = wrapLines(ctx, it.f.translated, it.maxW);
     const lineH = it.fs * 1.14;
+    if (stats) {
+      const over = lines.length * lineH > Math.max(it.boxH * 1.05, lineH) || lines.some((l) => ctx.measureText(l).width > it.maxW);
+      stats.push({ kind: 'table', ratio: it.fs / it.baseFs, over, text: it.f.translated.slice(0, 40) });
+    }
     const startY = it.y0 + it.boxH / 2 - (lines.length * lineH) / 2;
     const { fg } = it.p;
     ctx.fillStyle = `rgb(${fg[0]},${fg[1]},${fg[2]})`;
@@ -341,7 +345,7 @@ export async function composeTranslatedFigure(imageUrl, figTexts, fontFamily = '
   });
 
   if (opts && opts.tableMode) {
-    drawTableLabels(ctx, prepared, figTexts, W, fontFamily);
+    drawTableLabels(ctx, prepared, figTexts, W, fontFamily, opts.fitStats || null);
     return canvas.toDataURL('image/png');
   }
 
@@ -380,6 +384,7 @@ export async function composeTranslatedFigure(imageUrl, figTexts, fontFamily = '
     ctx.font = `${style}${weight}${fs}px ${fontFamily}`;
     const widest = Math.max(...lines.map((l) => ctx.measureText(l).width), 1);
     const squeeze = widest > maxW ? Math.max(0.55, maxW / widest) : 1;
+    if (opts && opts.fitStats) opts.fitStats.push({ kind: 'figure', ratio: fs / baseFs, squeeze, over: squeeze < 1 && maxW / widest < 0.55, tall: lines.length * lineH > Math.max(boxH * 1.05, lineH), text: f.translated.slice(0, 40) });
     if (squeeze < 1) {
       ctx.save();
       ctx.translate(drawX, 0);
