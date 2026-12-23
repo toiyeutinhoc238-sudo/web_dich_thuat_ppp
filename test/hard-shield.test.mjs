@@ -58,7 +58,7 @@ test('legacy font names are recognised without looking at the text', () => {
 test('U+0003 space glyphs: plain spaces in Unicode fonts, ASCII-29 decode in shifted fonts', () => {
   const items = [];
   for (let i = 0; i < 8; i++) items.push({ str: 'Sức', fontName: 'f4' }, { str: '\u0003', fontName: 'f4' });
-  for (let i = 0; i < 8; i++) items.push({ str: '7\u0011\u0003', fontName: 'f1' }, { str: 'KLHQ', fontName: 'f1' });
+  for (let i = 0; i < 8; i++) items.push({ str: '7\u0011\u0003', fontName: 'f1' }, { str: 'KLHQ', fontName: 'f1' }, { str: '\u0014\u0015', fontName: 'f1' });
   const r = repairControlSpaces(items);
   assert.equal(r.shiftedFonts, 1);
   assert.equal(items[1].str, ' ');

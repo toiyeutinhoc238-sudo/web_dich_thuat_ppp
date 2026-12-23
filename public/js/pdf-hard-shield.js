@@ -192,8 +192,8 @@ const EDGE_FFFD_RE = /^\uFFFD+|\uFFFD+$/g;
 
 // Identity-H subset fonts whose glyph ids are ASCII-29 ("Tran" -> "7UDQ", space -> U+0003, "." -> U+0011).
 // pdf.js reports the raw ids, so the whole font reads as control characters + shifted capitals.
-// A font is treated as shifted when it carries several U+0003 and nothing beyond ASCII; elsewhere a
-// lone U+0003 is just a space glyph.
+// A font is treated as shifted when it carries several U+0003 AND other control codes (its digits/punctuation) and next to nothing beyond ASCII; elsewhere a
+// lone U+0003 is just a space glyph. (A stray accented letter or two does not make a font Unicode: <= 2% of its characters.)
 export function repairControlSpaces(items) {
   if (!Array.isArray(items) || !items.length) return { shiftedFonts: 0, controlSpaces: 0 };
   const info = new Map();
@@ -201,25 +201,27 @@ export function repairControlSpaces(items) {
     const s = typeof it?.str === 'string' ? it.str : '';
     if (!s) continue;
     const f = it.fontName || '';
-    const o = info.get(f) || { ctl: 0, wide: false };
+    const o = info.get(f) || { ctl: 0, other: 0, wide: 0, chars: 0 };
     for (let i = 0; i < s.length; i++) {
       const cc = s.charCodeAt(i);
+      o.chars++;
       if (cc === 3) o.ctl++;
-      if (cc > 0x7e) o.wide = true;
+      else if (cc < 0x20 && cc !== 9 && cc !== 10 && cc !== 13) o.other++; // digits/punctuation of a shifted font are control codes too
+      if (cc > 0x7e) o.wide++;
     }
     info.set(f, o);
   }
   let shiftedFonts = 0;
   let controlSpaces = 0;
   const shifted = new Set();
-  for (const [f, o] of info) if (o.ctl >= 6 && !o.wide) { shifted.add(f); shiftedFonts++; }
+  for (const [f, o] of info) if (o.ctl >= 6 && o.other >= 4 && o.wide <= Math.max(1, o.chars * 0.02)) { shifted.add(f); shiftedFonts++; }
   for (const it of items) {
     if (typeof it?.str !== 'string' || !it.str) continue;
     if (shifted.has(it.fontName || '')) {
       let out = '';
       for (let i = 0; i < it.str.length; i++) {
         const cc = it.str.charCodeAt(i);
-        out += cc >= 3 && cc <= 0x61 ? String.fromCharCode(cc + 29) : it.str[i];
+        out += cc >= 3 && cc <= 0x61 && cc !== 0x20 ? String.fromCharCode(cc + 29) : it.str[i]; // a real space stays a space
       }
       if (out !== it.str) { it.str = out; controlSpaces++; }
     } else if (it.str.includes('\u0003')) {
