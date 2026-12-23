@@ -281,6 +281,19 @@ export function repairShiftedCidItems(items) {
   return { repairedTokens };
 }
 
+/**
+ * Computes a 0-100 self-diagnostic extraction fidelity score for sourceMeta telemetry.
+ */
+export function computeExtractQualityScore(meta = {}) {
+  let score = 100;
+  const pages = Math.max(1, Number(meta.pages || meta.renderedPages || 1));
+  const unresolvedScans = Math.max(0, (Number(meta.scannedPages || 0) + Number(meta.garbledPages || 0)) - Number(meta.ocrRecoveredPages || 0));
+  score -= Math.min(35, Math.round((unresolvedScans / pages) * 40));
+  if (meta.layoutAi) score = Math.min(100, score + 2);
+  if (meta.tableAi) score = Math.min(100, score + 2);
+  return Math.max(0, Math.min(100, score));
+}
+
 // ============================================================================
 // 3. GARBLED CMAP / MOJIBAKE & SCANNED PAGE DETECTOR
 // ============================================================================
