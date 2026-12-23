@@ -51,6 +51,7 @@ function isAlreadyEnglishLabel(text) {
 export function isTranslatableFigureText(text, opts = null) {
   const t = String(text || '').trim();
   if (!LETTER_RE.test(t)) return false; // numbers, axis ticks, symbols, single letters stay as is
+  if (t.includes('\uFFFD') || /\(cid:\d+\)/i.test(t)) return false; // broken subset-font glyphs: preserve original image pixels untouched!
   if (/^[A-Za-z]{1,3}\d*$/.test(t) && t === t.toUpperCase()) return false; // codes like "N", "SD", "R2"
   if (opts && opts.sourceLang === 'vi' && opts.targetLang === 'en' && isAlreadyEnglishLabel(t)) return false;
   return true;

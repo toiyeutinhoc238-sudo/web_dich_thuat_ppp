@@ -179,9 +179,53 @@ export function repairLegacyPdfItems(items, styles = {}, page = null) {
 }
 
 // ============================================================================
+// 2b. DISGUISED-SPACE (\uFFFD / \u0000) NORMALIZER
+// ============================================================================
+// Some Vietnamese journal PDFs (e.g. InDesign/Ghostscript exports like Vietnam Journal of Community Medicine)
+// map the space glyph to U+FFFD () or U+0000 while all letters are clean Unicode ("Sứckhỏelàmột").
+// Replace ONLY single inter-word U+FFFD (leaving consecutive runs + in broken numeric table fonts intact).
+const INTER_WORD_FFFD_RE = /(?<=[\p{L}\p{N}.,;:?!%)\]"'”’–-])\uFFFD(?=[\p{L}\p{N}(["'“‘–-])/gu;
+const EDGE_FFFD_RE = /^\uFFFD+|\uFFFD+$/g;
+
+export function normalizeDisguisedSpaces(items) {
+  if (!Array.isArray(items) || !items.length) return { fixedSpaces: 0, isSpaceAsFffd: false };
+  let totalSpaces = 0;
+  let singleFffd = 0;
+  for (const it of items) {
+    const s = typeof it?.str === 'string' ? it.str : '';
+    if (!s) continue;
+    for (let i = 0; i < s.length; i++) {
+      if (s[i] === ' ') totalSpaces++;
+      else if (s[i] === '\uFFFD' && s[i - 1] !== '\uFFFD' && s[i + 1] !== '\uFFFD') singleFffd++;
+    }
+  }
+  const isSpaceAsFffd = singleFffd >= 12 && totalSpaces < singleFffd * 0.25;
+  if (!isSpaceAsFffd) return { fixedSpaces: 0, isSpaceAsFffd: false };
+
+  let fixedSpaces = 0;
+  for (const it of items) {
+    if (typeof it?.str !== 'string' || !it.str.includes('\uFFFD')) continue;
+    let s = it.str;
+    // Standalone single-char "\uFFFD" item acting as a word-spacer glyph
+    if (s === '\uFFFD') {
+      it.str = ' ';
+      fixedSpaces++;
+      continue;
+    }
+    const next = s.replace(INTER_WORD_FFFD_RE, ' ').replace(EDGE_FFFD_RE, (m) => (m.length === 1 ? ' ' : m));
+    if (next !== s) {
+      fixedSpaces++;
+      it.str = next;
+    }
+  }
+  return { fixedSpaces, isSpaceAsFffd: true };
+}
+
+// ============================================================================
 // 3. GARBLED CMAP / MOJIBAKE & SCANNED PAGE DETECTOR
 // ============================================================================
 const CID_TOKEN_RE = /\(cid:\d+\)/gi;
+const REAL_WORD_RE = /\p{L}{3,}/gu;
 
 export function computeGarbledScore(text) {
   const raw = String(text || '').trim();
@@ -207,13 +251,19 @@ export function computeGarbledScore(text) {
   }
   const badRatio = badChars / compact.length;
   const letterRatio = letterOrDigit / compact.length;
+  const realWords = (raw.match(REAL_WORD_RE) || []).length;
+  // CRITICAL: If a page ALREADY has >= 40 real readable words and < 48% bad chars (e.g. clean Vietnamese prose
+  // alongside one table whose numeric subset font outputs ), NEVER wipe out the page's real layout with full-page OCR!
+  const hasRichReadableProse = realWords >= 40 && badRatio < 0.48;
   const isGarbled =
-    (badChars >= 5 && badRatio >= 0.25) ||
-    (compact.length >= 20 && badChars >= 5 && badRatio >= 0.1) ||
-    (compact.length >= 60 && letterRatio < 0.35 && badRatio >= 0.08);
+    !hasRichReadableProse &&
+    ((badChars >= 5 && badRatio >= 0.25) ||
+      (compact.length >= 20 && badChars >= 5 && badRatio >= 0.1) ||
+      (compact.length >= 60 && letterRatio < 0.35 && badRatio >= 0.08));
   return {
     score: Math.round(badRatio * 1000) / 1000,
     letterRatio: Math.round(letterRatio * 1000) / 1000,
+    realWords,
     isGarbled,
     reason: isGarbled ? (cidMatches.length >= 3 ? 'cid-cmap' : 'mojibake-pua') : 'ok'
   };
