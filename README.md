@@ -56,13 +56,20 @@ The layout tests are skipped automatically when the sample PDFs (git-ignored), `
 `test/layout-synthetic.test.js` needs no sample PDF: it builds a small paper with pdf-lib (a second title, a numbered heading at the top of a page,
 a reference line with "vol. 215" in the bottom margin, body lines under the header zone) and checks that none of that text is dropped while the
 running header still is.
-`scripts/audit-layout.js` and `scripts/audit-inplace.js` run the same checks on any single PDF.
+`scripts/audit-layout.js` and `scripts/audit-inplace.js` run the same checks on any single PDF; `scripts/audit-corpus.js` runs them on a whole folder.
 
 Other checks (all need Node only unless stated):
 
 ```
 node scripts/fuzz.js                                  # 1,000,000 random cases over the pure text functions (about 10 s)
 node scripts/fuzz-pdf.js                              # random PDFs through the in-place export
+node scripts/fuzz-deep.js                             # 1,000,000 more cases over the translation checks, citation repair, job limiter, session tokens,
+                                                      # SSRF guard, glossary CSV, diff, language detection and page-mirror helpers (about 2 min)
+node scripts/eval-ppp-check.js --pairs=a.json,b.json  # fault injection into real translations: how many damaged blocks PPP Check reports, how many clean ones it flags
+node --expose-gc --max-old-space-size=400 scripts/soak-server.js   # 1,000,000 normal + hostile requests against the real server: no 5xx, no leak, no source file served
+node scripts/build-world-corpus.js <dir>              # country- and language-stratified open-access sample (OpenAlex), 86 countries / 39 languages, kept outside the repo
+node scripts/audit-corpus.js <pdfDir> <outDir> [--compare=<oldOutDir>] [--root=<other copy of public/>]
+                                                      # layout audit of a whole folder with one Chrome: lost text, suspect dropped text, overlap, reading order, timeouts
 node scripts/audit-layout.js file.pdf out.json        # text lost / outside every block (needs puppeteer-core + Chrome)
 node scripts/audit-preview.js file.pdf [--shots dir]  # real app: scale, fill and cut-off text of every translated page sheet (puppeteer-core + Chrome)
 node scripts/e2e-server.js --repair a.pdf --export file.pdf doc.json --heap 380 --concurrent 3
