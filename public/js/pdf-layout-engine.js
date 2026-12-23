@@ -2963,9 +2963,16 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       return cx >= region.x && cx <= region.right && cy >= region.y && cy <= region.bottom && ln.text.trim() && !consumedTableLines.has(ln);
     });
     if (insideLines.length < 6 || insideLines.some((ln) => TABLE_CAPTION_RE.test(ln.text) || FIG_CAPTION_RE.test(ln.text))) continue;
-    const taken = [...bodyFigureRegions, ...nativeTableBlocks].some(
-      (r) => Math.min(r.bottom, region.bottom) - Math.max(r.y, region.y) > region.h * 0.3 && Math.min(r.right, region.right) - Math.max(r.x, region.x) > region.w * 0.3
-    );
+    // running text inside the box means the "grid" is page furniture around prose (a table rule plus two text columns), not a table
+    const proseInside = insideLines.filter((ln) => ln.text.length >= 45 && (ln.text.match(/\p{L}{2,}/gu) || []).length >= 8).length;
+    if (proseInside >= 3) continue;
+    const taken = [...bodyFigureRegions, ...nativeTableBlocks].some((r) => {
+      const ix = Math.min(r.right, region.right) - Math.max(r.x, region.x);
+      const iy = Math.min(r.bottom, region.bottom) - Math.max(r.y, region.y);
+      if (ix <= 0 || iy <= 0) return false;
+      // overlaps a third of this region, or swallows most of a region that already exists (a table inside a much taller box)
+      return (iy > region.h * 0.3 && ix > region.w * 0.3) || (ix * iy > 0.6 * Math.max(1, (r.right - r.x) * (r.bottom - r.y)));
+    });
     if (taken) continue;
     bodyFigureRegions.push({ ...region, isShadedTable: true, isRuleTable: true });
     for (const ln of insideLines) consumedTableLines.add(ln);
@@ -4605,7 +4612,7 @@ function friendlyPdfError(err) {
   throw err;
 }
 
-export const EXTRACT_VERSION = 55;
+export const EXTRACT_VERSION = 56;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();
