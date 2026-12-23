@@ -3092,6 +3092,11 @@ async function handleFileUpload(file) {
               },
               extractOpts
             );
+            const totalPdfPages = pdfData.sourceMeta?.pages || 0;
+            const readPdfPages = pdfData.sourceMeta?.renderedPages || totalPdfPages;
+            if (totalPdfPages > readPdfPages) {
+              showToast(`File có ${totalPdfPages} trang, app đọc ${readPdfPages} trang đầu. Các trang sau giữ nguyên bản gốc khi xuất PDF.`, 12000);
+            }
             // A scan (pictures of pages, no text layer) has nothing to translate: say so now instead of spending a run on an empty document
             if ((pdfData.sourceMeta?.scannedRatio || 0) >= 0.8) {
               // A scan has no text layer: read each page with Gemini Vision, then translate the recognised text
