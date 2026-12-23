@@ -485,7 +485,8 @@ export function runQualityAudit(doc, glossary = []) {
     if (srcNums.length > 0 && block.type === 'paragraph') {
       totalChecks++;
       const trgKeys = new Set((trgAscii.match(/\d+(?:[.,]\d+)*/g) || []).flatMap((x) => [numKey(x), x.replace(/[.,]/g, '')]));
-      const missingNums = srcNums.filter((n) => !numberAppears(n, trgKeys, trgAscii));
+      // a bare whole number 1-12 is often spelled out in the translation ("2 loài" -> "two species", "tháng 12" -> "December"): not a lost figure
+      const missingNums = srcNums.filter((n) => !numberAppears(n, trgKeys, trgAscii) && !(/^\d{1,2}$/.test(n) && Number(n) >= 1 && Number(n) <= 12));
       if (missingNums.length > 0) {
         issues.push({
           blockId: block.id,
