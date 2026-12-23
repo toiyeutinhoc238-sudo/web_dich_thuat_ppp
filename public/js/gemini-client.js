@@ -324,7 +324,7 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
     b.type === 'figure' ||
     b.type === 'table' ||
     b.type === 'masthead' ||
-    b.type === 'authors' ||
+    b.type === 'authors' || b.type === 'pagenote' ||
     (b.type === 'meta' && isPureId(b.source)) ||
     typeof b.source !== 'string' ||
     !b.source.trim();

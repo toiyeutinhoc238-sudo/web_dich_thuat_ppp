@@ -477,7 +477,7 @@ export const localEngine = {
     if (forceRetranslateFromSource !== false && typeof fetch === 'function') {
       const queue = [];
       blocks.forEach((b, idx) => {
-        if (b.type === 'math' || b.type === 'figure' || b.type === 'table' || b.type === 'masthead' || b.type === 'authors') return;
+        if (b.type === 'math' || b.type === 'figure' || b.type === 'table' || b.type === 'masthead' || b.type === 'authors' || b.type === 'pagenote') return;
         if (b.type === 'meta' && isPureIdentifierText(b.source)) return;
         if (typeof b.source === 'string' && b.source.trim()) {
           queue.push({ idx, kind: 'text', block: b, text: normalizeFlowingProse(b.source) });
@@ -504,7 +504,7 @@ export const localEngine = {
 
       if (okCount > 0) {
         const outFree = blocks.map((b, idx) =>
-          b.type === 'math' || b.type === 'figure' || b.type === 'table' || b.type === 'masthead' || b.type === 'authors'
+          b.type === 'math' || b.type === 'figure' || b.type === 'table' || b.type === 'masthead' || b.type === 'authors' || b.type === 'pagenote'
             ? { ...b, translated: b.source, edited: false }
             : translatedMap.has(idx)
               ? { ...b, translated: translatedMap.get(idx), edited: false }

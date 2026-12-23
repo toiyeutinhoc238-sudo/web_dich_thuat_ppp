@@ -2317,7 +2317,8 @@ function isClientSkippedBlock(b) {
     b.type === 'figure' ||
     b.type === 'table' ||
     b.type === 'masthead' ||
-    b.type === 'authors'
+    b.type === 'authors' ||
+    b.type === 'pagenote'
   ) {
     return true;
   }

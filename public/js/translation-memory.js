@@ -72,7 +72,7 @@ const memTm = new Map();
 
 function isCacheableTmBlock(b) {
   if (!b || typeof b.source !== 'string') return false;
-  if (['figure', 'math', 'table', 'masthead', 'authors'].includes(b.type)) return false;
+  if (['figure', 'math', 'table', 'masthead', 'authors', 'pagenote'].includes(b.type)) return false;
   const s = normalizeTmSource(b.source);
   return s.length >= 12 && s.length <= 4000;
 }

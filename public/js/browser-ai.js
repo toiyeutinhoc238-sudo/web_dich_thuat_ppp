@@ -79,7 +79,7 @@ export async function translateBlocksLocallyInBrowser(blocks, { sourceLang = 'en
   }
 
   const translator = await translatorPipelines.get(modelId);
-  const skipTypes = new Set(['figure', 'math', 'table', 'masthead', 'authors']);
+  const skipTypes = new Set(['figure', 'math', 'table', 'masthead', 'authors', 'pagenote']);
   const out = [];
 
   for (let i = 0; i < blocks.length; i++) {

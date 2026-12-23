@@ -4175,6 +4175,9 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
 
   // Text blocks (Titles, Tags, Authors, Affiliations, Headings, Paragraphs, Bullets, Captions, References)
   let foundPage1Title = false;
+  // Author/correspondence footnotes at the foot of a page ("* Corresponding author, E-mail, Phone, https://doi.org/...") are the paper's own furniture: kept as printed
+  const PAGE_NOTE_RE = /^\W{0,3}(?:corres\w*\s+author|correspond\w*|e-?mail\s*:|phone\b|tel\s*[.:]|fax\b|điện\s*thoại|tác\s*giả\s*liên\s*hệ|https?:\/\/doi\.org|doi\s*:)/i;
+  let pageNoteTopY = Infinity;
   const SPACED_CAPS = { ARTICLEINFO: 'ARTICLE INFO', ARTICLEHISTORY: 'ARTICLE HISTORY', ARTICLEINFORMATION: 'ARTICLE INFORMATION', KEYWORDS: 'KEYWORDS', ABSTRACT: 'ABSTRACT' };
   for (const b of mergedMetaGrouped) {
     // letter-spaced small caps ("A R T I C L E  I N F O") come out with every letter apart: put the words back together
@@ -4189,7 +4192,13 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     let refNumber = '';
     let sourceText = clean;
 
-    if (
+    const lowSmall = b.y > pageH * 0.6 && b.fontSize <= medianBodySize * 0.95; // footnotes are set smaller than the body
+    const isPageNote = lowSmall && (PAGE_NOTE_RE.test(clean) || (pageNoteTopY < Infinity && b.y >= pageNoteTopY - 2 && clean.length < 90));
+    if (isPageNote) pageNoteTopY = Math.min(pageNoteTopY, b.y);
+
+    if (isPageNote) {
+      type = 'pagenote';
+    } else if (
       isPageOne &&
       !foundPage1Title &&
       b.y < pageH * 0.36 &&
@@ -4261,7 +4270,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       type = 'note-line';
     }
 
-    const skipTrans = type === 'authors' || type === 'masthead';
+    const skipTrans = type === 'authors' || type === 'masthead' || type === 'pagenote';
     // Apply per-word inline **bold** / *italic* / ***bold italic*** markup for prose-bearing blocks
     // (skip wholly-bold headings/titles/tags and wholly-italic affiliations so we don't double-wrap their base CSS style)
     const richCandidate = String(b.richText || '').trim();
@@ -4270,6 +4279,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       type === 'section-tag' ||
       type === 'authors' ||
       type === 'masthead' ||
+      type === 'pagenote' ||
       (type === 'heading' && b.isBold && !b.isItalic) ||
       (type === 'affiliation' && b.isItalic && !b.isBold);
     if (!isWholeBlockStyledType && richCandidate && /\*/.test(richCandidate)) {
@@ -4476,7 +4486,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     figOcr: it.isMathImage ? true : undefined,
     // paragraphs whose text layer lost symbols (private-use glyphs): keep a picture of them so Gemini Vision can re-read them
     glyphCrop:
-      it.type !== 'figure' && typeof it.source === 'string' && (it.needsGlyphCrop || looksShiftGarbled(it.source) || /[\uE000-\uEFFF\uF100-\uF8FF]/.test(it.source.replace(PUA_RE, (c) => PUA_SYMBOLS[c] ?? c))) && it.bbox && it.bbox.w > 40 && it.bbox.h < pageH * 0.4 && glyphCropCount++ < 14
+      it.type !== 'figure' && typeof it.source === 'string' && (it.needsGlyphCrop || looksShiftGarbled(it.source) || (it.type === 'pagenote' && pageNoteSuspect(it.source)) || /[\uE000-\uEFFF\uF100-\uF8FF]/.test(it.source.replace(PUA_RE, (c) => PUA_SYMBOLS[c] ?? c))) && it.bbox && it.bbox.w > 40 && it.bbox.h < pageH * 0.4 && glyphCropCount++ < 14
         ? cropCanvasRegion(canvas, it.bbox.x, it.bbox.y, it.bbox.w, it.bbox.h, 5, true)
         : undefined,
     logoUrl: it.logoUrl || undefined,
@@ -4576,6 +4586,12 @@ const INK_BOLD_RATIO = 1.22;
 /** Pages read per document (the rest is reported to the user, never dropped silently). Long documents render at a lower scale to keep browser memory in check. */
 export const MAX_PDF_PAGES = 150;
 
+// a page footnote whose text layer is damaged (shifted letters, an e-mail without its @): a picture is kept so it can be read again
+function pageNoteSuspect(src) {
+  const s = String(src || '');
+  return /[\\[\]^_`]/.test(s) || /\b[A-Z]{4,}\b/.test(s) || (/\b[\w-]+\.(?:com|vn|edu|org)\b/i.test(s) && !/@|https?:\/\//.test(s)) || (/e-?mail/i.test(s) && !/@/.test(s));
+}
+
 /** pdf.js load errors -> messages the user can act on (password, damaged file). */
 function friendlyPdfError(err) {
   if (err?.name === 'PasswordException') throw Object.assign(new Error('File PDF này có mật khẩu mở. Hãy bỏ mật khẩu rồi tải lên lại.'), { code: 'PDF_PASSWORD' });
@@ -4583,7 +4599,7 @@ function friendlyPdfError(err) {
   throw err;
 }
 
-export const EXTRACT_VERSION = 53;
+export const EXTRACT_VERSION = 54;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();
