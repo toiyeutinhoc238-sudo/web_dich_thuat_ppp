@@ -1901,9 +1901,25 @@ function fitPaperSheetToPage(sheet) {
   // Stage 2: Safety net for exceptionally dense pages — uniform scale so ZERO content ever clips or spills
   const finalAvail = availAt();
   if (inner.scrollHeight > finalAvail + 2) {
-    const ratio = Math.max(0.58, Math.min(1, (finalAvail - 1) / inner.scrollHeight));
-    inner.style.transform = `scale(${ratio.toFixed(4)})`;
-    inner.style.width = `${(100 / ratio).toFixed(3)}%`;
+    // Widening the box to 100/ratio % re-wraps the text into fewer lines, so the first ratio under-fills the page: search the largest ratio that really fits
+    const applyRatio = (r) => {
+      inner.style.transform = `scale(${r.toFixed(4)})`;
+      inner.style.width = `${(100 / r).toFixed(3)}%`;
+    };
+    let rlo = 0.58;
+    let rhi = 1;
+    let rbest = rlo;
+    for (let i = 0; i < 8; i++) {
+      const mid = (rlo + rhi) / 2;
+      applyRatio(mid);
+      if (inner.scrollHeight * mid <= finalAvail - 8) {
+        rbest = mid;
+        rlo = mid;
+      } else {
+        rhi = mid;
+      }
+    }
+    applyRatio(rbest);
   }
   sheet.dataset.fittedScale = best.toFixed(3);
 }

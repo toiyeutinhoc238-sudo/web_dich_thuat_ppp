@@ -1465,7 +1465,13 @@ function fixZeroWidthGlyphs(items) {
         Math.abs(nx.transform[5] - it.transform[5]) < 1.5 &&
         (nx.width || 0) > 0.5
       ) {
-        out.push({ ...it, width: nx.width });
+        // the blank item carries the glyph's advance; when it is clearly wider than a lowercase letter (> 0.62 em; capitals > 1 em) it also holds
+        // the real word space after the letter ("Qu£ có mào"), otherwise the words run together
+        const em = Math.hypot(it.transform[0], it.transform[1]) || 0;
+        const lone = it.str.trim().normalize('NFC');
+        const isCap = lone === lone.toUpperCase() && lone !== lone.toLowerCase();
+        const wide = em > 0 && lone.length === 1 && nx.width > em * (isCap ? 1.0 : 0.62);
+        out.push({ ...it, str: wide && !/\s$/.test(it.str) ? it.str + ' ' : it.str, width: nx.width });
         i = j;
         continue;
       }
@@ -1499,7 +1505,11 @@ function fixZeroWidthGlyphs(items) {
         return /^[\d,*â€ â€¡]+$/.test(t) && fsOf(nx) < fsOf(prev) * 0.9;
       })()
     ) {
-      merged[merged.length - 1] = { ...prev, str: prev.str + ' ' };
+      // a space stretched by justification (last words of a justified line can sit 3-4 em apart) belongs to the line: count its width in the word's
+      // box, otherwise the line assembler sees a "column gap" and cuts the line in two pieces
+      const emP = Math.hypot(prev.transform[0], prev.transform[1]) || 0;
+      const stretched = emP > 0 && (it.width || 0) > emP * 0.6 && (it.width || 0) <= emP * 4.5;
+      merged[merged.length - 1] = { ...prev, str: prev.str + ' ', ...(stretched ? { width: (prev.width || 0) + it.width } : {}) };
       continue;
     }
     merged.push(it);
@@ -1952,9 +1962,11 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
 
   // Second pass: consolidate any remaining same-baseline same-column fragments split by inline superscripts/subscripts!
   lines.sort((a, b) => a.y - b.y || a.x - b.x);
+  let interleaveRedo = 0;
   for (let i = 0; i < lines.length; i++) {
     const a = lines[i];
     if (!a) continue;
+    let mergedInterleaved = false;
     for (let j = i + 1; j < lines.length; j++) {
       const b = lines[j];
       if (!b) continue;
@@ -1968,12 +1980,20 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         (b.x >= a.x - 4 && b.right <= a.right + 4) ||
         (a.x >= b.x - 4 && a.right <= b.right + 4);
       const isLeftRefTag = leftBox.startsWithRefTagOnly && gap >= -4 && gap <= Math.max(Math.max(a.fontSize, b.fontSize) * 3.8, 44);
-      const crossesMid = !containedInside && !isLeftRefTag && spansCrossAnyGutter(leftBox, rightBox, gap, Math.min(a.fontSize, b.fontSize));
+      // pieces of ONE line that were dealt to different lines (accented glyphs from a second font sit a pixel higher, so the first pass put them
+      // on their own line): their x ranges overlap but no single item overlaps another -> they interleave, so they are the same line
+      const interleaved =
+        !containedInside &&
+        gap < 0 &&
+        Math.abs(a.fontSize - b.fontSize) <= Math.min(a.fontSize, b.fontSize) * 0.2 &&
+        a.items.every((p) => b.items.every((q) => p.right <= q.x + 1.2 || q.right <= p.x + 1.2));
+      const crossesMid = !containedInside && !interleaved && !isLeftRefTag && spansCrossAnyGutter(leftBox, rightBox, gap, Math.min(a.fontSize, b.fontSize));
       const maxGap = isLeftRefTag ? Math.max(Math.max(a.fontSize, b.fontSize) * 3.8, 44) : Math.max(Math.max(a.fontSize, b.fontSize) * 2.45, 32);
-      if (containedInside || (!crossesMid && gap >= -Math.min(a.fontSize, b.fontSize) * 0.65 && gap <= maxGap)) {
-        if (!containedInside && gap > Math.max(2, Math.min(a.fontSize, b.fontSize) * 0.45) && hasVerticalBorderBetween(pagePixels, pageW, pageH, leftBox.right, rightBox.x, Math.min(a.y, b.y), Math.max(a.bottom, b.bottom))) {
+      if (containedInside || interleaved || (!crossesMid && gap >= -Math.min(a.fontSize, b.fontSize) * 0.65 && gap <= maxGap)) {
+        if (!containedInside && !interleaved && gap > Math.max(2, Math.min(a.fontSize, b.fontSize) * 0.45) && hasVerticalBorderBetween(pagePixels, pageW, pageH, leftBox.right, rightBox.x, Math.min(a.y, b.y), Math.max(a.bottom, b.bottom))) {
           continue;
         }
+        if (interleaved) mergedInterleaved = true;
         a.items.push(...b.items);
         a.x = Math.min(a.x, b.x);
         a.y = Math.min(a.y, b.y);
@@ -1987,6 +2007,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         lines[j] = null;
       }
     }
+    // the merged line now spans more: look at the lines before it again (pieces that only touch the whole)
+    if (mergedInterleaved && interleaveRedo++ < 200) i--;
   }
   const compactLines = lines.filter(Boolean);
   lines.length = 0;
@@ -4630,7 +4652,7 @@ function friendlyPdfError(err) {
   throw err;
 }
 
-export const EXTRACT_VERSION = 57;
+export const EXTRACT_VERSION = 58;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();

@@ -3629,6 +3629,9 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
     max-width: calc(96% * var(--page-fit-fig, 1));
     max-height: calc(360px * var(--paper-scale, 1) * var(--page-fit-scale, 1) * var(--page-fit-fig, 1));
   }
+  .paper-mirror-sheet.is-page-locked.is-tight .paper-ref-row {
+    margin: 1px 0 calc(2px * var(--page-fit-scale, 1));
+  }
   .paper-mirror-sheet.is-page-locked.is-tight .paper-block {
     padding-top: 1px;
     padding-bottom: 1px;
