@@ -9,7 +9,7 @@
  *   * Exact spatial bounding boxes preserved on every block for Left <-> Right hover cross-highlighting!
  */
 import { regroupTableTexts } from './table-ai.js';
-import { repairLegacyPdfItems, normalizeDisguisedSpaces, computeGarbledScore, buildBlocksFromPageOcr, stitchMultipageTables, guardFragmentedMathBlocks } from './pdf-hard-shield.js';
+import { repairLegacyPdfItems, normalizeDisguisedSpaces, repairShiftedCidItems, computeGarbledScore, buildBlocksFromPageOcr, stitchMultipageTables, guardFragmentedMathBlocks } from './pdf-hard-shield.js';
 
 let pdfJsPromise = null;
 
@@ -4561,7 +4561,7 @@ function linkSplitParagraphs(blocks) {
 
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
 const INK_BOLD_RATIO = 1.22;
-export const EXTRACT_VERSION = 47;
+export const EXTRACT_VERSION = 48;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();
@@ -4613,8 +4613,9 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
     // Some PDFs map their space glyph to U+0000 (the text then reads "Nguyễn Thị Tố"): treat it as a space
     for (const it of textContent.items || []) if (typeof it.str === 'string' && it.str.includes(' ')) it.str = it.str.replace(/ /g, ' ');
 
-    // Hard-PDF Shield 0: Normalize disguised space glyphs (U+FFFD between words when PDF maps space -> U+FFFD)
+    // Hard-PDF Shield 0: Normalize disguised space glyphs (U+FFFD between words) & +29 Adobe shifted-CID subset fonts
     normalizeDisguisedSpaces(textContent.items);
+    repairShiftedCidItems(textContent.items);
 
     // Hard-PDF Shield 1: Repair legacy Vietnamese fonts (TCVN3 .VnTime / VNI-Times) -> Unicode before layout
     const legacyRep = repairLegacyPdfItems(textContent.items, textContent.styles, page);

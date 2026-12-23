@@ -222,6 +222,66 @@ export function normalizeDisguisedSpaces(items) {
 }
 
 // ============================================================================
+// 2c. PDFMATHTRANSLATE FORMULA FONT CLASSIFIER & +29 SHIFTED-CID DECODER
+// ============================================================================
+export const PDF2ZH_VFONT_RE = /(?:CM[A-Z]+|MS[AB]M|Euclid|Symbol|Math|CambriaMath|STIX|XITS|MTExtra|MarVoSym|Wingdings|Webdings|Dingbats|LMMath|CMSY|CMMI|CMEX|MTMI|MTSY|Mathematica|TeXGyre.*Math)/i;
+
+export function isPdf2zhFormulaFont(fontName = '') {
+  return PDF2ZH_VFONT_RE.test(String(fontName || ''));
+}
+
+// Some Adobe Acrobat / Word / InDesign Identity-H subset fonts emit GIDs shifted by -29 (0x1D) from ASCII:
+// e.g. "7UDQ 9DQ 7KLHQ" (+29) -> "Tran Van Thien", "%DFK" -> "Bach", "0DF" -> "Mac", "1DP" -> "Nam".
+const SHIFTED_CID_TRIGGER_RE = /(?:[0-9%&'.][A-Z]{2,}|[A-Z]{2,}[0-9%&'.])/;
+const VOWEL_RE = /[aeiouyAEIOUY]/;
+
+export function decodeShiftedCidToken(tok) {
+  const s = String(tok || '');
+  if (s.length < 3 || s.length > 24) return null;
+  if (!SHIFTED_CID_TRIGGER_RE.test(s)) return null;
+  // Never touch normal numbers, citations, versions, percentages, or model codes like VGG16 / DASS21 / ResNet50
+  if (/^(?:[A-Z]{2,6}\d{1,4}|\d+(?:[.,]\d+)*%?|QH\.\d+|DASS-?\d+|COVID-?\d+|ISO\d+)$/i.test(s)) return null;
+  let out = '';
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code < 0x21 || code > 0x61) return null;
+    out += String.fromCharCode(code + 29);
+  }
+  // Must decode to a clean Latin alphabetic word containing at least one vowel (and proper capitalization)
+  if (!/^[A-Za-z]{3,}$/.test(out)) return null;
+  if (!VOWEL_RE.test(out)) return null;
+  // Require natural capitalization: either TitleCase ("Tran"), all-lower ("van"), or all-upper ("KTC")
+  if (!/^(?:[A-Z][a-z]{2,}|[a-z]{3,}|[A-Z]{2,5})$/.test(out)) return null;
+  return out;
+}
+
+export function repairShiftedCidItems(items) {
+  if (!Array.isArray(items) || !items.length) return { repairedTokens: 0 };
+  let repairedTokens = 0;
+  for (const it of items) {
+    if (typeof it?.str !== 'string' || it.str.length < 3) continue;
+    const parts = it.str.split(/(\s+)/);
+    let hits = 0;
+    const decoded = parts.map((p) => {
+      if (!p || /^\s+$/.test(p)) return p;
+      const d = decodeShiftedCidToken(p);
+      if (d) {
+        hits++;
+        return d;
+      }
+      return p;
+    });
+    // Only commit when at least 1 clear shifted token was decoded (and for multi-word items, >= 50% of words)
+    const wordCount = parts.filter((p) => p && !/^\s+$/.test(p)).length;
+    if (hits > 0 && (wordCount === 1 || hits >= Math.ceil(wordCount * 0.5))) {
+      it.str = decoded.join('');
+      repairedTokens += hits;
+    }
+  }
+  return { repairedTokens };
+}
+
+// ============================================================================
 // 3. GARBLED CMAP / MOJIBAKE & SCANNED PAGE DETECTOR
 // ============================================================================
 const CID_TOKEN_RE = /\(cid:\d+\)/gi;
