@@ -409,6 +409,55 @@ function citedNumbers(text) {
   return out;
 }
 
+const QA_PROSE_TYPES = new Set(['paragraph', 'bullet', 'caption', 'heading', 'note-line', 'abstract']);
+const QA_LEAK_RE = /⟦[^⟧]{0,24}⟧|\{\s*v\s*\d+\s*\}|\bCITE_\d+\b|\bMATH_\d+\b/;
+
+/** Words (3+ letters) of a text, lower-cased: used to tell a real translation from a copy of the source. */
+function qaWords(t) {
+  return (String(t || '').toLowerCase().match(/\p{L}{3,}/gu) || []);
+}
+const EN_STOP = new Set('the of and in to is are for with that this was were be by on as from or an at which it its not have has been can may these those their than also such both between into more most other'.split(' '));
+/** Cheap check that a text is already written in the target language, for the two languages the app sees most (en, vi). Unknown language -> false. */
+export function looksLikeLanguage(text, lang) {
+  const t = String(text || '');
+  const letters = (t.match(/\p{L}/gu) || []).length;
+  if (letters < 20) return false;
+  if (lang === 'vi') return (t.match(/[ăâđêôơưàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ]/gi) || []).length / letters > 0.12;
+  if (lang === 'en') {
+    const w = qaWords(t.replace(/https?:\/\/\S+/g, ' '));
+    if (w.length < 6) return false;
+    return w.filter((x) => EN_STOP.has(x)).length / w.length > 0.18 && (t.match(/[^\x00-\x7F]/g) || []).length / letters < 0.05;
+  }
+  return false;
+}
+/** True when the "translation" is the source again (same text, or at least 90% of the same words). */
+export function isUntranslatedCopy(src, trg) {
+  src = String(src || '').replace(/https?:\/\/\S+|\b10\.\d{4,9}\/\S+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|\bISBN\b[\s\d-]*|\bISSN\b[\s\d-]*/gi, ' ');
+  const sw = qaWords(src);
+  if (sw.length < 4) return false; // names, acronyms, short labels legitimately stay as they are
+  const norm = (t) => String(t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+  if (norm(src) === norm(trg)) return true;
+  const a = new Set(sw);
+  const b = new Set(qaWords(trg));
+  let common = 0;
+  for (const w of a) if (b.has(w)) common++;
+  return common / Math.max(a.size, b.size) >= 0.9;
+}
+/** URLs, DOIs and e-mail addresses of a text (trailing punctuation removed). */
+export function extractLinks(t) {
+  const out = new Set();
+  for (const m of String(t || '').matchAll(/https?:\/\/[^\s<>"'\]]+|\b10\.\d{4,9}\/[^\s<>"']+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g)) {
+    const u = m[0].replace(/[.,;:)\]]+$/, '');
+    if (u.length >= 8) out.add(u);
+  }
+  return [...out];
+}
+/** A word repeated 5+ times in a row or a 2-7 word phrase repeated 3+ times in a row. */
+export function hasRepetitionLoop(t) {
+  const s = String(t || '');
+  return /\b([\p{L}]{2,})(?:\s+\1\b){4,}/iu.test(s) || /(\b[\p{L}\p{N}]+(?:\s+[\p{L}\p{N}]+){1,6})(?:[\s,.;]+\1){2,}/iu.test(s);
+}
+
 export function runQualityAudit(doc, glossary = []) {
   const blocks = doc?.blocks || [];
   const issues = [];
@@ -497,6 +546,69 @@ export function runQualityAudit(doc, glossary = []) {
         });
       } else {
         passedChecks++;
+      }
+    }
+
+    // 2b. Structural checks that hold for every paper, whatever its language or layout
+    if (QA_PROSE_TYPES.has(block.type)) {
+      const sameLang = doc?.sourceLang && doc?.targetLang && doc.sourceLang === doc.targetLang;
+      const add = (severity, category, message) => issues.push({ blockId: block.id, blockIndex: index + 1, severity, category, message });
+
+      // empty / untranslated block
+      const srcIsTarget = looksLikeLanguage(src, doc?.targetLang);
+      if (!sameLang && !srcIsTarget && /\p{L}{3,}/u.test(src)) {
+        totalChecks++;
+        if (!trg.trim()) {
+          add('error', 'Chưa dịch', 'Đoạn này chưa có bản dịch.');
+        } else if (isUntranslatedCopy(src, trg)) {
+          add('warn', 'Chưa dịch', 'Bản dịch giống hệt bản gốc — có thể đoạn này chưa được dịch.');
+        } else passedChecks++;
+      }
+
+      if (trg.trim()) {
+        // placeholders that leaked out of the masking step
+        totalChecks++;
+        if (QA_LEAK_RE.test(trg) && !QA_LEAK_RE.test(src)) {
+          add('error', 'Ký hiệu giữ chỗ', 'Bản dịch còn sót ký hiệu giữ chỗ (⟦…⟧ hoặc {v…}) — công thức/trích dẫn chưa được khôi phục.');
+        } else passedChecks++;
+
+        // links, DOIs and e-mail addresses must survive verbatim
+        const srcLinks = extractLinks(src);
+        if (srcLinks.length) {
+          totalChecks++;
+          const flat = trg.replace(/\s+/g, '');
+          const lost = srcLinks.filter((u) => !flat.includes(u.replace(/\s+/g, '')));
+          if (lost.length) add('error', 'Liên kết', `Thiếu hoặc bị đổi liên kết/DOI/email: ${lost[0].slice(0, 70)}`);
+          else passedChecks++;
+        }
+
+        // section numbers of headings ("2.1.", "3)") must be kept
+        if (block.type === 'heading') {
+          const m = /^\s*(\d+(?:\.\d+)*)[.)]?\s+\S/.exec(src);
+          if (m) {
+            totalChecks++;
+            const t = asciiDigits(trg);
+            if (!new RegExp('^\\W*' + m[1].replace(/\./g, '\\.') + '(?!\\d)').test(t)) {
+              add('warn', 'Đánh số mục', `Tiêu đề mất số mục "${m[1]}" ở đầu bản dịch.`);
+            } else passedChecks++;
+          }
+        }
+
+        // brackets / quotes opened but never closed (a dropped half of a pair)
+        if (src.length >= 30) {
+          totalChecks++;
+          const unbalanced = (t) => {
+            const x = t.replace(/[（]/g, '(').replace(/[）]/g, ')').replace(/[［【]/g, '[').replace(/[］】]/g, ']');
+            return (x.match(/\(/g) || []).length !== (x.match(/\)/g) || []).length || (x.match(/\[/g) || []).length !== (x.match(/\]/g) || []).length;
+          };
+          if (unbalanced(trg) && !unbalanced(src)) add('warn', 'Dấu ngoặc', 'Dấu ngoặc trong bản dịch không đóng/mở cân đối như bản gốc.');
+          else passedChecks++;
+        }
+
+        // the model got stuck in a loop ("the the the the", a phrase repeated three times)
+        totalChecks++;
+        if (hasRepetitionLoop(trg) && !hasRepetitionLoop(src)) add('warn', 'Lặp từ', 'Bản dịch có cụm từ bị lặp lại nhiều lần liên tiếp — có thể mô hình bị lặp.');
+        else passedChecks++;
       }
     }
 

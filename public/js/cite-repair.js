@@ -5,6 +5,8 @@
  * punctuation, in the way the source wrote it. Pure string function, no DOM.
  */
 
+import { maskAcademicPlaceholders } from './rosettex-pipeline.js';
+
 const CITE_RE = /\[\d+(?:\s*[,–—-]\s*\d+)*\]/g;
 const END_PUNCT_RE = /[.!?。！？]/;
 
@@ -154,12 +156,30 @@ export function repairMissingCitations(source, translated) {
   return trg;
 }
 
+/**
+ * A protected token (⟦CITE_1⟧, ⟦URL_5⟧, ⟦MATH_2⟧) that the model echoed back but that was never swapped for the real text would print as garbage.
+ * The masking of a block is deterministic, so the token is looked up again from the block's source: restored when the source really had that
+ * item, dropped when the model invented it.
+ */
+export function restoreLeakedPlaceholders(source, translated) {
+  const trg = String(translated || '');
+  if (!/⟦/.test(trg)) return trg;
+  const { map } = maskAcademicPlaceholders(String(source || ''));
+  const byToken = new Map(map.map((m) => [m.token, m.value]));
+  let out = trg.replace(/⟦\s*([A-Z]+)\s*_\s*(\d+)\s*⟧/g, (all, kind, n) => {
+    const key = `⟦${kind}_${n}⟧`;
+    return byToken.has(key) ? byToken.get(key) : '';
+  });
+  out = out.replace(/⟦[^⟧\n]{0,30}⟧/g, ''); // any other bracketed leftover
+  return out.replace(/[ \t]{2,}/g, ' ').replace(/\s+([.,;:!?])/g, '$1').trim();
+}
+
 /** Block types whose text is running prose (reference rows keep their own [n] tag, tables/figures have none). */
-export const CITE_REPAIR_TYPES = new Set(['paragraph', 'bullet', 'caption', 'note-line', 'abstract']);
+export const CITE_REPAIR_TYPES = new Set(['paragraph', 'bullet', 'caption', 'note-line', 'abstract', 'heading']);
 
 export function repairBlockCitations(block) {
   if (!block || !CITE_REPAIR_TYPES.has(block.type)) return block;
   if (typeof block.source !== 'string' || typeof block.translated !== 'string') return block;
-  const fixed = repairMissingCitations(block.source, block.translated);
+  const fixed = repairMissingCitations(block.source, restoreLeakedPlaceholders(block.source, block.translated));
   return fixed === block.translated ? block : { ...block, translated: fixed };
 }

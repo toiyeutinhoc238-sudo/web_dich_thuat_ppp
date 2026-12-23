@@ -66,6 +66,9 @@ const DAILY_TRANSLATION_LIMIT = Number(process.env.DAILY_TRANSLATION_LIMIT) || 5
 const OCR_DAILY_LIMIT_PER_USER = Number(process.env.OCR_DAILY_LIMIT_PER_USER) || 60;
 const { exportMarkdown, exportBilingualMarkdown, exportDocxPackage, safeFileStem } = require('./lib/exporter');
 const { generateInPlaceTranslatedPdf } = require('./lib/pdf-inplace');
+const { createLimiter } = require('./lib/heavy-slot');
+// MuPDF + pdf-lib jobs are memory hungry: one at a time (4 waiting) keeps a 512 MB instance alive when several people export together
+const heavyJobs = createLimiter(1, 4);
 
 const PORT = Number(process.env.PORT) || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -910,7 +913,7 @@ async function handleApi(req, res, pathname) {
     if (!rl.ok) return sendJson(res, 429, { error: 'Bạn sửa PDF quá nhanh. Vui lòng thử lại sau ít phút.', code: 'RATE_LIMITED' });
     const raw = await readRawBody(req, 13 * 1024 * 1024);
     const { repairPdf } = require('./lib/pdf-repair');
-    const fixed = await repairPdf(raw);
+    const fixed = await heavyJobs.run(() => repairPdf(raw));
     if (!fixed) return sendJson(res, 422, { error: 'Không sửa được file PDF này.', code: 'REPAIR_FAILED' });
     res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Length': fixed.length, 'Cache-Control': 'no-store' });
     return res.end(fixed);
@@ -936,11 +939,13 @@ async function handleApi(req, res, pathname) {
     if (!pdfBuf || pdfBuf.length < 100) {
       return sendJson(res, 404, { error: 'Chưa có file PDF gốc cho tài liệu này. Hãy gắn lại file PDF gốc rồi thử xuất lại.' });
     }
-    const out = await generateInPlaceTranslatedPdf(pdfBuf, doc, {
-      bilingual: Boolean(body.bilingual),
-      fontStyle: body.fontStyle || null,
-      translatedFigures: body.translatedFigures || null
-    });
+    const out = await heavyJobs.run(() =>
+      generateInPlaceTranslatedPdf(pdfBuf, doc, {
+        bilingual: Boolean(body.bilingual),
+        fontStyle: body.fontStyle || null,
+        translatedFigures: body.translatedFigures || null
+      })
+    );
     const asciiFallback = out.filename.replace(/[^\x20-\x7E]+/g, '_');
     res.writeHead(200, {
       ...securityHeaders(req),
@@ -995,6 +1000,7 @@ const server = http.createServer(async (req, res) => {
       serveStatic(req, res, urlObj.pathname);
     }
   } catch (err) {
+    if (err?.code === 'SERVER_BUSY') return sendJson(res, 503, { error: err.message, code: 'SERVER_BUSY' }, { 'Retry-After': '15' });
     sendJson(res, err?.statusCode >= 400 && err.statusCode < 500 ? err.statusCode : 500, { error: err.message || 'Internal Server Error' });
   }
 });

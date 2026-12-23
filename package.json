@@ -4,7 +4,7 @@
   "description": "PPP Translate — Minimalist Full-Stack Academic Paper Translation Studio",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js",
+    "start": "node --max-old-space-size=400 server.js",
     "dev": "node --watch server.js",
     "import:dict": "node scripts/import-dictionary.js",
     "test": "node --test \"test/*.test.*\"",
