@@ -65,3 +65,12 @@ test('U+0003 space glyphs: plain spaces in Unicode fonts, ASCII-29 decode in shi
   assert.equal(items[16].str, 'T. ');
   assert.equal(items[17].str, 'hien');
 });
+
+test('looksShiftGarbled flags shifted-font text but not clean prose, acronyms or all-caps titles', async () => {
+  const { looksShiftGarbled } = await import(pathToFileURL(path.join(ROOT, 'public/js/pdf-hard-shield.js')).href);
+  assert.equal(looksShiftGarbled('Objective: 7R GHVFULEH WKH VWUHVV DQ[LHW\\ DQG GHSUHVVLRQ VLWXDWLRQ DPRQJ VWXGHQWV RI University'), true);
+  assert.equal(looksShiftGarbled('Tran Van Thien Ngu\\HQ Thi 0\\ /LQK Ngu\\HQ Thi'), true);
+  assert.equal(looksShiftGarbled('The DASS-21 scale and WHO guidance were used in the cross-sectional study of 422 students.'), false);
+  assert.equal(looksShiftGarbled('THE STATUS OF STRESS, ANXIETY AND DEPRESSION AMONG MEDICAL STUDENTS'), false);
+  assert.equal(looksShiftGarbled('Sức khỏe là một trạng thái hoàn toàn thoải mái về tâm thần'), false);
+});

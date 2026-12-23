@@ -9,7 +9,7 @@
  *   * Exact spatial bounding boxes preserved on every block for Left <-> Right hover cross-highlighting!
  */
 import { regroupTableTexts } from './table-ai.js';
-import { repairLegacyPdfItems, normalizeDisguisedSpaces, repairShiftedCidItems, computeGarbledScore, buildBlocksFromPageOcr, stitchMultipageTables, guardFragmentedMathBlocks } from './pdf-hard-shield.js';
+import { repairLegacyPdfItems, normalizeDisguisedSpaces, repairShiftedCidItems, computeGarbledScore, looksShiftGarbled, buildBlocksFromPageOcr, stitchMultipageTables, guardFragmentedMathBlocks } from './pdf-hard-shield.js';
 
 let pdfJsPromise = null;
 
@@ -4476,7 +4476,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     figOcr: it.isMathImage ? true : undefined,
     // paragraphs whose text layer lost symbols (private-use glyphs): keep a picture of them so Gemini Vision can re-read them
     glyphCrop:
-      it.type !== 'figure' && typeof it.source === 'string' && (it.needsGlyphCrop || /[\uE000-\uEFFF\uF100-\uF8FF]/.test(it.source.replace(PUA_RE, (c) => PUA_SYMBOLS[c] ?? c))) && it.bbox && it.bbox.w > 40 && it.bbox.h < pageH * 0.4 && glyphCropCount++ < 8
+      it.type !== 'figure' && typeof it.source === 'string' && (it.needsGlyphCrop || looksShiftGarbled(it.source) || /[\uE000-\uEFFF\uF100-\uF8FF]/.test(it.source.replace(PUA_RE, (c) => PUA_SYMBOLS[c] ?? c))) && it.bbox && it.bbox.w > 40 && it.bbox.h < pageH * 0.4 && glyphCropCount++ < 14
         ? cropCanvasRegion(canvas, it.bbox.x, it.bbox.y, it.bbox.w, it.bbox.h, 5, true)
         : undefined,
     logoUrl: it.logoUrl || undefined,
@@ -4573,7 +4573,7 @@ function linkSplitParagraphs(blocks) {
 
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
 const INK_BOLD_RATIO = 1.22;
-export const EXTRACT_VERSION = 51;
+export const EXTRACT_VERSION = 52;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();
@@ -4773,7 +4773,7 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
       try {
         const pageJpeg = canvas.toDataURL('image/jpeg', 0.85);
         const ocrRes = await options.ocrPage(pageJpeg);
-        const recovered = buildBlocksFromPageOcr(ocrRes?.blocks, p, docPrefix);
+        const recovered = buildBlocksFromPageOcr(Array.isArray(ocrRes) ? ocrRes : ocrRes?.blocks, p, docPrefix);
         if (recovered.length > 0) {
           blocks.length = 0;
           blocks.push(...recovered);

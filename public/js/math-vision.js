@@ -8,6 +8,7 @@
  */
 
 import { KATEX_MACROS } from './math-renderer.js';
+import { looksShiftGarbled } from './pdf-hard-shield.js';
 
 const FN_NAMES = 'log|ln|exp|max|min|sin|cos|tan|sec|csc|cot|arg|det|dim|lim|sup|inf|sgn|Pr|softmax|argmax|argmin|mod|var|cov|clip|mean';
 
@@ -82,10 +83,11 @@ export function acceptDisplay(tex, hint) {
 }
 
 /** Repaired paragraph accepted? It must keep the words that the PDF text layer did read. */
-export function acceptParagraph(text, original) {
+export function acceptParagraph(text, original, { garbled = false } = {}) {
   if (!text || text.length < 8) return false;
   const o = String(original || '').replace(/[\uE000-\uF8FF\uFFFD]/g, '');
   const ratio = text.length / Math.max(1, o.length);
+  if (garbled) return ratio >= 0.6 && ratio <= 2.2 && !/[\\\][^_`]/.test(text.replace(/\$[^$]*\$/g, '')); // the original text layer is garbage: similarity to it is meaningless
   if (ratio < 0.7 || ratio > 2.2) return false;
   const sim = alnumSimilarity(textAlnum(o), texAlnum(text.replace(/\$/g, ' ')) || textAlnum(text));
   const sim2 = alnumSimilarity(textAlnum(o), textAlnum(text.replace(/\$([^$]*)\$/g, (m, x) => ` ${texAlnum(x)} `)));
@@ -153,7 +155,7 @@ export async function repairMath(blocks, getImageUrl, transcribeFn, { batch = 4,
       } else {
         // plain words the model put in math mode ("$mean\ phase$") are text, not a formula: the translator would rewrite them and the check would report a lost formula
         const t = String(r.text || '').replace(/\s+/g, ' ').trim().replace(/\$([A-Za-z]{3,}(?:\\ [A-Za-z]{2,})*)\$/g, (m, w) => w.replace(/\\ /g, ' '));
-        if (acceptParagraph(t, it.hint)) patches.set(it.id, { source: t, glyphRepaired: true, glyphChecked: true, glyphDamaged: undefined, glyphCrop: undefined });
+        if (acceptParagraph(t, it.hint, { garbled: looksShiftGarbled(it.hint) })) patches.set(it.id, { source: t, glyphRepaired: true, glyphChecked: true, glyphDamaged: undefined, glyphCrop: undefined });
         else patches.set(it.id, { glyphChecked: true, glyphDamaged: undefined, glyphCrop: undefined });
       }
     });

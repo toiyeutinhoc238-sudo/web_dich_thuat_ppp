@@ -300,6 +300,22 @@ export function decodeShiftedCidToken(tok) {
   return out;
 }
 
+// Text whose letters were shifted by the font ("To describe" -> "7R GHVFULEH", "Nguyen" -> "Ngu\\HQ"):
+// many all-caps words inside lower-case prose, or words with \ [ ] ^ _ ` between letters.
+export function looksShiftGarbled(text) {
+  const toks = String(text || '').split(/\s+/).filter(Boolean);
+  if (toks.length < 3) return false;
+  const letters = String(text).replace(/[^A-Za-z]/g, '');
+  if (letters.length < 12) return false;
+  if (letters.replace(/[^a-z]/g, '').length < 3) return false; // no lower-case at all: a genuine upper-case title
+  let bad = 0;
+  for (const t of toks) {
+    const w = t.replace(/^[^A-Za-z\\]+|[^A-Za-z\\\]]+$/g, '');
+    if (/[A-Za-z][\\[\]^_`][A-Za-z]/.test(w) || /^[A-Z]{4,}$/.test(w) || /^[A-Z]{3,}[\\\]]/.test(w)) bad++;
+  }
+  return bad >= 2 && bad / toks.length >= 0.15;
+}
+
 export function repairShiftedCidItems(items) {
   if (!Array.isArray(items) || !items.length) return { repairedTokens: 0 };
   let repairedTokens = 0;
