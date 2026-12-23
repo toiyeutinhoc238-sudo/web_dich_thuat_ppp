@@ -1,6 +1,6 @@
 'use strict';
-// Layout regression on a synthetic paper: text that the page rules used to drop by mistake must stay in the blocks, running furniture must still go.
-// Needs puppeteer-core and Chrome (CHROME_PATH); skipped when one of them is missing.
+// Layout regression on synthetic papers: text that the page rules used to drop by mistake must stay in the blocks, running furniture must still go.
+// The papers are built with pdf-lib, so no sample PDF is needed. Needs puppeteer-core and Chrome (CHROME_PATH); skipped when one of them is missing.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -22,14 +22,20 @@ const sentence = (i, n = 15) => {
   return `Line ${i} ${out.join(' ')}`;
 };
 
-async function buildPaper() {
+const W = 595;
+const H = 842;
+async function newPaper() {
   const pdf = await PDFDocument.create();
   const reg = await pdf.embedFont(StandardFonts.TimesRoman);
   const bold = await pdf.embedFont(StandardFonts.TimesRomanBold);
-  const W = 595;
-  const H = 842;
   const put = (page, text, x, yTop, size, font = reg) => page.drawText(text, { x, y: H - yTop - size * 0.8, size, font });
   const center = (page, text, yTop, size, font) => put(page, text, (W - font.widthOfTextAtSize(text, size)) / 2, yTop, size, font);
+  return { pdf, reg, bold, put, center };
+}
+
+/** A three page paper: a second title, a numbered heading of body size at the top of a page, a reference line in the bottom margin, body lines under the header zone. */
+async function buildPaper() {
+  const { pdf, bold, put, center, reg } = await newPaper();
 
   // page 1: a main title only a little bigger than the text, a second (translated) title under it, then text
   const p1 = pdf.addPage([W, H]);
@@ -55,20 +61,39 @@ async function buildPaper() {
   return Buffer.from(await pdf.save());
 }
 
-let port = 8900 + Math.floor(Math.random() * 90);
-test('layout (synthetic paper): wrongly dropped text is kept, running furniture is still dropped', { skip: skipAll, timeout: 300000 }, async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'layout-syn-'));
-  const pdfPath = path.join(dir, 'synthetic.pdf');
-  const out = path.join(dir, 'report.json');
-  fs.writeFileSync(pdfPath, await buildPaper());
-  const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts/audit-layout.js'), pdfPath, out, String(port++)], { encoding: 'utf8', timeout: 280000, env: { ...process.env, CHROME_PATH: chrome } });
-  assert.equal(r.status, 0, r.stderr || r.stdout);
-  const rep = JSON.parse(fs.readFileSync(out, 'utf8'));
-  fs.rmSync(dir, { recursive: true, force: true });
-  const outside = (page, frag) => rep.pages.find((p) => p.p === page).uncovered.some((u) => u.s.includes(frag));
-  const missing = (page, frag) => rep.pages.find((p) => p.p === page).lost.some((u) => u.s.includes(frag));
-  const kept = (page, frag) => !outside(page, frag) && !missing(page, frag);
+/** A first page whose title is bold but barely larger than the text, right at the top (many journals): it is the title, not a journal banner. */
+async function buildSmallTitlePaper() {
+  const { pdf, bold, put, center, reg } = await newPaper();
+  const p1 = pdf.addPage([W, H]);
+  center(p1, 'SMALLTITLE ONE: A BOLD TITLE THAT IS ONLY A LITTLE', 52, 10.6, bold);
+  center(p1, 'LARGER THAN THE TEXT OF THE ARTICLE', 66, 10.6, bold);
+  center(p1, 'Alice Example', 100, 10, bold);
+  center(p1, 'Example University', 114, 10, reg);
+  for (let i = 0; i < 50; i++) put(p1, sentence(400 + i), 72, 160 + i * 12, 10);
+  return Buffer.from(await pdf.save());
+}
 
+let port = 8900 + Math.floor(Math.random() * 90);
+function auditPdf(buffer) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'layout-syn-'));
+  try {
+    const pdfPath = path.join(dir, 'synthetic.pdf');
+    const out = path.join(dir, 'report.json');
+    fs.writeFileSync(pdfPath, buffer);
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts/audit-layout.js'), pdfPath, out, String(port++)], { encoding: 'utf8', timeout: 280000, env: { ...process.env, CHROME_PATH: chrome } });
+    assert.equal(r.status, 0, r.stderr || r.stdout);
+    const rep = JSON.parse(fs.readFileSync(out, 'utf8'));
+    const page = (n) => rep.pages.find((p) => p.p === n);
+    const outside = (n, frag) => page(n).uncovered.some((u) => u.s.includes(frag));
+    const missing = (n, frag) => page(n).lost.some((u) => u.s.includes(frag));
+    return { outside, kept: (n, frag) => !outside(n, frag) && !missing(n, frag) };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('layout (synthetic paper): wrongly dropped text is kept, running furniture is still dropped', { skip: skipAll, timeout: 300000 }, async () => {
+  const { outside, kept } = auditPdf(await buildPaper());
   const problems = [];
   const expect = (ok, msg) => { if (!ok) problems.push(msg); };
   expect(kept(1, 'SECONDTITLE'), 'page 1: the second title under the main title was dropped as masthead');
@@ -79,5 +104,13 @@ test('layout (synthetic paper): wrongly dropped text is kept, running furniture 
   // furniture must still go: the journal header is not body text
   expect(outside(2, 'ISSN 1234-5678'), 'page 2: the running journal header should not become a text block');
   expect(outside(3, 'ISSN 1234-5678'), 'page 3: the running journal header should not become a text block');
+  assert.deepEqual(problems, []);
+});
+
+test('layout (synthetic paper): a bold title barely larger than the text is a title, not a journal banner', { skip: skipAll, timeout: 300000 }, async () => {
+  const { kept } = auditPdf(await buildSmallTitlePaper());
+  const problems = [];
+  if (!kept(1, 'SMALLTITLE ONE')) problems.push('page 1: the first title line was dropped as masthead (left as a picture of the page top)');
+  if (!kept(1, 'LARGER THAN THE TEXT')) problems.push('page 1: the second title line was dropped as masthead');
   assert.deepEqual(problems, []);
 });

@@ -3705,7 +3705,14 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     }
 
     // Page 1 journal masthead (strictly ABOVE Page 1's main title, y < 12.5%) — never steals authors or headings below title!
-    if (pageNum === 1 && ln.y < pageH * 0.125 && ln.y < page1FirstTitleY - 6 && ln.fontSize < 22) {
+    if (
+      pageNum === 1 &&
+      ln.y < pageH * 0.125 &&
+      ln.y < page1FirstTitleY - 6 &&
+      ln.fontSize < 22 &&
+      // no line of the page stands out as a title (a title below 1.32x the text size, as in many journals): a bold or larger line up there is that title, not a journal banner
+      !(page1TitleLines.length === 0 && (ln.isBold || ln.fontSize >= earlyMedianFs * 1.05) && ln.text.trim().length >= 12)
+    ) {
       journalMastheadLines.push(ln);
       continue;
     }
