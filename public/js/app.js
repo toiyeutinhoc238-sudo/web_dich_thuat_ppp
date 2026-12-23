@@ -2638,9 +2638,12 @@ function joinSplitParagraphs(blocks) {
     const target = (T.length * lenA) / Math.max(1, lenA + lenB);
     let best = -1;
     let bestD = Infinity;
+    let strict = true; // a *italic* run may not be cut - unless that leaves no cut at all (an unclosed * made every position "inside" and the tail was left untranslated)
     // Chinese / Japanese / Thai have no spaces between words: cut between any two characters that are not inside a Latin word, number or [n] citation
     const noSpaces = (T.match(/ /g) || []).length < T.length / 30;
     const WORDCH = /[A-Za-z0-9\[\]+#.\-–_/%]/;
+    for (let pass = 0; pass < 2 && best < 0; pass++) {
+    strict = pass === 0;
     for (let i = 1; i < T.length - 1; i++) {
       if (noSpaces) {
         if (WORDCH.test(T[i - 1]) && WORDCH.test(T[i])) continue;
@@ -2649,12 +2652,16 @@ function joinSplitParagraphs(blocks) {
       // never cut inside a protected ⟦…⟧ token or a **bold** / *italic* run
       const before = T.slice(0, i);
       if ((before.match(/⟦/g) || []).length !== (before.match(/⟧/g) || []).length) continue;
-      if ((before.match(/\*/g) || []).length % 2) continue;
+      if (strict && (before.match(/\*/g) || []).length % 2) continue;
       const d = Math.abs(i - target) - (/[.!?;:,，。；：！？、]$/.test(before) ? 6 : 0);
       if (d < bestD) { bestD = d; best = i; }
     }
+    }
     if (best < 0) return [T, ''];
-    return noSpaces ? [T.slice(0, best).trim(), T.slice(best).trim()] : [T.slice(0, best).trim(), T.slice(best + 1).trim()];
+    let pa = T.slice(0, best).trim();
+    let pb = (noSpaces ? T.slice(best) : T.slice(best + 1)).trim();
+    if ((pa.match(/\*/g) || []).length % 2) { pa += '*'; pb = '*' + pb; } // cut inside an italic run: close it here, reopen it there
+    return [pa, pb];
   };
   const expand = (arr) => {
     const out = [];
