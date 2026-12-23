@@ -36,6 +36,11 @@ const TCVN3_MAP = {
 // Letters that ARE valid Unicode Vietnamese (à á â ã è é ê ì í ò ó ô õ ù ú ý and capitals) are left out: "Nghiên cứu" must never look like TCVN3.
 const TCVN3_ONLY = '[\\u00a1-\\u00be\\u00c6\\u00c7\\u00cb\\u00ce-\\u00d1\\u00d6-\\u00d8\\u00db\\u00dc\\u00de\\u00df\\u00e4-\\u00e7\\u00eb\\u00ee\\u00ef\\u00f0\\u00f1\\u00f6-\\u00f8\\u00fb\\u00fc\\u00fe]';
 const TCVN3_SIG_RE = new RegExp(`[A-Za-z]${TCVN3_ONLY}|${TCVN3_ONLY}[A-Za-z]`, 'g');
+// The symbol half of the TCVN3 range (¡-¾: ¨ © ª « ¬ ® µ ¶ · ¸ ¹ ...) holds the letters ă â ê ô ơ ư đ à á ả ã ạ, which are in almost every Vietnamese sentence. German / Turkish / Finnish / Swedish text only has
+// ä ö ü ç ß, in the other half: those letters alone must never make a page look like TCVN3.
+const TCVN3_SYMBOL_SIG_RE = /[A-Za-z][\u00a1-\u00be]|[\u00a1-\u00be][A-Za-z]/g;
+// letters above U+00FF (Turkish ı ğ ş, Polish ł, Czech č, Greek, Cyrillic ...) cannot be single-byte legacy Vietnamese
+const BEYOND_LATIN1_LETTER_RE = /[\u0100-\u024f\u0370-\u052f\u1e00-\u1eff]/;
 
 export function tcvn3ToUnicode(str, isAllCapsFont = false) {
   if (!str) return '';
@@ -124,14 +129,15 @@ export function detectLegacyFontEncoding(fontFamily = '', sampleText = '') {
   // Heuristic fallback when PDF strips/obfuscates the font name (e.g. "ABCDEF+F1")
   const txt = String(sampleText || '');
   if (txt.length >= 20) {
-    if (!MODERN_VI_UNICODE_RE.test(txt)) {
+    if (!MODERN_VI_UNICODE_RE.test(txt) && !BEYOND_LATIN1_LETTER_RE.test(txt)) {
       const wordCount = Math.max(1, txt.split(/\s+/).length);
       const vniHits = (txt.match(VNI_SIG_RE) || []).length;
       if (vniHits >= 4 && vniHits / wordCount >= 0.14) {
         return { encoding: 'vni', isAllCaps: false };
       }
       const tcvnHits = (txt.match(TCVN3_SIG_RE) || []).length;
-      if (tcvnHits >= 5 && tcvnHits / wordCount >= 0.16) {
+      const symbolHits = (txt.match(TCVN3_SYMBOL_SIG_RE) || []).length;
+      if (tcvnHits >= 5 && tcvnHits / wordCount >= 0.16 && symbolHits >= 3 && symbolHits / wordCount >= 0.05) {
         return { encoding: 'tcvn3', isAllCaps: false };
       }
     }

@@ -73,3 +73,58 @@ test('identifiers (ISBN, DOI) and text already in the target language are not "u
   const vi = audit([{ type: 'paragraph', source: 'Actisô được trồng nhiều ở Đà Lạt và Sa Pa từ rất lâu rồi.', translated: 'Actisô được trồng nhiều ở Đà Lạt và Sa Pa từ rất lâu rồi.' }], { sourceLang: 'vi', targetLang: 'vi' });
   assert.deepEqual(vi.issues, []);
 });
+
+// ---- checks added after measuring PPP Check with injected faults on real translations (scripts/eval-ppp-check.js) ----
+
+test('an author-year citation that loses its year is caught even when the year is written elsewhere in the paragraph', () => {
+  const src = 'Passed in 1998 before the web existed (Federal Trade Commission, 1998). The rule was extended in 2013.';
+  const ok = audit([{ type: 'paragraph', source: src, translated: 'Được thông qua năm 1998 trước khi web ra đời (Federal Trade Commission, 1998). Quy tắc được mở rộng năm 2013.' }], { sourceLang: 'en', targetLang: 'vi' });
+  assert.deepEqual(ok.issues, []);
+  const lost = audit([{ type: 'paragraph', source: src, translated: 'Được thông qua năm 1998 trước khi web ra đời (Federal Trade Commission, ). Quy tắc được mở rộng năm 2013.' }], { sourceLang: 'en', targetLang: 'vi' });
+  assert.ok(cats(lost).includes('Số liệu'));
+  const suffixed = audit([{ type: 'paragraph', source: 'Reported earlier (Nazaretsky et al., 2022b) and again later.', translated: 'Đã được báo cáo trước đó (Nazaretsky et al., 6022b) và một lần nữa sau đó.' }], { sourceLang: 'en', targetLang: 'vi' });
+  assert.ok(cats(suffixed).includes('Số liệu'));
+});
+
+test('numbers written with other separators or sub/superscripts are not lost numbers', () => {
+  const a = audit([{ type: 'paragraph', source: 'The fund holds 1,000,000 dollars and the sample has 2.5 µg of CO₂ and 10⁻⁴ error.', translated: 'Quỹ có 1.000.000 đô la và mẫu có 2,5 µg CO₂ và sai số 10⁻⁴.' }], { sourceLang: 'en', targetLang: 'vi' });
+  assert.deepEqual(a.issues, []);
+});
+
+test('an identifier such as a class name keeps its digits', () => {
+  const src = 'Học sinh lớp 11B2 đạt điểm trung bình 8,25 trong khi lớp 11D1 đạt 7,94 điểm trong kỳ thi.';
+  assert.deepEqual(audit([{ type: 'paragraph', source: src, translated: 'Students of class 11B2 averaged 8.25 while class 11D1 scored 7.94 in the exam.' }]).issues, []);
+  assert.ok(cats(audit([{ type: 'paragraph', source: src, translated: 'Students of class 31B2 averaged 8.25 while class 11D1 scored 7.94 in the exam.' }])).includes('Số liệu'));
+  // "K34" becoming "Cohort 34" keeps its number: fine
+  assert.deepEqual(audit([{ type: 'paragraph', source: 'Học viên cao học khóa K34 của trường tham gia nghiên cứu này.', translated: 'Master students of Cohort 34 of the university took part in this study.' }]).issues, []);
+});
+
+test('loops are found next to accented letters and through markdown marks', () => {
+  assert.equal(hasRepetitionLoop('Điều này rất quan trọng và và và và và hơn nữa.'), true);
+  assert.equal(hasRepetitionLoop('**Tiếp cận và công **Tiếp cận và công **Tiếp cận và công'), true);
+  assert.equal(hasRepetitionLoop('Он сказал, что что-то было не так, и это было очень хорошо.'), false);
+  assert.equal(hasRepetitionLoop('Nghiên cứu này chỉ ra rằng sinh viên có mức độ căng thẳng cao hơn so với các nghiên cứu trước đây.'), false);
+});
+
+test('glossary terms that start or end with an accented letter are enforced', () => {
+  const r = audit([{ type: 'paragraph', source: 'Bệnh nhân bị đột quỵ nhập viện muộn trong nhiều trường hợp.', translated: 'Patients with a cerebrovascular accident were admitted late in many cases.' }], { sourceLang: 'vi', targetLang: 'en' });
+  assert.deepEqual(r.issues, []);
+  const g = runQualityAudit({ sourceLang: 'vi', targetLang: 'en', blocks: [{ id: 'b', type: 'paragraph', source: 'Bệnh nhân bị đột quỵ nhập viện muộn trong nhiều trường hợp.', translated: 'Patients with a cerebrovascular accident were admitted late in many cases.' }] }, [{ source: 'đột quỵ', target: 'stroke' }]);
+  assert.ok(g.issues.some((i) => i.category === 'Glossary'));
+});
+
+test('a verbatim copy of a block that contains links is still "not translated"; English keywords inside a Vietnamese paper are not', () => {
+  const src = 'This publication is available in Open Access under the Attribution-ShareAlike licence (http://creativecommons.org/licenses/by-sa/3.0/igo/). Users accept the terms of use of the repository (https://www.unesco.org/en/open-access/cc-sa).';
+  assert.ok(cats(audit([{ type: 'paragraph', source: src, translated: src }], { sourceLang: 'en', targetLang: 'vi' })).includes('Chưa dịch'));
+  assert.deepEqual(audit([{ type: 'paragraph', source: 'Image processing, Active recall, Computer vision library.', translated: 'Image processing, Active recall, Computer vision library.' }]).issues, []);
+});
+
+test('a missing sentence is judged against the length this document usually has', () => {
+  const s1 = 'Mẫu nghiên cứu gồm 360 sinh viên năm nhất của trường được chọn ngẫu nhiên. ', s2 = 'Dữ liệu được thu thập bằng bảng hỏi tự điền trong học kỳ một. ', s3 = 'Các biến số được mã hóa và nhập vào phần mềm thống kê. ', s4 = 'Kết quả cho thấy tỷ lệ căng thẳng cao hơn dự kiến ban đầu. ';
+  const t1 = 'The sample consisted of 360 first-year students of the university selected at random. ', t2 = 'Data were collected with a self-completed questionnaire during the first semester. ', t3 = 'The variables were coded and entered into statistical software. ', t4 = 'The results showed a higher rate of stress than first expected.';
+  const norm = Array.from({ length: 10 }, () => ({ type: 'paragraph', source: s1 + s2 + s3 + s4, translated: t1 + t2 + t3 + t4 }));
+  const clean = audit(norm);
+  assert.deepEqual(clean.issues, []);
+  const cut = audit([...norm, { type: 'paragraph', source: s1 + s2 + s3 + s4, translated: t1 + t3 + t4 }]);
+  assert.ok(cats(cut).includes('Thiếu ý'), 'dropping one of four sentences of a paragraph is reported once the document norm is known');
+});

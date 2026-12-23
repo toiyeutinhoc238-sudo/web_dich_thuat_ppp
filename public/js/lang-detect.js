@@ -34,14 +34,17 @@ export function detectLanguage(text) {
   if (share(kana) > 0.08) return 'ja';
   if (share(hangul) > 0.2) return 'ko';
   if (share(han) > 0.2) return 'zh';
-  if (share(cyr) > 0.3) return 'ru';
-  if (share(arab) > 0.3) return 'ar';
+  // Cyrillic / Arabic script shared with languages the app does not offer as a source: say "unknown" rather than guess Russian / Arabic
+  if (share(cyr) > 0.3) return count(/[\u0456\u0457\u0454\u0491\u045e\u0452\u045b\u0459\u045a\u045f\u0453\u045c]/gi) / cyr > 0.01 ? null : 'ru';
+  if (share(arab) > 0.3) return count(/[\u067e\u0686\u0698\u06af\u06a9\u06cc\u0679\u0688\u0691\u06ba\u06d2\u06be]/g) > count(/[\u0643\u064a]/g) ? null : 'ar';
   if (share(deva) > 0.3) return 'hi';
   if (share(thai) > 0.3) return 'th';
 
   // Latin script: Vietnamese has many letters no other Latin language uses
   const viUnique = count(VI_UNIQUE);
   if (viUnique / letters > 0.02) return 'vi';
+  // Turkish has few stand-alone function words (it glues them on), but ı and ğ are almost only Turkish
+  if (count(/[\u0131\u011f\u0130\u011e]/g) / letters > 0.01) return 'tr';
 
   const words = t.toLowerCase().match(/\p{L}+/gu) || [];
   const scores = {};

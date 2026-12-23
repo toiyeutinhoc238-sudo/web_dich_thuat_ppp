@@ -74,3 +74,32 @@ test('looksShiftGarbled flags shifted-font text but not clean prose, acronyms or
   assert.equal(looksShiftGarbled('THE STATUS OF STRESS, ANXIETY AND DEPRESSION AMONG MEDICAL STUDENTS'), false);
   assert.equal(looksShiftGarbled('Sức khỏe là một trạng thái hoàn toàn thoải mái về tâm thần'), false);
 });
+
+// Regression found by auditing open-access papers of 39 languages: Turkish / Finnish / Swedish / German text (ü ö ä ç ß ...) was taken for
+// TCVN3 and its letters were rewritten as Vietnamese ones ("Üniversitesi" -> "ĩniversitesi", "içecek" -> "iỗecek").
+const OTHER_LANGUAGES = {
+  tr: 'Restoran atmosferi müşteri memnuniyeti ile hedonik iyi oluş üzerinde güçlü etkiler yaratır. Çalışmada nicel araştırma yöntemi uygulanmış olup veri toplama aracı olarak anket kullanılmıştır. Kapadokya bölgesindeki restoranlar yerli turistlerin görüşleri doğrultusunda incelenmiştir. Üniversite öğrencilerinin içecek tercihleri ölçülmüştür.',
+  fi: 'Tutkimuksessa selvitettiin, miten työntekijöiden hyvinvointi on yhteydessä työpaikan ilmapiiriin. Vastaajat työskentelivät päiväkodeissa ja kouluissa. Tulokset osoittavat, että päätöksenteon läpinäkyvyys lisää työtyytyväisyyttä. Äänestysaktiivisuus säilyi myös viime vuosina.',
+  de: 'Über die Wirkung der Maßnahmen können wir noch keine abschließende Aussage treffen. Die Prüfung der Daten für die Jahre müssen wir auf später verschieben. Größere Städte führten häufiger Schulungen für Mitarbeiter durch, während kleinere Gemeinden öfter öffentliche Förderung beantragten.',
+  sv: 'Studien undersöker hur lärare upplever sin arbetsmiljö under året. Många ansåg att tiden för planering var otillräcklig, särskilt när eleverna behövde extra stöd. Resultaten är värdefulla för skolledare som vill förbättra förhållandena på arbetsplatsen.',
+  fr: 'Le français est une langue où les élèves rencontrent des difficultés de compréhension à l’école primaire. Nous avons présenté la méthode ça et là, mais l’évaluation reste incomplète. Où trouver les données ? Ça dépend de l’échantillon.'
+};
+test('ordinary text of other Latin-1 languages is never rewritten as TCVN3 / VNI Vietnamese', () => {
+  for (const [lang, s] of Object.entries(OTHER_LANGUAGES)) {
+    assert.equal(detectLegacyFontEncoding('ABCDEF+TimesNewRoman', s), null, lang);
+    const items = [{ str: s, fontName: 'f1' }];
+    repairLegacyPdfItems(items, {}, null);
+    assert.equal(items[0].str, s, lang + ' text was altered');
+  }
+});
+
+test('real TCVN3 text is still recognised and repaired', () => {
+  // build TCVN3 bytes from Unicode Vietnamese with the inverse of the converter's own table
+  const inverse = new Map();
+  for (let c = 0x80; c <= 0xff; c++) { const ch = String.fromCharCode(c); const u = tcvn3ToUnicode(ch); if (u !== ch) inverse.set(u, ch); }
+  const vi = 'Nghiên cứu về ngôn ngữ lập trình Python và các ứng dụng của trí tuệ nhân tạo hỗ trợ việc học tập của sinh viên đại học.';
+  const tcvn = [...vi.normalize('NFC')].map((c) => inverse.get(c) || c).join('');
+  assert.notEqual(tcvn, vi);
+  assert.deepEqual(detectLegacyFontEncoding('ABCDEF+F1', tcvn), { encoding: 'tcvn3', isAllCaps: false });
+  assert.equal(tcvn3ToUnicode(tcvn), vi);
+});

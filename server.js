@@ -1025,6 +1025,13 @@ if (require.main === module) {
   };
   process.on('SIGTERM', () => shutdown('SIGTERM'));
   process.on('SIGINT', () => shutdown('SIGINT'));
+  // A rejected promise nobody awaits (a background save, a lookup that timed out) must not take every user's session down with it: log it and carry on.
+  // A real uncaught exception leaves the process in an unknown state, so that one is logged and the server exits cleanly for Render to restart it.
+  process.on('unhandledRejection', (reason) => console.error('[Server] unhandled rejection:', reason && reason.stack ? reason.stack : reason));
+  process.on('uncaughtException', (err) => {
+    console.error('[Server] uncaught exception:', err && err.stack ? err.stack : err);
+    shutdown('uncaughtException');
+  });
 }
 
 module.exports = server;

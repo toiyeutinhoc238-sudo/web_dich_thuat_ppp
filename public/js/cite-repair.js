@@ -150,6 +150,8 @@ export function repairMissingCitations(source, translated) {
       }
       insertAt = bestPos;
     }
+    // never inside another marker ("[11, 12]" must not become "[11 [15], [16], 12]")
+    for (const m of trg.matchAll(/\[[^\]\n]*\]/g)) if (insertAt > m.index && insertAt < m.index + m[0].length) insertAt = m.index + m[0].length;
     const lead = insertAt > 0 && !/\s/.test(trg[insertAt - 1]) ? ' ' : '';
     trg = trg.slice(0, insertAt) + lead + marker + trg.slice(insertAt);
   }
@@ -171,7 +173,8 @@ export function restoreLeakedPlaceholders(source, translated) {
     return byToken.has(key) ? byToken.get(key) : '';
   });
   out = out.replace(/⟦[^⟧\n]{0,30}⟧/g, ''); // any other bracketed leftover
-  return out.replace(/[ \t]{2,}/g, ' ').replace(/\s+([.,;:!?])/g, '$1').trim();
+  out = out.replace(/[ \t]{2,}/g, ' ').replace(/\s+([.,;:!?])/g, '$1').trim();
+  return /⟦[^⟧\n]{0,30}⟧/.test(out) ? restoreLeakedPlaceholders(source, out) : out; // tidying can join two halves into a new pair
 }
 
 /** Block types whose text is running prose (reference rows keep their own [n] tag, tables/figures have none). */

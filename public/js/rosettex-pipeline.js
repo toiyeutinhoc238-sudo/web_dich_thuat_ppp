@@ -332,10 +332,26 @@ function extractNumbers(text) {
     .replace(/\$\$[\s\S]+?\$\$/g, ' ')
     .replace(/\$[^$\n]+?\$/g, ' ')
     .replace(/\[\d+(?:[\s,–-]+\d+)*\]/g, ' ');
-  return stripped.match(/\b\d+(?:[.,]\d+)?%?\b/g) || [];
+  // a number may sit against letters ("2023b", "5th", "K34", "PM2.5"); a bare 1-12 is exempt later, so "CO2" / "H2O" never count
+  return stripped.match(/(?<!\d)(?<!\d[.,])\d+(?:[.,]\d+)*%?(?!\d)/g) || [];
 }
 
 /** "1,5", "1.5", "1 500", "1,500" -> comparable digit string (translations localise decimal and thousand separators). */
+/** Sub- and superscript digits (CO₂, 10⁻⁴, Hùng³) as plain digits, for comparing numbers. */
+function superToAscii(text) {
+  return String(text || '').replace(/[\u2070\u00b9\u00b2\u00b3\u2074-\u2079\u2080-\u2089]/g, (c) => {
+    const cp = c.codePointAt(0);
+    return String(cp === 0xb9 ? 1 : cp === 0xb2 ? 2 : cp === 0xb3 ? 3 : cp === 0x2070 ? 0 : cp >= 0x2080 ? cp - 0x2080 : cp - 0x2070);
+  });
+}
+/** digits only: "1,000" "1.000" "1 000" are the same figure for counting purposes */
+const digitKey = (x) => String(x).replace(/[.,\s%]/g, '');
+function countNumbers(text) {
+  const m = new Map();
+  for (const x of extractNumbers(text)) { const k = digitKey(x); if (!m.has(k)) m.set(k, { n: 0, first: x }); m.get(k).n++; }
+  return m;
+}
+function countOf(hay, needle) { let c = 0, i = 0; while (needle && (i = hay.indexOf(needle, i)) >= 0) { c++; i += needle.length; } return c; }
 function numKey(n) {
   const t = String(n).replace(/%$/, '').replace(/\s/g, '');
   const m = /^(\d+)(?:[.,](\d+))?$/.exec(t);
@@ -350,7 +366,10 @@ function numberAppears(n, trgKeys, trg) {
   if (trgKeys.has(k)) return true;
   // "1,500" written with a thousands comma in one text and "1.500" / "1500" in the other
   const intOnly = k.replace('.', '');
-  return /^\d{4,}$/.test(intOnly) && trgKeys.has(intOnly);
+  if (/^\d{4,}$/.test(intOnly) && trgKeys.has(intOnly)) return true;
+  // "1,000,000" / "1.000.000" / "1 000 000": same digits, other separators
+  const grouped = String(n).replace(/%$/, '').replace(/[.,\s]/g, '');
+  return /^\d{4,}$/.test(grouped) && trgKeys.has(grouped);
 }
 const GREEK_TEX = { alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', varepsilon: 'ε', zeta: 'ζ', eta: 'η', theta: 'θ', iota: 'ι', kappa: 'κ', lambda: 'λ', mu: 'μ', nu: 'ν', xi: 'ξ', pi: 'π', rho: 'ρ', sigma: 'σ', tau: 'τ', phi: 'φ', varphi: 'φ', chi: 'χ', psi: 'ψ', omega: 'ω', Gamma: 'Γ', Delta: 'Δ', Theta: 'Θ', Lambda: 'Λ', Xi: 'Ξ', Pi: 'Π', Sigma: 'Σ', Phi: 'Φ', Psi: 'Ψ', Omega: 'Ω' };
 /** Formula reduced to its readable symbols, so "$\\hat{\\sigma}_k$" matches "σ̂ₖ" or a bare "\\hat{\\sigma}_k" in the translation. */
@@ -409,6 +428,27 @@ function citedNumbers(text) {
   return out;
 }
 
+/** Does a block show signs of being written in the document's source language? English keywords inside a Vietnamese paper do not, and rightly stay unchanged. */
+const QA_VI_ONLY = /[ăâđêôơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]/i;
+const QA_SCRIPT = { ru: /[\u0400-\u04ff]/, uk: /[\u0400-\u04ff]/, bg: /[\u0400-\u04ff]/, sr: /[\u0400-\u04ff]/, zh: /[\u3400-\u9fff]/, ja: /[\u3040-\u30ff\u3400-\u9fff]/, ko: /[\uac00-\ud7af]/, ar: /[\u0600-\u06ff]/, fa: /[\u0600-\u06ff]/, ur: /[\u0600-\u06ff]/, he: /[\u0590-\u05ff]/, th: /[\u0e00-\u0e7f]/, hi: /[\u0900-\u097f]/, bn: /[\u0980-\u09ff]/, el: /[\u0370-\u03ff]/ };
+function hasSourceLanguageEvidence(text, lang) {
+  const t = String(text || '');
+  if (lang === 'vi') return QA_VI_ONLY.test(t);
+  if (lang === 'en') { const w = qaWords(t.replace(/https?:\/\/\S+/g, ' ')); return w.length < 5 || w.filter((x) => EN_STOP.has(x)).length / w.length >= 0.1; }
+  return QA_SCRIPT[lang] ? QA_SCRIPT[lang].test(t) : true;
+}
+/** Sentences of a text for any script (Latin . ! ?, CJK 。！？, Devanagari ।, Arabic ؟), not counting decimals, abbreviations, links and citations. */
+function countSentences(text) {
+  const t = String(text || '')
+    .replace(/https?:\/\/\S+|\b10\.\d{4,9}\/\S+/g, ' ')
+    .replace(/\[\d[\d,\s\u2013\u2014-]*\]/g, ' ')
+    .replace(/\d[.,]\d/g, '00')
+    .replace(/\b(?:e\.g|i\.e|et al|Fig|Figs|Eq|No|Nos|vs|etc|cf|Dr|Prof|approx|ca|Ref|Refs|Tab|Vol|pp|p|St|Mr|Ms)\./gi, (m) => m.slice(0, -1));
+  const m = t.match(/[.!?\u3002\uff01\uff1f\u0964\u061f\u2026]+(?=\s|$|["\u201d\u2019')\]\u3011])/g);
+  return m ? m.length : 0;
+}
+function medianOf(a) { const b = a.slice().sort((x, y) => x - y); return b.length ? b[Math.floor((b.length - 1) / 2)] : 0; }
+
 const QA_PROSE_TYPES = new Set(['paragraph', 'bullet', 'caption', 'heading', 'note-line', 'abstract']);
 const QA_LEAK_RE = /⟦[^⟧]{0,24}⟧|\{\s*v\s*\d+\s*\}|\bCITE_\d+\b|\bMATH_\d+\b/;
 
@@ -432,7 +472,9 @@ export function looksLikeLanguage(text, lang) {
 }
 /** True when the "translation" is the source again (same text, or at least 90% of the same words). */
 export function isUntranslatedCopy(src, trg) {
-  src = String(src || '').replace(/https?:\/\/\S+|\b10\.\d{4,9}\/\S+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|\bISBN\b[\s\d-]*|\bISSN\b[\s\d-]*/gi, ' ');
+  const strip = (t) => String(t || '').replace(/https?:\/\/\S+|\b10\.\d{4,9}\/\S+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|\bISBN\b[\s\d-]*|\bISSN\b[\s\d-]*/gi, ' ');
+  src = strip(src);
+  trg = strip(trg);
   const sw = qaWords(src);
   if (sw.length < 4) return false; // names, acronyms, short labels legitimately stay as they are
   const norm = (t) => String(t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
@@ -454,8 +496,9 @@ export function extractLinks(t) {
 }
 /** A word repeated 5+ times in a row or a 2-7 word phrase repeated 3+ times in a row. */
 export function hasRepetitionLoop(t) {
-  const s = String(t || '');
-  return /\b([\p{L}]{2,})(?:\s+\1\b){4,}/iu.test(s) || /(\b[\p{L}\p{N}]+(?:\s+[\p{L}\p{N}]+){1,6})(?:[\s,.;]+\1){2,}/iu.test(s);
+  // (?<![\p{L}\p{N}]) instead of \b: \b only knows ASCII letters, so it never fires next to "à", "đ", "é" or a Cyrillic letter
+  const s = String(t || '').replace(/[*_`~#>|]+/g, ' ').replace(/https?:\/\/\S+/g, ' ');
+  return /(?<![\p{L}\p{N}])([\p{L}]{2,})(?:[\s,.;:]+\1(?![\p{L}\p{N}])){4,}/iu.test(s) || /((?<![\p{L}\p{N}])[\p{L}\p{N}]+(?:\s+[\p{L}\p{N}]+){1,6})(?:[\s,.;:\u2013\u2014-]+\1){2,}/iu.test(s);
 }
 
 export function runQualityAudit(doc, glossary = []) {
@@ -463,6 +506,20 @@ export function runQualityAudit(doc, glossary = []) {
   const issues = [];
   let totalChecks = 0;
   let passedChecks = 0;
+  // a Chinese / Japanese / Korean character carries about as much as three Latin letters: compare weighted lengths, not raw ones
+  const weigh = (t) => {
+    const cjk = (t.match(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/g) || []).length;
+    return t.length - cjk + cjk * 2.8;
+  };
+  // how long this document's translations usually are compared with their sources (the same for every paragraph of one language pair)
+  const ratios = [];
+  for (const b of blocks) if (b && b.type === 'paragraph' && typeof b.source === 'string' && typeof b.translated === 'string' && b.source.length >= 90 && b.translated.trim()) ratios.push(weigh(b.translated) / weigh(b.source));
+  let typical = Number(doc?.typicalLengthRatio) > 0 ? Number(doc.typicalLengthRatio) : 0; // a caller that audits one block at a time can pass the document's usual ratio
+  if (!typical && ratios.length >= 8) {
+    const sorted = ratios.slice().sort((x, y) => x - y);
+    const q1 = sorted[Math.floor((sorted.length - 1) * 0.25)], q3 = sorted[Math.floor((sorted.length - 1) * 0.75)];
+    if (q3 / Math.max(q1, 0.01) <= 1.6) typical = medianOf(ratios); // a document whose ratios are all over the place has no reliable norm
+  }
 
   blocks.forEach((block, index) => {
     if (
@@ -530,12 +587,28 @@ export function runQualityAudit(doc, glossary = []) {
     }
 
     // 2. Numeric Parity Check
-    const srcNums = extractNumbers(src);
+    const srcPlain = superToAscii(src);
+    const srcNums = extractNumbers(srcPlain);
     if (srcNums.length > 0 && block.type === 'paragraph') {
       totalChecks++;
-      const trgKeys = new Set((trgAscii.match(/\d+(?:[.,]\d+)*/g) || []).flatMap((x) => [numKey(x), x.replace(/[.,]/g, '')]));
+      const trgPlain = superToAscii(trgAscii);
+      const trgKeys = new Set((trgPlain.match(/\d+(?:[.,]\d+)*/g) || []).flatMap((x) => [numKey(x), x.replace(/[.,]/g, '')]));
       // a bare whole number 1-12 is often spelled out in the translation ("2 loài" -> "two species", "tháng 12" -> "December"): not a lost figure
-      const missingNums = srcNums.filter((n) => !numberAppears(n, trgKeys, trgAscii) && !(/^\d{1,2}$/.test(n) && Number(n) >= 1 && Number(n) <= 12));
+      const missingNums = srcNums.filter((n) => !numberAppears(n, trgKeys, trgPlain) && !(/^\d{1,2}$/.test(n) && Number(n) >= 1 && Number(n) <= 12));
+      // a year or figure the source writes twice but the translation only once ("(Lin, 2023)" dropped while "2023" is quoted elsewhere in the paragraph)
+      const srcCounts = countNumbers(srcPlain), trgCounts = countNumbers(trgPlain);
+      for (const [k, v] of srcCounts) if (k.length >= 3 && v.n > (trgCounts.get(k)?.n || 0) && !missingNums.includes(v.first)) missingNums.push(v.first);
+      // identifiers made of letters and digits ("11B2", "CD34", "PM2.5") stay as written, or at least keep their number ("K34" -> "Cohort 34")
+      for (const id of new Set(srcPlain.match(/(?<![\p{L}\p{N}])(?:\p{L}{1,6}\d+[\p{L}\d]*|\d+\p{L}{1,3}\d+[\p{L}\d]*)(?![\p{L}\p{N}])/gu) || [])) {
+        if (id.length < 3 || trgPlain.includes(id)) continue;
+        if (/^\d/.test(id)) { // "11B2": a class / code name, never translated
+          if (!trgPlain.toLowerCase().includes(id.toLowerCase()) && !missingNums.includes(id)) missingNums.push(id);
+          continue;
+        }
+        const digits = id.match(/\d{2,}/g) || [];
+        if (!digits.length || digits.every((d) => trgKeys.has(numKey(d)) || trgKeys.has(d))) continue;
+        if (!missingNums.includes(id)) missingNums.push(id);
+      }
       if (missingNums.length > 0) {
         issues.push({
           blockId: block.id,
@@ -560,7 +633,7 @@ export function runQualityAudit(doc, glossary = []) {
         totalChecks++;
         if (!trg.trim()) {
           add('error', 'Chưa dịch', 'Đoạn này chưa có bản dịch.');
-        } else if (isUntranslatedCopy(src, trg)) {
+        } else if (hasSourceLanguageEvidence(src, doc?.sourceLang) && isUntranslatedCopy(src, trg)) {
           add('warn', 'Chưa dịch', 'Bản dịch giống hệt bản gốc — có thể đoạn này chưa được dịch.');
         } else passedChecks++;
       }
@@ -577,7 +650,8 @@ export function runQualityAudit(doc, glossary = []) {
         if (srcLinks.length) {
           totalChecks++;
           const flat = trg.replace(/\s+/g, '');
-          const lost = srcLinks.filter((u) => !flat.includes(u.replace(/\s+/g, '')));
+          const srcFlat = src.replace(/\s+/g, '');
+          const lost = srcLinks.filter((u) => { const k = u.replace(/\s+/g, ''); return !flat.includes(k) || countOf(srcFlat, k) > countOf(flat, k); });
           if (lost.length) add('error', 'Liên kết', `Thiếu hoặc bị đổi liên kết/DOI/email: ${lost[0].slice(0, 70)}`);
           else passedChecks++;
         }
@@ -617,7 +691,7 @@ export function runQualityAudit(doc, glossary = []) {
       for (const g of glossary) {
         if (!g.source) continue;
         const esc = g.source.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const re = new RegExp(`\\b${esc}\\b`, 'i');
+        const re = new RegExp(`(?<![\\p{L}\\p{N}])${esc}(?![\\p{L}\\p{N}])`, 'iu');
         if (re.test(src)) {
           totalChecks++;
           const expected = g.mode === 'keep' ? g.source : (g.target || g.source);
@@ -639,13 +713,15 @@ export function runQualityAudit(doc, glossary = []) {
     // 4. Layout Overflow / Length Ratio Check (critical for 2-column paper preservation)
     if (block.type === 'paragraph' && src.length >= 90) {
       totalChecks++;
-      // a Chinese / Japanese / Korean character carries about as much as three Latin letters: compare weighted lengths, not raw ones
-      const weigh = (t) => {
-        const cjk = (t.match(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/g) || []).length;
-        return t.length - cjk + cjk * 2.8;
-      };
       const ratio = weigh(trg) / weigh(src);
-      if (ratio > 1.65) {
+      const tooLong = Math.max(1.65, typical * 1.5);
+      const tooShort = Math.max(0.45, typical * 0.62);
+      // sentences of the source that have no counterpart (Thai has no sentence marks: skip it)
+      const noMarks = doc?.targetLang === 'th' || doc?.sourceLang === 'th';
+      const ns = noMarks ? 0 : countSentences(src), nt = noMarks ? 0 : countSentences(trg);
+      const lostSentences = ns - nt;
+      const sentenceGap = typical > 0 && ns >= 3 && nt >= 1 && lostSentences >= 1 && ratio < typical * (lostSentences >= 2 ? 0.97 : 0.92);
+      if (ratio > tooLong) {
         issues.push({
           blockId: block.id,
           blockIndex: index + 1,
@@ -653,13 +729,13 @@ export function runQualityAudit(doc, glossary = []) {
           category: 'Tràn bố cục',
           message: `Bản dịch dài gấp ${ratio.toFixed(2)}× bản gốc — có nguy cơ tràn cột PDF 2 cột. Nên rút gọn hoặc chọn văn phong "Tóm tắt súc tích".`
         });
-      } else if (ratio < 0.45) {
+      } else if (ratio < tooShort || sentenceGap) {
         issues.push({
           blockId: block.id,
           blockIndex: index + 1,
           severity: 'warn',
           category: 'Thiếu ý',
-          message: `Bản dịch chỉ dài ${(ratio * 100).toFixed(0)}% bản gốc — kiểm tra xem có bị sót câu không.`
+          message: ratio < tooShort ? `Bản dịch chỉ dài ${(ratio * 100).toFixed(0)}% bản gốc — kiểm tra xem có bị sót câu không.` : `Bản dịch có ${nt} câu so với ${ns} câu ở bản gốc và ngắn hơn mức thường thấy của tài liệu này — kiểm tra xem có bị sót câu không.`
         });
       } else {
         passedChecks++;
