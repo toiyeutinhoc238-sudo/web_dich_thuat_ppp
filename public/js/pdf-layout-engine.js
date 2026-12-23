@@ -4573,6 +4573,13 @@ function linkSplitParagraphs(blocks) {
 
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
 const INK_BOLD_RATIO = 1.22;
+/** pdf.js load errors -> messages the user can act on (password, damaged file). */
+function friendlyPdfError(err) {
+  if (err?.name === 'PasswordException') throw Object.assign(new Error('File PDF này có mật khẩu mở. Hãy bỏ mật khẩu rồi tải lên lại.'), { code: 'PDF_PASSWORD' });
+  if (err?.name === 'InvalidPDFException') throw Object.assign(new Error('File PDF bị hỏng hoặc không đọc được (thiếu phần cuối/mục lục). Hãy thử lưu lại bằng trình xem PDF rồi tải lên lại.'), { code: 'PDF_INVALID' });
+  throw err;
+}
+
 export const EXTRACT_VERSION = 53;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
@@ -4581,7 +4588,7 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
 
   const arrayBuffer = await file.arrayBuffer();
   // Clone bytes before passing to PDF.js worker so the original arrayBuffer remains intact for cloud/IndexedDB storage!
-  const pdf = await pdfjs.getDocument({ data: new Uint8Array(arrayBuffer.slice(0)), fontExtraProperties: true, cMapUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/cmaps/', cMapPacked: true, standardFontDataUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/standard_fonts/' }).promise;
+  const pdf = await pdfjs.getDocument({ data: new Uint8Array(arrayBuffer.slice(0)), fontExtraProperties: true, cMapUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/cmaps/', cMapPacked: true, standardFontDataUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/standard_fonts/' }).promise.catch(friendlyPdfError);
   const maxPages = Math.min(pdf.numPages, 80);
   const RENDER_SCALE = pdf.numPages > 15 ? 1.5 : 1.75;
 

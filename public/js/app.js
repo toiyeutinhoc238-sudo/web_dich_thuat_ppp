@@ -3115,7 +3115,7 @@ async function handleFileUpload(file) {
               blocks: translatedBlocks
             };
           } catch (pdfErr) {
-            if (pdfErr?.status === 401 || pdfErr?.code === 'SCANNED_PDF' || pdfErr?.scanFlow) throw pdfErr;
+            if (pdfErr?.status === 401 || pdfErr?.code === 'SCANNED_PDF' || pdfErr?.code === 'PDF_PASSWORD' || pdfErr?.code === 'PDF_INVALID' || pdfErr?.scanFlow) throw pdfErr;
             console.warn('Visual PDF fallback:', pdfErr);
           }
         }

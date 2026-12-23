@@ -183,3 +183,39 @@ test('bilingual export survives a blank page (no /Contents)', async () => {
   const out = await generateInPlaceTranslatedPdf(bytes, doc, { bilingual: true });
   assert.equal(out.pageCount, 1);
 });
+
+// Found with the pdfbin corpus (CC0): encrypted-but-openable PDFs and a damaged header used to fail with raw library errors.
+async function encrypted(bytes, opts) {
+  const mupdf = (await import('mupdf')).default;
+  const doc = mupdf.Document.openDocument(Buffer.from(bytes), 'application/pdf').asPDF();
+  return Buffer.from(doc.saveToBuffer(opts).asUint8Array());
+}
+
+test('owner-password (openable) encrypted PDFs export, normal and bilingual', async () => {
+  const { bytes, layouts } = await makePdf(2);
+  for (const opts of ['encrypt=aes-128,owner-password=own,user-password=', 'encrypt=rc4-40,owner-password=own,user-password=']) {
+    const enc = await encrypted(bytes, opts);
+    for (const bilingual of [false, true]) {
+      const out = await generateInPlaceTranslatedPdf(enc, docOf(layouts, ['Encrypted but openable file translated.']), { bilingual });
+      assert.equal(out.blocksPlaced, 2, opts);
+      const pages = await readPdf(out.bytes);
+      assert.match(pages[0].text, /Encrypted but openable/);
+    }
+  }
+});
+
+test('a PDF that needs a password to open is refused with a clear Vietnamese message', async () => {
+  const { bytes, layouts } = await makePdf(1);
+  const enc = await encrypted(bytes, 'encrypt=aes-256,owner-password=own,user-password=secret');
+  await assert.rejects(generateInPlaceTranslatedPdf(enc, docOf(layouts, ['x y z text'])), (e) => e.statusCode === 422 && /mật khẩu/.test(e.message));
+});
+
+test('a damaged header is repaired through MuPDF instead of refused', async () => {
+  const plain = await PDFDocument.create();
+  plain.addPage([PAGE_W, PAGE_H]).drawText('Source line for the header test', { x: 50, y: 700, size: 11 });
+  const layouts = [{ page: 1, xPct: 5, yPct: 10, wPct: 60, hPct: 4, fsPct: 1.3, linePct: 1.6 }];
+  const broken = Buffer.from(await plain.save({ useObjectStreams: false }));
+  broken.write('%XXX-', 0, 'latin1'); // header no longer says %PDF-
+  const out = await generateInPlaceTranslatedPdf(broken, docOf(layouts, ['Header repaired and translated.']));
+  assert.equal(out.blocksPlaced, 1);
+});
