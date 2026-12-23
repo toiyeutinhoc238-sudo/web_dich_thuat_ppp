@@ -1,0 +1,83 @@
+'use strict';
+// Layout regression on a synthetic paper: text that the page rules used to drop by mistake must stay in the blocks, running furniture must still go.
+// Needs puppeteer-core and Chrome (CHROME_PATH); skipped when one of them is missing.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawnSync } = require('child_process');
+const { PDFDocument, StandardFonts } = require('pdf-lib');
+const { ROOT } = require('./helpers.js');
+
+let puppeteerOk = true;
+try { require.resolve('puppeteer-core'); } catch { puppeteerOk = false; }
+const chrome = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const skipAll = !puppeteerOk ? 'puppeteer-core is not installed' : !fs.existsSync(chrome) ? 'Chrome not found (set CHROME_PATH)' : false;
+
+const WORDS = 'alpha beta gamma delta epsilon theta kappa lambda sigma omega method sample result model signal layer figure table design factor value trend range'.split(' ');
+const sentence = (i, n = 15) => {
+  const out = [];
+  for (let k = 0; k < n; k++) out.push(WORDS[(i * 7 + k * 3 + (k % 4)) % WORDS.length]);
+  return `Line ${i} ${out.join(' ')}`;
+};
+
+async function buildPaper() {
+  const pdf = await PDFDocument.create();
+  const reg = await pdf.embedFont(StandardFonts.TimesRoman);
+  const bold = await pdf.embedFont(StandardFonts.TimesRomanBold);
+  const W = 595;
+  const H = 842;
+  const put = (page, text, x, yTop, size, font = reg) => page.drawText(text, { x, y: H - yTop - size * 0.8, size, font });
+  const center = (page, text, yTop, size, font) => put(page, text, (W - font.widthOfTextAtSize(text, size)) / 2, yTop, size, font);
+
+  // page 1: a main title only a little bigger than the text, a second (translated) title under it, then text
+  const p1 = pdf.addPage([W, H]);
+  center(p1, 'A STUDY OF MIRROR LAYOUTS IN TRANSLATED PAPERS', 48, 12.9, bold);
+  center(p1, 'SECONDTITLE LINE ABOUT SAFETY NETS FOR PAGE RULES', 80, 12, reg);
+  put(p1, 'Alice Example, Bob Sample', 72, 118, 10);
+  for (let i = 0; i < 52; i++) put(p1, sentence(i), 72, 160 + i * 12, 10);
+
+  // page 2: running header, a numbered heading of body size at the very top, text down to the bottom margin, last line = a reference entry
+  const p2 = pdf.addPage([W, H]);
+  put(p2, 'Journal of Tests, Vol. 3, No. 2, 2024  ISSN 1234-5678', 72, 14, 8);
+  put(p2, '2', 520, 14, 8);
+  put(p2, '4. Results and discussion', 72, 38, 10, bold);
+  for (let i = 0; i < 61; i++) put(p2, sentence(100 + i), 72, 56 + i * 12, 10);
+  put(p2, 'Journal of Research and Technology, vol. 215, no. 2, pp. 149-157, 2002.', 72, 56 + 61 * 12, 10); // 93.6% of the page height
+
+  // page 3: the page is mostly small print (references), but its first lines are text in the larger size, right under the header zone
+  const p3 = pdf.addPage([W, H]);
+  put(p3, 'Journal of Tests, Vol. 3, No. 2, 2024  ISSN 1234-5678', 72, 14, 8);
+  put(p3, '3', 520, 14, 8);
+  for (let i = 0; i < 4; i++) put(p3, `Continued from the previous page ${sentence(200 + i, 11)}`, 72, 38 + i * 11.6, 9.6);
+  for (let i = 0; i < 70; i++) put(p3, `[${i + 1}] ${sentence(300 + i, 12)} Journal of Things, 20${10 + (i % 12)}.`, 72, 100 + i * 9.6, 8);
+  return Buffer.from(await pdf.save());
+}
+
+let port = 8900 + Math.floor(Math.random() * 90);
+test('layout (synthetic paper): wrongly dropped text is kept, running furniture is still dropped', { skip: skipAll, timeout: 300000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'layout-syn-'));
+  const pdfPath = path.join(dir, 'synthetic.pdf');
+  const out = path.join(dir, 'report.json');
+  fs.writeFileSync(pdfPath, await buildPaper());
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts/audit-layout.js'), pdfPath, out, String(port++)], { encoding: 'utf8', timeout: 280000, env: { ...process.env, CHROME_PATH: chrome } });
+  assert.equal(r.status, 0, r.stderr || r.stdout);
+  const rep = JSON.parse(fs.readFileSync(out, 'utf8'));
+  fs.rmSync(dir, { recursive: true, force: true });
+  const outside = (page, frag) => rep.pages.find((p) => p.p === page).uncovered.some((u) => u.s.includes(frag));
+  const missing = (page, frag) => rep.pages.find((p) => p.p === page).lost.some((u) => u.s.includes(frag));
+  const kept = (page, frag) => !outside(page, frag) && !missing(page, frag);
+
+  const problems = [];
+  const expect = (ok, msg) => { if (!ok) problems.push(msg); };
+  expect(kept(1, 'SECONDTITLE'), 'page 1: the second title under the main title was dropped as masthead');
+  expect(kept(2, '4. Results'), 'page 2: a bold numbered heading of body size at the top was dropped as running header');
+  expect(kept(2, 'vol. 215'), 'page 2: a reference line with "vol. 215" at the bottom margin was dropped as footer text');
+  expect(kept(3, 'Continued from the previous page Line 200'), 'page 3: the first line of the page (larger than the small print below) was dropped as running header');
+  expect(kept(3, 'Continued from the previous page Line 201'), 'page 3: the second line of the page was dropped as running header');
+  // furniture must still go: the journal header is not body text
+  expect(outside(2, 'ISSN 1234-5678'), 'page 2: the running journal header should not become a text block');
+  expect(outside(3, 'ISSN 1234-5678'), 'page 3: the running journal header should not become a text block');
+  assert.deepEqual(problems, []);
+});

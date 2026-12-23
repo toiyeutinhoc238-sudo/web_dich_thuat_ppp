@@ -3603,9 +3603,34 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
   const grouped = [];
   let inReferences = Boolean(initialInRefs);
 
+  // a run of lines in the same type size under the header zone (the text of a page whose median size comes from small print such as references)
+  const sameSizeRunBelow = (ln) =>
+    proseLines.filter(
+      (o) =>
+        o !== ln &&
+        o.y > ln.y + ln.fontSize &&
+        o.y < pageH * 0.45 &&
+        o.text &&
+        o.text.trim().length > 25 &&
+        Math.abs(o.fontSize - ln.fontSize) <= ln.fontSize * 0.04 &&
+        Math.min(o.right, ln.right) - Math.max(o.x, ln.x) > Math.min(o.right - o.x, ln.right - ln.x) * 0.6
+    ).length >= 2;
+  // the last line of a body / reference column that runs down into the bottom margin: the type of the text with a body line right above it at the normal pitch
+  const continuesBodyAbove = (ln) =>
+    ln.fontSize >= earlyMedianFs * 0.95 &&
+    proseLines.some(
+      (o) =>
+        o !== ln &&
+        o.text &&
+        o.text.trim().length >= 35 &&
+        o.y < ln.y &&
+        ln.y - o.y < ln.fontSize * 1.9 &&
+        Math.abs(o.fontSize - ln.fontSize) <= ln.fontSize * 0.12 &&
+        Math.min(o.right, ln.right) - Math.max(o.x, ln.x) > Math.min(o.right - o.x, ln.right - ln.x) * 0.6
+    );
   const startsBodyColumn = (ln) => {
     if (ln.text.trim().length < 35) return false;
-    if (Math.abs(ln.fontSize - earlyMedianFs) > earlyMedianFs * 0.12) return false;
+    if (Math.abs(ln.fontSize - earlyMedianFs) > earlyMedianFs * 0.12 && !sameSizeRunBelow(ln)) return false;
     const next = proseLines.find(
       (o) => o !== ln && o.y > ln.y + 1 && o.y - ln.y < ln.fontSize * 1.9 && Math.min(o.right, ln.right) - Math.max(o.x, ln.x) > Math.min(o.right - o.x, ln.right - ln.x) * 0.6
     );
@@ -3625,7 +3650,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       ln.fontSize < earlyMedianFs * 1.25 &&
       // a table / figure caption sitting right under the running header is content, not furniture
       !/^(?:Table|Tab\.|Figure|Fig\.|Bảng|Hình|表|図)\s*\d/i.test(ln.text.trim()) &&
-      !(ln.isBold && ln.fontSize >= earlyMedianFs * 1.05 && /^\d+(?:\.\d+)*\.?\s+[A-ZÀ-Ỹ]/.test(ln.text)) &&
+      !(ln.isBold && ln.fontSize >= earlyMedianFs * 0.95 && /^\d+(?:\.\d+)*\.?\s+[A-ZÀ-Ỹ]/.test(ln.text)) &&
       // the first line of a column that starts right under a thin running header is body text: it is followed by the next line of the same column at the normal line pitch
       !startsBodyColumn(ln)
     ) {
@@ -3645,6 +3670,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     if (
       ln.y > pageH * 0.925 &&
       ln.text.trim().length < 100 &&
+      // "vol. 215", "DOI:" and URLs are normal inside reference entries: only a line that has nothing to do with the column above is footer text
+      !(!/homepage|ISSN|\u00a9|copyright|all rights reserved/i.test(ln.text) && continuesBodyAbove(ln)) &&
       /homepage|www\.|https?:\/\/|©|ISSN|e-?ISSN|DOI:|Vol(?:ume)?\.?\s*\d/i.test(ln.text)
     ) {
       runningFooterText = runningFooterText ? `${runningFooterText}  ${ln.text.trim()}` : ln.text.trim();
@@ -4520,6 +4547,92 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     }
   }
 
+  // Safety net: a line of real text that no block covers must not vanish silently. The page rules above drop running headers, footers,
+  // masthead lines and the text of tables / figures on purpose; what is left over and still looks like body text is kept as a paragraph.
+  {
+    const M = Math.max(3, pageH * 0.004);
+    const covered = (cx, cy) =>
+      pageItems.some((it) => it.bbox && cx >= it.bbox.x - M && cx <= it.bbox.x + it.bbox.w + M && cy >= it.bbox.y - M && cy <= it.bbox.y + it.bbox.h + M);
+    const FURNITURE_RE = /(?:\b(?:issn|e-?issn|doi\s*:|copyright|all rights reserved|preprint submitted|downloaded from|journal homepage|page\s+\d+\s+of\s+\d+)\b|\u00a9)/i;
+    const titleTops = pageItems.filter((it) => it.type === 'title' && it.bbox).map((it) => it.bbox.y);
+    const topTitleY = titleTops.length ? Math.min(...titleTops) : null;
+    const lost = [];
+    for (const ln of proseLines) {
+      const text = (ln.text || '').replace(/\s+/g, ' ').trim();
+      if (text.length < 12 || (text.match(/\p{L}/gu) || []).length < 8) continue;
+      if (copyrightLines.includes(ln) || FURNITURE_RE.test(text)) continue;
+      const cx = (ln.x + ln.right) / 2;
+      const cy = (ln.y + ln.bottom) / 2;
+      if (cy < pageH * 0.03 || cy > pageH * 0.97) continue;
+      if (isPointInRegions(cx, cy, realImageRegions, 4)) continue;
+      if (covered(cx, cy) || covered(ln.x + 2, cy) || covered(ln.right - 2, cy)) continue;
+      const mast = journalMastheadLines.includes(ln);
+      const furniture = mast || footerSet.has(ln) || (headerBottomPx > 0 && cy < headerBottomPx) || (footerTopPx < Infinity && cy >= footerTopPx);
+      // furniture by the page rules stays furniture (running headers / footers repeat on every page), except a "masthead" line that sits under the
+      // main title: that is a second title, not a journal name
+      if (furniture && !(mast && topTitleY !== null && ln.y > topTitleY)) continue;
+      lost.push(ln);
+    }
+    if (lost.length) {
+      lost.sort((p, q) => p.y - q.y || p.x - q.x);
+      const groups = [];
+      for (const ln of lost) {
+        const g = groups.find((gr) => {
+          const last = gr[gr.length - 1];
+          return ln.y - last.y > 0 && ln.y - last.y < Math.max(last.fontSize, ln.fontSize) * 1.9 && Math.min(last.right, ln.right) - Math.max(last.x, ln.x) > Math.min(last.right - last.x, ln.right - ln.x) * 0.4;
+        });
+        if (g) g.push(ln);
+        else groups.push([ln]);
+      }
+      for (const gr of groups) {
+        const x0 = Math.min(...gr.map((l) => l.x));
+        const x1 = Math.max(...gr.map((l) => l.right));
+        const y0 = Math.min(...gr.map((l) => l.y));
+        const y1 = Math.max(...gr.map((l) => l.bottom));
+        let source = '';
+        for (const l of gr) {
+          const t = l.text.replace(/\s+/g, ' ').trim();
+          source = !source ? t : /[A-Za-z\u00C0-\u1EF9]-$/.test(source) ? source.slice(0, -1) + t : source + ' ' + t;
+        }
+        // take the placement (band / column) of the closest block in the same column, so the page mirror puts the line where it belongs
+        let near = null;
+        let nearDist = Infinity;
+        let nearAbove = true;
+        for (const it of pageItems) {
+          if (!it.bbox) continue;
+          const overlap = Math.min(x1, it.bbox.x + it.bbox.w) - Math.max(x0, it.bbox.x);
+          if (overlap < Math.min(x1 - x0, it.bbox.w) * 0.4) continue;
+          const above = it.bbox.y + it.bbox.h <= y0 + 2;
+          const below = it.bbox.y >= y1 - 2;
+          if (!above && !below) continue;
+          const dist = above ? y0 - (it.bbox.y + it.bbox.h) : it.bbox.y - y1;
+          if (dist < nearDist) {
+            near = it;
+            nearDist = dist;
+            nearAbove = above;
+          }
+        }
+        const item = {
+          type: 'paragraph',
+          source,
+          rescued: true,
+          bbox: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 },
+          fontPx: gr.reduce((m, l) => m + l.fontSize, 0) / gr.length,
+          linePitchPx: gr.length > 1 ? (gr[gr.length - 1].y - gr[0].y) / (gr.length - 1) : 0,
+          isBold: gr.every((l) => l.totalChars > 0 && l.boldChars / l.totalChars > 0.6),
+          isItalic: gr.every((l) => l.totalChars > 0 && l.italicChars / l.totalChars > 0.6),
+          bandIndex: near?.bandIndex ?? 0,
+          colZone: near?.colZone || 'full',
+          colIndex: near?.colIndex ?? -1,
+          colCount: near?.colCount ?? 1,
+          colWidthsPct: near?.colWidthsPct
+        };
+        const at = near ? pageItems.indexOf(near) + (nearAbove ? 1 : 0) : pageItems.length;
+        pageItems.splice(at, 0, item);
+      }
+    }
+  }
+
   let glyphCropCount = 0;
   const blocks = pageItems.map((it, idx) => ({
     id: makeBlockId(pageNum, idx, docTag),
@@ -4544,6 +4657,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         : undefined,
     logoUrl: it.logoUrl || undefined,
     source: it.source,
+    rescued: it.rescued || undefined,
     translated: it.translated,
     edited: false,
     pdfLayout: {
@@ -4652,7 +4766,7 @@ function friendlyPdfError(err) {
   throw err;
 }
 
-export const EXTRACT_VERSION = 58;
+export const EXTRACT_VERSION = 59;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();

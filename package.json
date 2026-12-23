@@ -8,7 +8,7 @@
     "dev": "node --watch server.js",
     "import:dict": "node scripts/import-dictionary.js",
     "test": "node --test \"test/*.test.*\"",
-    "test:layout": "node --test --test-concurrency=4 test/layout.test.js"
+    "test:layout": "node --test --test-concurrency=4 test/layout.test.js test/layout-synthetic.test.js"
   },
   "dependencies": {
     "@pdf-lib/fontkit": "^1.1.1",

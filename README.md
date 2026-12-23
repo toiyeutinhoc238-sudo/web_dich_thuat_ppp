@@ -48,11 +48,14 @@ npm start
 
 ```
 npm install
-npm test            # 73 fast tests: exports (19 languages), in-place PDF, .docx, hard-shield, HTTP layer
+npm test            # about 125 tests: exports (19 languages), in-place PDF, .docx, hard-shield, HTTP layer, PPP Check, citation repair, page-mirror helpers
 npm run test:layout # layout extraction on the sample papers (needs the PDFs, puppeteer-core and Chrome; CHROME_PATH)
 ```
 
 The layout tests are skipped automatically when the sample PDFs (git-ignored), `puppeteer-core` or Chrome are missing.
+`test/layout-synthetic.test.js` needs no sample PDF: it builds a small paper with pdf-lib (a second title, a numbered heading at the top of a page,
+a reference line with "vol. 215" in the bottom margin, body lines under the header zone) and checks that none of that text is dropped while the
+running header still is.
 `scripts/audit-layout.js` and `scripts/audit-inplace.js` run the same checks on any single PDF.
 
 Other checks (all need Node only unless stated):
