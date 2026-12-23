@@ -174,3 +174,12 @@ test('odd coordinates do not crash: page beyond the document, negative or NaN pe
     assert.ok(out.bytes.length > 1000);
   }
 });
+
+test('bilingual export survives a blank page (no /Contents)', async () => {
+  const pdf = await PDFDocument.create();
+  pdf.addPage([300, 300]); // blank, never drawn on
+  const bytes = Buffer.from(await pdf.save());
+  const doc = { title: 'T', sourceLang: 'vi', targetLang: 'en', blocks: [{ id: 'a', type: 'paragraph', source: 'x', translated: 'y', pdfLayout: { page: 1, xPct: 10, yPct: 10, wPct: 50, hPct: 10 } }] };
+  const out = await generateInPlaceTranslatedPdf(bytes, doc, { bilingual: true });
+  assert.equal(out.pageCount, 1);
+});
