@@ -1874,7 +1874,12 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
           : Math.max(Math.max(item.fontSize, ln.fontSize) * 2.45, 32);
 
       // a "[4]" or "26." tag that opens a reference in the next column must not hang on the end of this column's text line
-      if (item.isRefTagOnly && !ln.startsWithRefTagOnly && !item.isBulletGlyph && item.x >= ln.right && horizGap > Math.max(item.fontSize, ln.fontSize) * 1.4) continue;
+      if (
+        item.isRefTagOnly && !ln.startsWithRefTagOnly && !item.isBulletGlyph && item.x >= ln.right &&
+        (horizGap > Math.max(item.fontSize, ln.fontSize) * 1.4 ||
+          // tight 10pt gutter (gap about one em): the tag still opens the other column's entry when it sits across a column gutter
+          spansCrossAnyGutter(leftBox, rightBox, horizGap, Math.min(item.fontSize, ln.fontSize)))
+      ) continue;
       // Conversely, a standalone ref-tag line ("26.") in the left column must not swallow text across the main column gutter into the right column
       const refTagBridgesMainCol =
         (ln.startsWithRefTagOnly || item.isRefTagOnly) &&
@@ -4474,7 +4479,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     type: it.type,
     level: it.type === 'heading' ? 2 : undefined,
     refNumber: it.refNumber || undefined,
-    imageUrl: it.imageUrl || undefined,
+    // a page footnote is shown as the picture of the original (it is never translated, and its text layer is often damaged)
+    imageUrl: it.imageUrl || (it.type === 'pagenote' && it.bbox && it.bbox.w > 20 && it.bbox.h > 4 ? cropCanvasRegion(canvas, it.bbox.x, it.bbox.y, it.bbox.w, it.bbox.h, 3, false) || undefined : undefined),
     figTexts: it.figTexts || undefined,
     isTableImage: it.isTableImage || undefined,
     tableGrid: it.gridPct || undefined,
@@ -4599,7 +4605,7 @@ function friendlyPdfError(err) {
   throw err;
 }
 
-export const EXTRACT_VERSION = 54;
+export const EXTRACT_VERSION = 55;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();
@@ -4610,6 +4616,7 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
   const pdf = await pdfjs.getDocument({ data: new Uint8Array(arrayBuffer.slice(0)), fontExtraProperties: true, cMapUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/cmaps/', cMapPacked: true, standardFontDataUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/standard_fonts/' }).promise.catch(friendlyPdfError);
   const maxPages = Math.min(pdf.numPages, MAX_PDF_PAGES);
   const RENDER_SCALE = pdf.numPages > 80 ? 1.25 : pdf.numPages > 15 ? 1.5 : 1.75;
+  const fontShiftMemo = new Map(); // per document: font name -> character evidence for shifted-glyph fonts
 
   const pages = [];
   const allBlocks = [];
@@ -4652,7 +4659,7 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
     for (const it of textContent.items || []) if (typeof it.str === 'string' && it.str.includes(' ')) it.str = it.str.replace(/ /g, ' ');
 
     // Hard-PDF Shield 0: Normalize disguised space glyphs (U+FFFD between words) & +29 Adobe shifted-CID subset fonts
-    normalizeDisguisedSpaces(textContent.items);
+    normalizeDisguisedSpaces(textContent.items, fontShiftMemo);
     repairShiftedCidItems(textContent.items);
 
     // Hard-PDF Shield 1: Repair legacy Vietnamese fonts (TCVN3 .VnTime / VNI-Times) -> Unicode before layout

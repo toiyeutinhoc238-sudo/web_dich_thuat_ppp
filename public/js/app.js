@@ -1289,6 +1289,11 @@ function scheduleFitMath() {
 function buildPaperBlockInnerHtml(block, glossary = [], highlightGlossary = true) {
   const val = block.translated || block.source;
   const { imageUrl, logoUrl } = getBlockAsset(block);
+  if (block.type === 'pagenote') {
+    return imageUrl
+      ? `<div class="paper-pagenote"><img class="paper-pagenote-img" src="${imageUrl}" alt="" style="max-width:100%;height:auto" /></div>`
+      : `<p class="paper-pagenote" style="font-size:0.85em">${escapeHtml(val)}</p>`;
+  }
 
   if (block.type === 'masthead') {
     return formatMastheadHtml(val, logoUrl);

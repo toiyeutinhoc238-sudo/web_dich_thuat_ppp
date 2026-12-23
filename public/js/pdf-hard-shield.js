@@ -194,9 +194,11 @@ const EDGE_FFFD_RE = /^\uFFFD+|\uFFFD+$/g;
 // pdf.js reports the raw ids, so the whole font reads as control characters + shifted capitals.
 // A font is treated as shifted when it carries several U+0003 AND other control codes (its digits/punctuation) and next to nothing beyond ASCII; elsewhere a
 // lone U+0003 is just a space glyph. (A stray accented letter or two does not make a font Unicode: <= 2% of its characters.)
-export function repairControlSpaces(items) {
+export function repairControlSpaces(items, memo) {
   if (!Array.isArray(items) || !items.length) return { shiftedFonts: 0, controlSpaces: 0 };
-  const info = new Map();
+  // memo (one Map per document): counts add up over the pages, so a font that shows its pattern on page 1 is also decoded on page 2,
+  // where it has only a few characters (a footnote) and no evidence of its own
+  const info = memo instanceof Map ? memo : new Map();
   for (const it of items) {
     const s = typeof it?.str === 'string' ? it.str : '';
     if (!s) continue;
@@ -232,9 +234,9 @@ export function repairControlSpaces(items) {
   return { shiftedFonts, controlSpaces };
 }
 
-export function normalizeDisguisedSpaces(items) {
+export function normalizeDisguisedSpaces(items, fontMemo) {
   if (!Array.isArray(items) || !items.length) return { fixedSpaces: 0, isSpaceAsFffd: false };
-  repairControlSpaces(items);
+  repairControlSpaces(items, fontMemo);
   let totalSpaces = 0;
   let singleFffd = 0;
   for (const it of items) {
