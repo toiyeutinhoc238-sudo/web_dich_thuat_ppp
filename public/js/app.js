@@ -1819,6 +1819,9 @@ function fitPaperSheetToPage(sheet) {
   inner.style.transform = '';
   inner.style.width = '';
   sheet.style.setProperty('--page-fit-scale', '1');
+  sheet.classList.remove('is-tight');
+  sheet.style.removeProperty('--page-fit-lh');
+  sheet.style.removeProperty('--page-fit-fig');
 
   const sheetH = sheet.clientHeight;
   if (!sheetH || sheetH < 120) return;
@@ -1830,6 +1833,51 @@ function fitPaperSheetToPage(sheet) {
   };
 
   if (inner.scrollHeight <= availAt() + 1) {
+    sheet.dataset.fittedScale = '1';
+    return;
+  }
+
+  // Stage 0: close the line spacing first (keeps the type size readable): factor 1 -> 0.76 on the 1.62 line height
+  sheet.classList.add('is-tight');
+  const LH_MIN = 0.76;
+  sheet.style.setProperty('--page-fit-lh', String(LH_MIN));
+  if (inner.scrollHeight <= availAt() + 1) {
+    let a = LH_MIN;
+    let z = 1;
+    let bestLh = LH_MIN;
+    for (let i = 0; i < 6; i++) {
+      const mid = (a + z) / 2;
+      sheet.style.setProperty('--page-fit-lh', mid.toFixed(3));
+      if (inner.scrollHeight <= availAt() + 1) {
+        bestLh = mid;
+        a = mid;
+      } else {
+        z = mid;
+      }
+    }
+    // 'a' climbs toward the loosest spacing that still fits
+    sheet.style.setProperty('--page-fit-lh', bestLh.toFixed(3));
+    sheet.dataset.fittedScale = '1';
+    return;
+  }
+  // Stage 0b: pictures a little smaller (a figure loses less than the text does when the type shrinks)
+  const FIG_MIN = 0.82;
+  sheet.style.setProperty('--page-fit-fig', String(FIG_MIN));
+  if (inner.scrollHeight <= availAt() + 1) {
+    let a = FIG_MIN;
+    let z = 1;
+    let bestFig = FIG_MIN;
+    for (let i = 0; i < 5; i++) {
+      const mid = (a + z) / 2;
+      sheet.style.setProperty('--page-fit-fig', mid.toFixed(3));
+      if (inner.scrollHeight <= availAt() + 1) {
+        bestFig = mid;
+        a = mid;
+      } else {
+        z = mid;
+      }
+    }
+    sheet.style.setProperty('--page-fit-fig', bestFig.toFixed(3));
     sheet.dataset.fittedScale = '1';
     return;
   }

@@ -3631,7 +3631,25 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     }
 
     // Any other short line in the bottom margin of pages 2+ (journal name, DOI, author-year, page no. in CJK...) is page furniture too
-    if (pageNum > 1 && ln.y > pageH * 0.93 && ln.text.trim().length < 120) {
+    // ...unless it is simply the last line of a body column that runs down into the margin (same type size as the text, with a body line right above it at the normal pitch)
+    if (
+      pageNum > 1 &&
+      ln.y > pageH * 0.93 &&
+      ln.text.trim().length < 120 &&
+      !(
+        ln.fontSize >= earlyMedianFs * 0.95 &&
+        proseLines.some(
+          (o) =>
+            o !== ln &&
+            o.text &&
+            o.text.trim().length >= 35 &&
+            o.y < ln.y &&
+            ln.y - o.y < ln.fontSize * 1.9 &&
+            Math.abs(o.fontSize - ln.fontSize) <= ln.fontSize * 0.12 &&
+            Math.min(o.right, ln.right) - Math.max(o.x, ln.x) > Math.min(o.right - o.x, ln.right - ln.x) * 0.6
+        )
+      )
+    ) {
       runningFooterText = runningFooterText ? `${runningFooterText}  ${ln.text.trim()}` : ln.text.trim();
       noteFtr(ln);
       continue;
@@ -4612,7 +4630,7 @@ function friendlyPdfError(err) {
   throw err;
 }
 
-export const EXTRACT_VERSION = 56;
+export const EXTRACT_VERSION = 57;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();

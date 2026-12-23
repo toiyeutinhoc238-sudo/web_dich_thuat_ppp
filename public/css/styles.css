@@ -3615,6 +3615,24 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
   .paper-mirror-sheet.is-page-locked .paper-paragraph {
     margin-bottom: calc(8px * var(--page-fit-scale, 1));
   }
+  /* Tight mode: when the text still overflows the page at full size, close the line spacing (the preview uses 1.6, the original ~1.2) before shrinking the type */
+  .paper-mirror-sheet.is-page-locked.is-tight .paper-paragraph,
+  .paper-mirror-sheet.is-page-locked.is-tight .paper-bullet,
+  .paper-mirror-sheet.is-page-locked.is-tight .paper-ref-row,
+  .paper-mirror-sheet.is-page-locked.is-tight .paper-note-line {
+    line-height: calc(1.62 * var(--page-fit-lh, 1));
+  }
+  .paper-mirror-sheet.is-page-locked.is-tight .paper-paragraph {
+    margin-bottom: calc(8px * var(--page-fit-scale, 1) * (var(--page-fit-lh, 1) * 2 - 1));
+  }
+  .paper-mirror-sheet.is-page-locked.is-tight .paper-figure-img {
+    max-width: calc(96% * var(--page-fit-fig, 1));
+    max-height: calc(360px * var(--paper-scale, 1) * var(--page-fit-scale, 1) * var(--page-fit-fig, 1));
+  }
+  .paper-mirror-sheet.is-page-locked.is-tight .paper-block {
+    padding-top: 1px;
+    padding-bottom: 1px;
+  }
   .paper-mirror-sheet.is-page-locked .paper-heading {
     margin-top: calc(13px * var(--page-fit-scale, 1));
     margin-bottom: calc(5px * var(--page-fit-scale, 1));
