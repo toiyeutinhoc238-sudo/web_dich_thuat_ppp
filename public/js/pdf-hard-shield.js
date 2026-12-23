@@ -33,7 +33,9 @@ const TCVN3_MAP = {
 };
 
 // Heuristic signature: TCVN3 text contains frequent Latin-1 punctuation/symbols inside ASCII words (e.g. "cña", "ng­êi", "nghiªn cøu")
-const TCVN3_SIG_RE = /[A-Za-z][\u00a8-\u00ae\u00b5-\u00be\u00c6-\u00fe]|[\u00a8-\u00ae\u00b5-\u00be\u00c6-\u00fe][A-Za-z]/g;
+// Letters that ARE valid Unicode Vietnamese (à á â ã è é ê ì í ò ó ô õ ù ú ý and capitals) are left out: "Nghiên cứu" must never look like TCVN3.
+const TCVN3_ONLY = '[\\u00a1-\\u00be\\u00c6\\u00c7\\u00cb\\u00ce-\\u00d1\\u00d6-\\u00d8\\u00db\\u00dc\\u00de\\u00df\\u00e4-\\u00e7\\u00eb\\u00ee\\u00ef\\u00f0\\u00f1\\u00f6-\\u00f8\\u00fb\\u00fc\\u00fe]';
+const TCVN3_SIG_RE = new RegExp(`[A-Za-z]${TCVN3_ONLY}|${TCVN3_ONLY}[A-Za-z]`, 'g');
 
 export function tcvn3ToUnicode(str, isAllCapsFont = false) {
   if (!str) return '';
@@ -100,7 +102,8 @@ const VNI_SINGLE_PASS_RE = new RegExp(
   'g'
 );
 
-const VNI_SIG_RE = /(?:[aAeEoOuUyY][ùøûõïáàåãäâéèúüëê]|[ôÔöÖ][ùøûõï]|ñ[aAeEoOuUiIyY])/g;
+// (only letters that are not valid Unicode Vietnamese: "toán", "hoà", "huê" are ordinary text)
+const VNI_SIG_RE = /(?:[aAeEoOuUyY][øûïåäüë]|[ôÔöÖ][øûïå]|ñ[aAeEoOuUiIyY])/g;
 // Only codepoints > U+00FF (Vietnamese Extended: ă, đ, ơ, ư, and all tone-marked 1EA0-1EF9) — impossible in Latin-1 TCVN3/VNI!
 const MODERN_VI_UNICODE_RE = /[\u0102\u0103\u0110\u0111\u01a0\u01a1\u01af\u01b0\u1ea0-\u1ef9]/;
 

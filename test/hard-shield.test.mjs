@@ -1,0 +1,56 @@
+// Legacy Vietnamese font repair must fire on TCVN3/VNI text and NEVER on ordinary Unicode Vietnamese (regression: "Nghiên" -> "Nghiờn").
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const { ROOT } = require('./helpers.js');
+const { detectLegacyFontEncoding, tcvn3ToUnicode, vniToUnicode, repairLegacyPdfItems } = await import(pathToFileURL(path.join(ROOT, 'public/js/pdf-hard-shield.js')).href);
+
+const SENTENCES = [
+  'Nghiên cứu về ngôn ngữ lập trình Python và các ứng dụng của trí tuệ nhân tạo hỗ trợ việc học tập.',
+  'Phương pháp phân tích và tổng hợp lý thuyết: Chúng tôi đã nghiên cứu và đánh giá hiệu quả của AI.',
+  'Giao diện người dùng chính, xử lý hình ảnh, video, nhận diện khuôn mặt và theo dõi đặc điểm.',
+  'Cấu tạo chung của hệ thống gồm các thành phần: quản lý pomodoro, hỏi đáp, quản lý ngày tháng.',
+  'toán học hoà hợp huê dòng qua suốt thuở góp ý đã ôn úa ưa ông được nói hỏi quê',
+  'Thời gian phản ứng trung bình của phần mềm trong môi trường kiểm soát khá tốt, độ chính xác cao.'
+];
+
+test('ordinary Unicode Vietnamese is never treated as a legacy encoding', () => {
+  for (const s of SENTENCES) {
+    assert.equal(detectLegacyFontEncoding('ABCDEF+TimesNewRoman', s), null, s);
+    // also the Latin-1-only subset of a sentence (no ă đ ơ ư or tone-marked letters beyond U+00FF)
+    const latin1Only = s.replace(/[^\u0000-\u00ff]/g, 'a');
+    assert.equal(detectLegacyFontEncoding('F1', latin1Only), null, latin1Only);
+  }
+});
+
+test('repairLegacyPdfItems leaves clean text untouched', () => {
+  const items = SENTENCES.map((str) => ({ str, fontName: 'g_d0_f1' }));
+  const { repairedCount } = repairLegacyPdfItems(items, { g_d0_f1: { fontFamily: 'Times New Roman' } });
+  assert.equal(repairedCount, 0);
+  assert.deepEqual(items.map((i) => i.str), SENTENCES);
+});
+
+test('TCVN3 text with an obfuscated font name is still detected and decoded', () => {
+  // build the encoder by inverting the decoder over the Latin-1 range
+  const enc = new Map();
+  for (let c = 0xa1; c <= 0xff; c++) {
+    const u = tcvn3ToUnicode(String.fromCharCode(c));
+    if (u !== String.fromCharCode(c) && !enc.has(u)) enc.set(u, String.fromCharCode(c));
+  }
+  const encode = (s) => [...s.normalize('NFC')].map((ch) => enc.get(ch) ?? ch).join('');
+  const sample = SENTENCES.slice(0, 4).map(encode).join(' ');
+  const det = detectLegacyFontEncoding('ABCDEF+F1', sample);
+  assert.equal(det?.encoding, 'tcvn3');
+  assert.equal(tcvn3ToUnicode(encode(SENTENCES[0])).normalize('NFC'), SENTENCES[0].normalize('NFC'));
+});
+
+test('legacy font names are recognised without looking at the text', () => {
+  assert.equal(detectLegacyFontEncoding('.VnTime', '')?.encoding, 'tcvn3');
+  assert.equal(detectLegacyFontEncoding('VNI-Times', '')?.encoding, 'vni');
+  assert.equal(detectLegacyFontEncoding('Times New Roman', ''), null);
+  assert.equal(typeof vniToUnicode('Vieät Nam'), 'string');
+});

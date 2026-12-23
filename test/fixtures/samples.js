@@ -1,0 +1,21 @@
+module.exports = {
+vi:'Ứng dụng trí tuệ nhân tạo trong học lập trình C++ của sinh viên đại học, dựa trên GitHub Copilot [2]. Kết quả cho thấy điểm trung bình tăng 12,5% (p < 0,05).',
+en:'Application of artificial intelligence in C++ programming learning of university students, based on GitHub Copilot [2]. The mean score rose by 12.5% (p < 0.05).',
+zh:'基于GitHub Copilot的大学生C++程序设计学习中人工智能的应用研究[2]。平均分提高了12.5%（p < 0.05）。',
+'zh-TW':'基於GitHub Copilot的大學生C++程式設計學習中人工智慧的應用研究[2]。平均分提高了12.5%（p < 0.05）。',
+ja:'GitHub Copilotに基づく大学生のC++プログラミング学習における人工知能の活用[2]。平均点は12.5%向上した（p < 0.05）。',
+ko:'GitHub Copilot 기반 대학생 C++ 프로그래밍 학습에서의 인공지능 활용[2]. 평균 점수가 12.5% 상승했다(p < 0.05).',
+fr:'Application de l’intelligence artificielle à l’apprentissage de la programmation C++ chez les étudiants, d’après GitHub Copilot [2]. Le score moyen a augmenté de 12,5 % (p < 0,05) — où çà, œuvre.',
+de:'Anwendung künstlicher Intelligenz beim Erlernen der C++-Programmierung durch Studierende, basierend auf GitHub Copilot [2]. Der Mittelwert stieg um 12,5 % (p < 0,05); Straße, Übung, Äpfel.',
+es:'Aplicación de la inteligencia artificial en el aprendizaje de la programación en C++ de los estudiantes, basada en GitHub Copilot [2]. La puntuación media aumentó un 12,5 % (p < 0,05). ¿Cómo? ¡Así!',
+it:'Applicazione dell’intelligenza artificiale all’apprendimento della programmazione C++ degli studenti, basata su GitHub Copilot [2]. Il punteggio medio è aumentato del 12,5% (p < 0,05); perché è già più.',
+pt:'Aplicação da inteligência artificial na aprendizagem de programação em C++ dos estudantes, com base no GitHub Copilot [2]. A pontuação média aumentou 12,5% (p < 0,05); ação, informações, coração.',
+ru:'Применение искусственного интеллекта при изучении программирования на C++ студентами вузов на основе GitHub Copilot [2]. Средний балл вырос на 12,5 % (p < 0,05). Ёлка, щука, ъ, ы.',
+ar:'تطبيق الذكاء الاصطناعي في تعلم برمجة C++ لدى طلاب الجامعات اعتمادًا على GitHub Copilot [2]. ارتفع متوسط الدرجات بنسبة 12.5% (p < 0.05) في هذه الدراسة (انظر الجدول 2).',
+hi:'GitHub Copilot [2] पर आधारित विश्वविद्यालय के छात्रों के C++ प्रोग्रामिंग सीखने में कृत्रिम बुद्धिमत्ता का अनुप्रयोग। औसत अंक में 12.5% (p < 0.05) की वृद्धि हुई, क्षेत्र, ज्ञान, श्रद्धा।',
+th:'การประยุกต์ใช้ปัญญาประดิษฐ์ในการเรียนรู้การเขียนโปรแกรม C++ ของนักศึกษามหาวิทยาลัย โดยใช้ GitHub Copilot [2] คะแนนเฉลี่ยเพิ่มขึ้น 12.5% (p < 0.05) ผู้เรียน ที่ ปั ญ',
+id:'Penerapan kecerdasan buatan dalam pembelajaran pemrograman C++ mahasiswa, berdasarkan GitHub Copilot [2]. Skor rata-rata meningkat 12,5% (p < 0,05).',
+pl:'Zastosowanie sztucznej inteligencji w nauce programowania w C++ przez studentów, na podstawie GitHub Copilot [2]. Średni wynik wzrósł o 12,5% (p < 0,05); zażółć gęślą jaźń.',
+nl:'Toepassing van kunstmatige intelligentie bij het leren programmeren in C++ door studenten, gebaseerd op GitHub Copilot [2]. De gemiddelde score steeg met 12,5% (p < 0,05); ĳsselmeer, ë, ï.',
+tr:'Üniversite öğrencilerinin C++ programlama öğreniminde yapay zekâ uygulaması, GitHub Copilot [2] tabanlı. Ortalama puan %12,5 arttı (p < 0,05); İstanbul, ığüşöç, ĞÜŞÖÇ.'
+};

@@ -43,3 +43,14 @@ Mở trình duyệt tại: `http://localhost:3000`
 $env:GEMINI_API_KEY="YOUR_API_KEY"
 npm start
 ```
+
+## Tests
+
+```
+npm install
+npm test            # 73 fast tests: exports (19 languages), in-place PDF, .docx, hard-shield, HTTP layer
+npm run test:layout # layout extraction on the sample papers (needs the PDFs, puppeteer-core and Chrome; CHROME_PATH)
+```
+
+The layout tests are skipped automatically when the sample PDFs (git-ignored), `puppeteer-core` or Chrome are missing.
+`scripts/audit-layout.js` and `scripts/audit-inplace.js` run the same checks on any single PDF.
