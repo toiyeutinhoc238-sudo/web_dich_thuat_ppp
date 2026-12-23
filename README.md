@@ -55,6 +55,20 @@ npm run test:layout # layout extraction on the sample papers (needs the PDFs, pu
 The layout tests are skipped automatically when the sample PDFs (git-ignored), `puppeteer-core` or Chrome are missing.
 `scripts/audit-layout.js` and `scripts/audit-inplace.js` run the same checks on any single PDF.
 
+Other checks (all need Node only unless stated):
+
+```
+node scripts/fuzz.js                                  # 1,000,000 random cases over the pure text functions (about 10 s)
+node scripts/fuzz-pdf.js                              # random PDFs through the in-place export
+node scripts/audit-layout.js file.pdf out.json        # text lost / outside every block (needs puppeteer-core + Chrome)
+node scripts/audit-preview.js file.pdf [--shots dir]  # real app: scale, fill and cut-off text of every translated page sheet (puppeteer-core + Chrome)
+node scripts/e2e-server.js --repair a.pdf --export file.pdf doc.json --heap 380 --concurrent 3
+                                                      # /api/repair-pdf and /api/export-pdf-inplace under a heap cap, peak RSS must stay < 512 MB
+```
+
+`npm start` runs Node with `--max-old-space-size=400` and the memory-hungry PDF jobs (repair, in-place export) run one at a time
+(four may wait, the next gets 503 `SERVER_BUSY` with `Retry-After`), which keeps a 512 MB instance alive.
+
 ## Giấy phép & ghi công
 
 Dự án phát hành theo **GNU AGPL-3.0-or-later** (xem `LICENSE`). `lib/pdf2zh-core.js` và `public/js/pdf-hard-shield.js` là bản port sang JavaScript từ [PDFMathTranslate](https://github.com/Byaidu/PDFMathTranslate) (c) Byaidu và cộng sự, AGPL-3.0: quy tắc `vflag` (font/ký tự công thức), mã `{vN}`, danh sách lớp bố cục bỏ qua, bảng line-height theo ngôn ngữ, khoá cache. Phần phụ thuộc pdfminer/ONNX (đọc từng glyph, mô hình DocLayout) không port nguyên văn được nên được điều chỉnh. Theo AGPL §13, mã nguồn bản đang chạy có tại liên kết "Source code" trong giao diện.

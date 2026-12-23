@@ -14,6 +14,7 @@ import { parseDocxForTranslation, buildTranslatedDocx } from './docx-inplace.js'
 import { extractPdfWithVisualLayout, renderOriginalPdfVisualsFromBuffer, EXTRACT_VERSION } from './pdf-layout-engine.js';
 import { LANGUAGES_19, runQualityAudit } from './rosettex-pipeline.js';
 import { repairBlockCitations } from './cite-repair.js';
+import { resolveBlockColIndex, floatSideForFigure } from './figure-float.js';
 import { buildDomainOptgroupsHtml, getDomainLabel } from './domains.js';
 import { generateAcademicDocx } from './docx-exporter.js';
 import { repairMath, translateMathWords } from './math-vision.js';
@@ -636,6 +637,12 @@ function getBlockAsset(block, docId = state.activeDoc?.id) {
     logoUrl: block.logoUrl || cached?.logoUrl || null,
     glyphCrop: block.glyphCrop || cached?.glyphCrop || null
   };
+}
+
+/** Width of a figure as a share of the page (from the original layout): the page mirror draws the picture at that size instead of stretching it to the column. */
+function figWidthAttr(block) {
+  const w = Number(block?.pdfLayout?.wPct);
+  return w > 3 && w <= 100 && !block.isMathImage ? ` data-w-pct="${w.toFixed(1)}"` : '';
 }
 
 function renderBlockInner(block, side) {
@@ -1302,7 +1309,7 @@ function buildPaperBlockInnerHtml(block, glossary = [], highlightGlossary = true
   if (block.type === 'figure') {
     if (block.mathTex) return mathEquationHtml(block);
     if (!imageUrl) return '';
-    return `<div class="paper-figure-wrap"><img class="paper-figure-img" data-fig-id="${block.id}" src="${getTargetFigureUrl(block, imageUrl)}" alt="${block.isMathImage ? 'Công thức' : 'Hình minh họa'}" loading="lazy" decoding="async"${mathImgAttrs(block)} /></div>`;
+    return `<div class="paper-figure-wrap"><img class="paper-figure-img" data-fig-id="${block.id}"${figWidthAttr(block)} src="${getTargetFigureUrl(block, imageUrl)}" alt="${block.isMathImage ? 'Công thức' : 'Hình minh họa'}" loading="lazy" decoding="async"${mathImgAttrs(block)} /></div>`;
   }
   if (block.type === 'table') {
     return renderPaperTableHtml(val, glossary, highlightGlossary);
@@ -1364,18 +1371,6 @@ function buildPaperBlockInnerHtml(block, glossary = [], highlightGlossary = true
   return `<p class="paper-paragraph ${indented}"${pStyle}>${renderRichAcademicText(val, glossary, highlightGlossary)}</p>`;
 }
 
-/** Resolve deterministic column index (-1 for full-width, 0..N-1 for column N) */
-function resolveBlockColIndex(block) {
-  const l = block?.pdfLayout;
-  if (!l) return -1;
-  if (typeof l.colIndex === 'number' && l.colIndex >= 0) return l.colIndex;
-  const z = l.colZone || 'full';
-  if (z === 'left') return 0;
-  if (z === 'right') return 1;
-  const m = String(z).match(/^col-(\d+)$/);
-  return m ? Number(m[1]) : -1;
-}
-
 function buildGridTemplateFromBucket(colCount, colWidthsPct) {
   if (Array.isArray(colWidthsPct) && colWidthsPct.length === colCount && colWidthsPct.every((w) => Number(w) > 0)) {
     return colWidthsPct.map((w) => `minmax(0, ${Math.max(10, Number(w))}fr)`).join(' ');
@@ -1388,8 +1383,23 @@ function buildGridTemplateFromBucket(colCount, colWidthsPct) {
  * (supports 1, 2, 3, 4, 5, 6+ columns AND mixed-column bands on the same page!)
  * — guaranteeing 1:1 column & vertical position alignment with the original PDF!
  */
-function renderBlocksWithExactColumns(sheetBody, pageBlocks, isTwoCol, buildDomEl) {
+function renderBlocksWithExactColumns(sheetBody, pageBlocks, isTwoCol, buildDomElRaw) {
   const hasExplicitCols = pageBlocks.some((b) => resolveBlockColIndex(b) >= 0);
+  let activeFloatBottom = null;
+  const buildDomEl = (block) => {
+    const el = buildDomElRaw(block);
+    if (!el || !el.classList) return el;
+    const side = floatSideForFigure(block, pageBlocks);
+    if (side) {
+      el.classList.add('is-float', `is-float-${side}`);
+      el.dataset.wPct = String(block.pdfLayout.wPct.toFixed(1));
+      activeFloatBottom = block.pdfLayout.yPct + block.pdfLayout.hPct;
+    } else if (activeFloatBottom !== null && block.pdfLayout && block.pdfLayout.yPct >= activeFloatBottom - 0.6) {
+      el.classList.add('clear-float');
+      activeFloatBottom = null;
+    }
+    return el;
+  };
 
   if (!hasExplicitCols) {
     sheetBody.className = `paper-sheet-body ${isTwoCol ? 'is-two-col' : ''}`;
@@ -1822,6 +1832,16 @@ function fitPaperSheetToPage(sheet) {
   sheet.style.setProperty('--page-fit-scale', '1');
   sheet.classList.remove('is-tight');
   sheet.style.removeProperty('--page-fit-lh');
+  // pictures keep the size they have on the original page (share of the page width), capped by the column
+  const sheetW = sheet.clientWidth;
+  if (sheetW > 0) {
+    sheet.querySelectorAll('.paper-block.is-float[data-w-pct]').forEach((el) => {
+      el.style.setProperty('--float-w', `${((Number(el.dataset.wPct) / 100) * sheetW).toFixed(1)}px`);
+    });
+    sheet.querySelectorAll('img.paper-figure-img[data-w-pct]').forEach((img) => {
+      img.style.setProperty('--fig-w', `${((Number(img.dataset.wPct) / 100) * sheetW).toFixed(1)}px`);
+    });
+  }
   sheet.style.removeProperty('--page-fit-fig');
 
   const sheetH = sheet.clientHeight;
@@ -2870,12 +2890,14 @@ async function translateBlocksCore(blocks, options, onProgress = null) {
     return out;
   }
 
-  // Targeted audit & retry pass for ANY missed or partially-English prose block
+  // Targeted audit & retry pass for ANY missed or partially-English prose block (two rounds: the model is often just busy for a few seconds)
+  for (let retryRound = 0; retryRound < 2; retryRound++) {
   const missedIndices = [];
   out.forEach((b, idx) => {
     if (isClientBlockUnderTranslated(b, apiOptions)) missedIndices.push(idx);
   });
 
+  if (retryRound > 0 && missedIndices.length > 0 && !quotaExhausted && !isAborted()) await new Promise((r) => setTimeout(r, 3000));
   if (missedIndices.length > 0 && apiOptions.sourceLang !== apiOptions.targetLang && !quotaExhausted && !isAborted()) {
     if (onProgress) {
       onProgress(totalChunks, Math.max(1, totalChunks), total, total, `Đang rà soát & dịch bổ sung ${missedIndices.length} câu/đoạn còn sót...`);
@@ -2900,7 +2922,11 @@ async function translateBlocksCore(blocks, options, onProgress = null) {
       }
     };
     await Promise.all(Array.from({ length: Math.min(2, retryBatches.length) }, () => retryWorker()));
+  } else break;
   }
+
+  // Dropped [n] citations and leaked ⟦…⟧ tokens are put right once more here: the retry pass above bypasses the per-chunk repair
+  for (let i = 0; i < out.length; i++) out[i] = repairBlockCitations(out[i]);
 
   // Persist freshly translated prose blocks into Translation Memory (IndexedDB)
   storeTmBlocks(out, apiOptions).catch(() => {});

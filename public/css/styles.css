@@ -3640,12 +3640,54 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
     margin-top: calc(13px * var(--page-fit-scale, 1));
     margin-bottom: calc(5px * var(--page-fit-scale, 1));
   }
+  /* Tables keep the density of the original page: cell padding and spacing follow the fitted type scale (a table used to come out 2-3x taller than on the paper) */
+  .paper-mirror-sheet.is-page-locked .paper-table-wrap {
+    margin: calc(8px * var(--page-fit-scale, 1)) 0 calc(10px * var(--page-fit-scale, 1));
+  }
+  .paper-mirror-sheet.is-page-locked .paper-table {
+    line-height: calc(1.48 * (0.55 + 0.45 * var(--page-fit-lh, 1)));
+  }
+  .paper-mirror-sheet.is-page-locked .paper-table th,
+  .paper-mirror-sheet.is-page-locked .paper-table td {
+    padding: calc(5px * var(--page-fit-scale, 1) * (var(--page-fit-lh, 1) * 2 - 1)) calc(8px * var(--page-fit-scale, 1));
+  }
+  .paper-mirror-sheet.is-page-locked .paper-caption {
+    margin: calc(5px * var(--page-fit-scale, 1)) 0 calc(12px * var(--page-fit-scale, 1));
+  }
+  /* tight mode also closes the gaps around headings, captions, pictures and tables */
+  .paper-mirror-sheet.is-page-locked.is-tight .paper-heading {
+    margin-top: calc(13px * var(--page-fit-scale, 1) * (var(--page-fit-lh, 1) * 2 - 1));
+    margin-bottom: calc(5px * var(--page-fit-scale, 1) * (var(--page-fit-lh, 1) * 2 - 1));
+  }
+  .paper-mirror-sheet.is-page-locked.is-tight .paper-caption {
+    margin: calc(4px * var(--page-fit-scale, 1)) 0 calc(8px * var(--page-fit-scale, 1) * (var(--page-fit-lh, 1) * 2 - 1));
+  }
+  .paper-mirror-sheet.is-page-locked.is-tight .paper-figure-wrap {
+    margin-top: calc(9px * var(--page-fit-scale, 1) * (var(--page-fit-lh, 1) * 2 - 1));
+  }
   .paper-mirror-sheet.is-page-locked .paper-figure-wrap {
     margin-top: calc(9px * var(--page-fit-scale, 1));
     margin-bottom: calc(5px * var(--page-fit-scale, 1));
   }
   .paper-mirror-sheet.is-page-locked .paper-figure-img {
     max-height: calc(360px * var(--paper-scale, 1) * var(--page-fit-scale, 1));
+  }
+  .paper-mirror-sheet.is-page-locked .paper-figure-img[data-w-pct] {
+    width: calc(var(--fig-w, 96%) * var(--page-fit-fig, 1));
+  }
+  /* a picture that sits beside the text on the original page floats to the same side */
+  .paper-mirror-sheet.is-page-locked .paper-block.is-float {
+    width: calc(var(--float-w, 40%) * var(--page-fit-fig, 1));
+    box-sizing: content-box;
+  }
+  .paper-mirror-sheet.is-page-locked .paper-block.is-float-right { float: right; margin-left: 12px; }
+  .paper-mirror-sheet.is-page-locked .paper-block.is-float-left { float: left; margin-right: 12px; }
+  .paper-mirror-sheet.is-page-locked .paper-block.clear-float { clear: both; }
+  .paper-mirror-sheet.is-page-locked .paper-sheet-body { display: flow-root; }
+  .paper-mirror-sheet.is-page-locked .paper-block.is-float .paper-figure-wrap { margin-top: 0; }
+  .paper-mirror-sheet.is-page-locked .paper-block.is-float .paper-figure-img[data-w-pct] {
+    width: auto;
+    max-width: 100%;
   }
   .paper-mirror-sheet.is-page-locked .paper-running-footer {
     margin-top: auto;

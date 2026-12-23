@@ -7,7 +7,7 @@ services:
     branch: main
     buildCommand: npm install
     startCommand: npm start
-    healthCheckPath: /api/state
+    healthCheckPath: /api/health
     envVars:
       - key: NODE_ENV
         value: production
