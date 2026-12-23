@@ -227,10 +227,11 @@ export function normalizeDisguisedSpaces(items) {
 // ============================================================================
 // 2c. PDFMATHTRANSLATE FORMULA FONT CLASSIFIER & +29 SHIFTED-CID DECODER
 // ============================================================================
-export const PDF2ZH_VFONT_RE = /(?:CM[A-Z]+|MS[AB]M|Euclid|Symbol|Math|CambriaMath|STIX|XITS|MTExtra|MarVoSym|Wingdings|Webdings|Dingbats|LMMath|CMSY|CMMI|CMEX|MTMI|MTSY|Mathematica|TeXGyre.*Math)/i;
+// pdf2zh converter.py vflag() default font rule (anchored, like Python re.match)
+export const PDF2ZH_VFONT_RE = /^(?:CM[^R]|MS.M|XY|MT|BL|RM|EU|LA|RS|LINE|LCIRCLE|TeX-|rsfs|txsy|wasy|stmary|.*Mono|.*Code|.*Ital|.*Sym|.*Math)/;
 
 export function isPdf2zhFormulaFont(fontName = '') {
-  return PDF2ZH_VFONT_RE.test(String(fontName || ''));
+  return PDF2ZH_VFONT_RE.test(String(fontName || '').split('+').pop());
 }
 
 // Some Adobe Acrobat / Word / InDesign Identity-H subset fonts emit GIDs shifted by -29 (0x1D) from ASCII:
