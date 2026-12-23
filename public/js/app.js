@@ -13,6 +13,7 @@ import { parseLatexPaper } from './latex-source.mjs';
 import { parseDocxForTranslation, buildTranslatedDocx } from './docx-inplace.js';
 import { extractPdfWithVisualLayout, renderOriginalPdfVisualsFromBuffer, EXTRACT_VERSION } from './pdf-layout-engine.js';
 import { LANGUAGES_19, runQualityAudit } from './rosettex-pipeline.js';
+import { repairBlockCitations } from './cite-repair.js';
 import { buildDomainOptgroupsHtml, getDomainLabel } from './domains.js';
 import { generateAcademicDocx } from './docx-exporter.js';
 import { repairMath, translateMathWords } from './math-vision.js';
@@ -2787,7 +2788,7 @@ async function translateBlocksCore(blocks, options, onProgress = null) {
         if (isAborted()) break;
         try {
           const res = await api.translateBlocks({ blocks: slice, ...apiOptions });
-          resolvedSlice = res.blocks || slice;
+          resolvedSlice = (res.blocks || slice).map(repairBlockCitations);
         } catch (err) {
           if (err?.status === 401) {
             fatalError = err;
