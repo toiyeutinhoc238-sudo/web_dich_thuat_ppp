@@ -474,6 +474,17 @@ function isTableTrustworthy(src) {
     if (toks.filter((t) => numTok.test(t)).length > 9 || toks.filter((t) => /\d/.test(t)).length > 8) return false;
   }
   if (src.headers.some((h) => String(h).length > 900)) return false;
+  // Broken CMap glyphs (� / cid:) or mass empty cells (>= 42% blank body cells) prove a missing numeric font
+  // or complex multi-span structure: reject native HTML table so it stays a pixel-exact table image preserving 100% of numbers!
+  if (cells.some((c) => c.includes('�') || /\(cid:\d+\)/i.test(c))) return false;
+  const bodyRows = Array.isArray(src.rows) ? src.rows : [];
+  if (bodyRows.length >= 2) {
+    const bodyCells = bodyRows.flat().map((c) => String(c == null ? '' : c).replace(/\s+/g, ' ').trim());
+    const emptyBody = bodyCells.filter((c) => !c).length;
+    if (bodyCells.length >= 6 && emptyBody / bodyCells.length >= 0.42) return false;
+  }
+  const shiftedHdrHits = src.headers.filter((h) => /(?:\.7&|\b25\b.*\.7&|\b(?:Có|Không)\s+Q\b)/.test(String(h || ''))).length;
+  if (shiftedHdrHits >= 2) return false;
   return true;
 }
 
@@ -948,7 +959,7 @@ function detectPreLineGutters(rawItems, pageW, pageH) {
   const bins = Math.ceil(pageW / STEP) + 1;
   const minBin = Math.floor((pageW * 0.14) / STEP);
   const maxBin = Math.ceil((pageW * 0.86) / STEP);
-  const minGapPx = Math.max(8, pageW * 0.01);
+  const minGapPx = Math.max(6, pageW * 0.008);
   const maxGapPx = pageW * 0.16;
 
   // Track active consecutive vertical white-channel streaks per X bin (resets only on real ink crossing or huge vertical jump!)
@@ -1775,8 +1786,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     ) {
       return true;
     }
-    // fallback for a gutter the scan did not see: a wide gap that straddles the page centre (columns are often a hair off-centre: 48.6 %)
-    return leftBox.right < pageW * 0.495 && rightBox.x > pageW * 0.505 && horizGap > 18;
+    // fallback for a gutter the scan did not see: a gap that straddles the page centre (covers tight 10pt 2-col journals like 49.75% | 51.4%)
+    return leftBox.right <= pageW * 0.506 && rightBox.x >= pageW * 0.498 && horizGap >= Math.max(9, minFs * 0.78);
   };
 
   // Step 1: Assemble horizontal line segments (symmetric left+right matching so inline superscripts & ZapfDingbats bullets NEVER detach!)
@@ -4561,7 +4572,7 @@ function linkSplitParagraphs(blocks) {
 
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
 const INK_BOLD_RATIO = 1.22;
-export const EXTRACT_VERSION = 48;
+export const EXTRACT_VERSION = 50;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();
