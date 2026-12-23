@@ -7,7 +7,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
-const { PDFDocument, StandardFonts } = require('pdf-lib');
+const { PDFDocument, StandardFonts, rgb, degrees } = require('pdf-lib');
 const { ROOT } = require('./helpers.js');
 
 let puppeteerOk = true;
@@ -73,6 +73,63 @@ async function buildSmallTitlePaper() {
   return Buffer.from(await pdf.save());
 }
 
+/** Page 1 with personal names above the title and a journal banner above them: the names are content, the banner is furniture. */
+async function buildAuthorsAboveTitlePaper() {
+  const { pdf, bold, put, center } = await newPaper();
+  const p1 = pdf.addPage([W, H]);
+  put(p1, 'Journal of Applied Tests  ISSN 1234-5678', 72, 18, 8);
+  put(p1, 'Original Research Article', 72, 29, 9);
+  put(p1, 'Ivan Petrov, Maria Sidorova, Anna Kuznetsova', 72, 46, 10);
+  center(p1, 'AUTHORSFIRST TITLE OF A PAPER THAT HAS ITS AUTHORS ABOVE IT', 84, 17, bold);
+  put(p1, 'Example University, Department of Tests', 72, 124, 9);
+  for (let i = 0; i < 48; i++) put(p1, sentence(500 + i), 72, 165 + i * 12, 10);
+  return Buffer.from(await pdf.save());
+}
+
+/** Page 1 that starts with the last lines of the previous article (body text), then the title of this article. */
+async function buildPreviousArticleTailPaper() {
+  const { pdf, bold, put, center } = await newPaper();
+  const p1 = pdf.addPage([W, H]);
+  for (let i = 0; i < 4; i++) put(p1, `TAILOFPREVIOUS ${sentence(600 + i, 12)}`, 72, 24 + i * 12, 10);
+  center(p1, 'NEWARTICLE TITLE OF THE ARTICLE THAT STARTS HERE', 100, 16, bold);
+  put(p1, 'Alice Example', 72, 134, 10);
+  for (let i = 0; i < 46; i++) put(p1, sentence(700 + i), 72, 175 + i * 12, 10);
+  return Buffer.from(await pdf.save());
+}
+
+/** Page 2 whose body column starts directly under the running header, in a script with short lines (CJK / Thai: few characters but a full line in width; wide letters stand in for it). */
+async function buildShortLinePaper() {
+  const { pdf, put, reg } = await newPaper();
+  const p1 = pdf.addPage([W, H]);
+  for (let i = 0; i < 50; i++) put(p1, sentence(800 + i), 72, 80 + i * 12, 10);
+  const p2 = pdf.addPage([W, H]);
+  put(p2, 'Journal of Applied Tests, Vol. 3, No. 2, 2024  ISSN 1234-5678', 72, 14, 9);
+  put(p2, '2', 520, 14, 8);
+  put(p2, 'MMWWMMWWMMWWMMWWMMWW', 72, 44, 10, reg); // its baseline is at 6.2% of the page height, inside the header zone: the first line of the column
+  for (let i = 1; i < 60; i++) put(p2, 'MWMWMWMWMWMWMWMWMWMW', 72, 44 + i * 12, 10, reg);
+  return Buffer.from(await pdf.save());
+}
+
+/** Two columns of text on cream paper (many old and regional journals): the paper tint must not make the whole page one shaded table. */
+async function buildCreamPaper() {
+  const { pdf, put } = await newPaper();
+  const p1 = pdf.addPage([W, H]);
+  p1.drawRectangle({ x: 0, y: 0, width: W, height: H, color: rgb(1, 0.933, 0.753) });
+  for (let i = 0; i < 52; i++) {
+    put(p1, sentence(900 + i, 7), 52, 90 + i * 13, 10);
+    put(p1, sentence(1000 + i, 7), 318, 90 + i * 13, 10);
+  }
+  return Buffer.from(await pdf.save());
+}
+
+/** A page whose text is printed sideways (a landscape table set on a portrait page): the lines run bottom-to-top. */
+async function buildSidewaysPaper() {
+  const { pdf, reg } = await newPaper();
+  const p1 = pdf.addPage([W, H]);
+  for (let k = 0; k < 40; k++) p1.drawText(sentence(1100 + k, 22), { x: 64 + k * 13, y: 60, size: 10, font: reg, rotate: degrees(90) });
+  return Buffer.from(await pdf.save());
+}
+
 let port = 8900 + Math.floor(Math.random() * 90);
 function auditPdf(buffer) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'layout-syn-'));
@@ -86,7 +143,7 @@ function auditPdf(buffer) {
     const page = (n) => rep.pages.find((p) => p.p === n);
     const outside = (n, frag) => page(n).uncovered.some((u) => u.s.includes(frag));
     const missing = (n, frag) => page(n).lost.some((u) => u.s.includes(frag));
-    return { outside, kept: (n, frag) => !outside(n, frag) && !missing(n, frag) };
+    return { outside, kept: (n, frag) => !outside(n, frag) && !missing(n, frag), page, report: rep };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -113,4 +170,43 @@ test('layout (synthetic paper): a bold title barely larger than the text is a ti
   if (!kept(1, 'SMALLTITLE ONE')) problems.push('page 1: the first title line was dropped as masthead (left as a picture of the page top)');
   if (!kept(1, 'LARGER THAN THE TEXT')) problems.push('page 1: the second title line was dropped as masthead');
   assert.deepEqual(problems, []);
+});
+
+test('layout (synthetic paper): authors printed above the title are kept, the journal banner above them still goes', { skip: skipAll, timeout: 300000 }, async () => {
+  const { outside, kept } = auditPdf(await buildAuthorsAboveTitlePaper());
+  const problems = [];
+  if (!kept(1, 'Ivan Petrov')) problems.push('page 1: the authors above the title were dropped as journal banner');
+  if (!kept(1, 'AUTHORSFIRST')) problems.push('page 1: the title was dropped');
+  if (!outside(1, 'ISSN 1234-5678')) problems.push('page 1: the journal banner should not become a text block');
+  if (!outside(1, 'Original Research Article')) problems.push('page 1: the "Original Research Article" label should not become a text block');
+  assert.deepEqual(problems, []);
+});
+
+test('layout (synthetic paper): the tail of the previous article above the title is kept', { skip: skipAll, timeout: 300000 }, async () => {
+  const { kept } = auditPdf(await buildPreviousArticleTailPaper());
+  const problems = [];
+  for (let i = 0; i < 4; i++) if (!kept(1, `TAILOFPREVIOUS Line ${600 + i}`)) problems.push(`page 1: line ${i + 1} of the text above the title was dropped as journal banner`);
+  if (!kept(1, 'NEWARTICLE')) problems.push('page 1: the title was dropped');
+  assert.deepEqual(problems, []);
+});
+
+test('layout (synthetic paper): a first body line of a script with short lines (CJK / Thai) under the header zone is kept', { skip: skipAll, timeout: 300000 }, async () => {
+  const { outside, kept } = auditPdf(await buildShortLinePaper());
+  const problems = [];
+  if (!kept(2, 'MMWWMMWWMMWW')) problems.push('page 2: the first body line (few characters, full width) was dropped as running header');
+  if (!outside(2, 'ISSN 1234-5678')) problems.push('page 2: the running journal header should not become a text block');
+  assert.deepEqual(problems, []);
+});
+
+test('layout (synthetic paper): text on cream paper stays text (the tint of the paper is not a shaded table)', { skip: skipAll, timeout: 300000 }, async () => {
+  const { page } = auditPdf(await buildCreamPaper());
+  const p1 = page(1);
+  assert.ok((p1.byType.figure || 0) < 40, `the body of the page became a picture (${p1.byType.figure} letters swallowed by a figure block)`);
+  assert.ok(p1.blkChars > p1.pdfChars * 0.85, `the text should be in text blocks (${p1.blkChars} of ${p1.pdfChars} letters)`);
+});
+
+test('layout (synthetic paper): a page whose text is printed sideways is read from the side', { skip: skipAll, timeout: 300000 }, async () => {
+  const { page } = auditPdf(await buildSidewaysPaper());
+  const p1 = page(1);
+  assert.ok(p1.blkChars > p1.pdfChars * 0.8, `the sideways text should be in text blocks (${p1.blkChars} of ${p1.pdfChars} letters)`);
 });

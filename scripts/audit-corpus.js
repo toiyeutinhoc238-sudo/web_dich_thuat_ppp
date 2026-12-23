@@ -45,7 +45,10 @@ async function auditInPage(maxPages) {
   const blockText = (b) => (typeof b.source === 'string' ? b.source : JSON.stringify(b.source || ''));
   const pages = [];
   for (let p = 1; p <= pdf.numPages; p++) {
-    const page = await pdf.getPage(p); const vp = page.getViewport({ scale: 1 }); const tc = await page.getTextContent();
+    const page = await pdf.getPage(p); const tc = await page.getTextContent();
+    // a page the engine read from the side (landscape table on a portrait sheet) has its blocks in that turned frame
+    const turn = Number((((doc.sourceMeta || {}).pagesMeta || []).find((m) => m.pageNum === p) || {}).viewRotation) || 0;
+    const vp = page.getViewport({ scale: 1, rotation: ((page.rotate || 0) + turn) % 360 });
     const items = []; const seenItem = new Set();
     for (const it of tc.items) {
       if (!it.str || !it.str.trim()) continue;

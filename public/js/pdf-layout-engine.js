@@ -193,7 +193,7 @@ const FIG_MAX_SCALE = 5;
  * Render only the figure rectangle (base-pixel coords at baseScale, same rect the normal crop uses) at k× resolution.
  * Returns { url, ratio } or null when the figure is already big enough.
  */
-async function renderFigureHiRes(page, baseScale, baseCanvasW, baseCanvasH, fx, fy, fw, fh, wantedK = 0) {
+async function renderFigureHiRes(page, baseScale, baseCanvasW, baseCanvasH, fx, fy, fw, fh, wantedK = 0, viewRotation = 0) {
   const ox = Math.max(0, Math.floor(fx - 1));
   const oy = Math.max(0, Math.floor(fy - 1));
   const ow = Math.min(baseCanvasW - ox, Math.ceil(fw + 2));
@@ -201,7 +201,7 @@ async function renderFigureHiRes(page, baseScale, baseCanvasW, baseCanvasH, fx, 
   if (ow < 16 || oh < 16) return null;
   let k = wantedK || Math.min(FIG_MAX_SCALE, FIG_TARGET_W / ow, FIG_MAX_H / oh);
   if (k < 1.05) return null;
-  const vp = page.getViewport({ scale: baseScale * k, offsetX: -ox * k, offsetY: -oy * k });
+  const vp = page.getViewport({ scale: baseScale * k, rotation: ((page.rotate || 0) + viewRotation) % 360, offsetX: -ox * k, offsetY: -oy * k });
   const cv = document.createElement('canvas');
   cv.width = Math.max(1, Math.round(ow * k));
   cv.height = Math.max(1, Math.round(oh * k));
@@ -213,6 +213,32 @@ async function renderFigureHiRes(page, baseScale, baseCanvasW, baseCanvasH, fx, 
   const ratio = cv.width / ow;
   cv.width = cv.height = 0;
   return url ? { url, ratio } : null;
+}
+
+/**
+ * A page whose text is mostly printed sideways (a landscape table set on a portrait page, text rotated 90 degrees): returns the extra clockwise
+ * rotation (90 or 270) that makes its lines run left to right, or 0. Small rotated labels (chart axes, margin stamps) never reach the threshold.
+ */
+function detectSidewaysText(items, viewport) {
+  const Util = window.pdfjsLib?.Util;
+  if (!Util || !viewport) return 0;
+  let up = 0;
+  let down = 0;
+  let flat = 0;
+  for (const it of items || []) {
+    const str = it.str ? it.str.trim() : '';
+    if (!str) continue;
+    const tx = Util.transform(viewport.transform, it.transform);
+    if (Math.abs(tx[1]) > Math.abs(tx[0]) * 0.45) {
+      if (tx[1] < 0) up += str.length;
+      else down += str.length;
+    } else {
+      flat += str.length;
+    }
+  }
+  const side = up + down;
+  if (side < 120 || side < (side + flat) * 0.6) return 0;
+  return up >= down ? 90 : 270; // text reading bottom-to-top turns upright when the page is turned 90 degrees clockwise
 }
 
 /* ==========================================================================
@@ -320,6 +346,62 @@ function isPointInRegions(cx, cy, regions, pad = 4) {
 /* ==========================================================================
    2. CANVAS PIXEL HELPERS (Table Gridlines & Vector Flowchart Bounding Box)
    ========================================================================== */
+/**
+ * A page printed on tinted paper (cream, light grey, light blue): the pixel analysis (shaded tables, figures, rules, scans) looks for ink on WHITE paper,
+ * so every pixel of the page would count as "tinted" and the whole body of the page became one table picture. Bring the paper colour to white first
+ * (the picture crops are cut from the canvas itself and keep their real colours). Returns true when the buffer was changed.
+ */
+function whitenPaperBackground(px, w, h) {
+  if (!px || w < 40 || h < 40) return false;
+  const bins = new Map();
+  let total = 0;
+  const take = (x, y) => {
+    const i = (y * w + x) * 4;
+    const key = ((px[i] >> 3) << 10) | ((px[i + 1] >> 3) << 5) | (px[i + 2] >> 3);
+    let b = bins.get(key);
+    if (!b) {
+      b = { n: 0, r: 0, g: 0, b: 0 };
+      bins.set(key, b);
+    }
+    b.n++;
+    b.r += px[i];
+    b.g += px[i + 1];
+    b.b += px[i + 2];
+    total++;
+  };
+  const mx = Math.max(2, Math.round(w * 0.012));
+  const my = Math.max(2, Math.round(h * 0.01));
+  for (let y = 0; y < h; y += 5) {
+    for (let x = 0; x < mx; x += 2) {
+      take(x, y);
+      take(w - 1 - x, y);
+    }
+  }
+  for (let x = 0; x < w; x += 5) {
+    for (let y = 0; y < my; y += 2) {
+      take(x, y);
+      take(x, h - 1 - y);
+    }
+  }
+  let best = null;
+  for (const b of bins.values()) if (!best || b.n > best.n) best = b;
+  if (!best || best.n < total * 0.6) return false; // no single paper colour along the margins (full-bleed picture, cover)
+  const r0 = best.r / best.n;
+  const g0 = best.g / best.n;
+  const b0 = best.b / best.n;
+  const lo = Math.min(r0, g0, b0);
+  if (lo >= 246 || lo < 150) return false; // already white paper, or a dark page
+  const kr = 255 / r0;
+  const kg = 255 / g0;
+  const kb = 255 / b0;
+  for (let i = 0; i < px.length; i += 4) {
+    px[i] = px[i] * kr; // Uint8ClampedArray: rounds and clamps at 255
+    px[i + 1] = px[i + 1] * kg;
+    px[i + 2] = px[i + 2] * kb;
+  }
+  return true;
+}
+
 function getPixelLuma(data, width, x, y) {
   const idx = (y * width + x) * 4;
   return 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
@@ -3603,6 +3685,19 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
   const grouped = [];
   let inReferences = Boolean(initialInRefs);
 
+  // "long enough to be a line of running text": by characters for alphabetic scripts, or by width in em (a CJK / Thai line of 24 characters is a full line)
+  const longLine = (l, chars) => Boolean(l.text) && (l.text.trim().length >= chars || (l.right - l.x) / (l.fontSize || 10) >= chars * 0.42);
+  // a line of personal names (authors printed above the title, as in many Russian / Eastern European / Vietnamese journals) is content, not a journal banner
+  const looksLikeAuthorLine = (t) => {
+    const raw = String(t || '');
+    if (/\b(?:article|paper|research|review|journal|report|communication|letter|original|studies|science|university|institute|open access|contents|available|volume|issue)\b/i.test(raw)) return false;
+    const str = raw.replace(/[\d*\u2020\u2021\u00a7\u00b9\u00b2\u00b3\u2070-\u2079]+/g, ' ').replace(/\.(?=\p{L})/gu, '. ').trim();
+    const words = str.split(/[\s,;&]+/).filter((w) => w && !/^(?:and|v\u00e0|\u0438|y|e|et|und)$/i.test(w));
+    if (words.length < 2 || words.length > 30) return false;
+    const nameTok = /^(?:\p{Lu}\.?){1,3}$|^\p{Lu}[\p{Ll}\u2019'\-]+\.?$/u;
+    if (words.filter((w) => nameTok.test(w)).length / words.length < 0.85) return false;
+    return /[,;&]|\b(?:and|v\u00e0|\u0438)\b/i.test(str) || words.some((w) => /^\p{Lu}\.$/u.test(w)) || (words.length >= 3 && words.length <= 5);
+  };
   // a run of lines in the same type size under the header zone (the text of a page whose median size comes from small print such as references)
   const sameSizeRunBelow = (ln) =>
     proseLines.filter(
@@ -3610,8 +3705,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         o !== ln &&
         o.y > ln.y + ln.fontSize &&
         o.y < pageH * 0.45 &&
-        o.text &&
-        o.text.trim().length > 25 &&
+        longLine(o, 26) &&
         Math.abs(o.fontSize - ln.fontSize) <= ln.fontSize * 0.04 &&
         Math.min(o.right, ln.right) - Math.max(o.x, ln.x) > Math.min(o.right - o.x, ln.right - ln.x) * 0.6
     ).length >= 2;
@@ -3621,20 +3715,19 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     proseLines.some(
       (o) =>
         o !== ln &&
-        o.text &&
-        o.text.trim().length >= 35 &&
+        longLine(o, 35) &&
         o.y < ln.y &&
         ln.y - o.y < ln.fontSize * 1.9 &&
         Math.abs(o.fontSize - ln.fontSize) <= ln.fontSize * 0.12 &&
         Math.min(o.right, ln.right) - Math.max(o.x, ln.x) > Math.min(o.right - o.x, ln.right - ln.x) * 0.6
     );
   const startsBodyColumn = (ln) => {
-    if (ln.text.trim().length < 35) return false;
+    if (!longLine(ln, 35)) return false;
     if (Math.abs(ln.fontSize - earlyMedianFs) > earlyMedianFs * 0.12 && !sameSizeRunBelow(ln)) return false;
     const next = proseLines.find(
       (o) => o !== ln && o.y > ln.y + 1 && o.y - ln.y < ln.fontSize * 1.9 && Math.min(o.right, ln.right) - Math.max(o.x, ln.x) > Math.min(o.right - o.x, ln.right - ln.x) * 0.6
     );
-    if (!next || Math.abs(next.fontSize - ln.fontSize) > ln.fontSize * 0.15 || next.text.trim().length < 20) return false;
+    if (!next || Math.abs(next.fontSize - ln.fontSize) > ln.fontSize * 0.15 || !longLine(next, 20)) return false;
     // a header row has nothing but a gap above it; body text continues a column: there must be no other line directly above at the same pitch
     return true;
   };
@@ -3690,8 +3783,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         proseLines.some(
           (o) =>
             o !== ln &&
-            o.text &&
-            o.text.trim().length >= 35 &&
+            longLine(o, 35) &&
             o.y < ln.y &&
             ln.y - o.y < ln.fontSize * 1.9 &&
             Math.abs(o.fontSize - ln.fontSize) <= ln.fontSize * 0.12 &&
@@ -3711,7 +3803,10 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       ln.y < page1FirstTitleY - 6 &&
       ln.fontSize < 22 &&
       // no line of the page stands out as a title (a title below 1.32x the text size, as in many journals): a bold or larger line up there is that title, not a journal banner
-      !(page1TitleLines.length === 0 && (ln.isBold || ln.fontSize >= earlyMedianFs * 1.05) && ln.text.trim().length >= 12)
+      !(page1TitleLines.length === 0 && (ln.isBold || ln.fontSize >= earlyMedianFs * 1.05) && ln.text.trim().length >= 12) &&
+      // authors printed above the title, or the first lines of body text above the article (the tail of the previous article on the same page)
+      !looksLikeAuthorLine(ln.text) &&
+      !((startsBodyColumn(ln) || continuesBodyAbove(ln)) && !/issn|doi[:\s]|https?:|www\.|copyright|\u00a9|journal|vol\.|volume|received|accepted/i.test(ln.text))
     ) {
       journalMastheadLines.push(ln);
       continue;
@@ -4773,7 +4868,7 @@ function friendlyPdfError(err) {
   throw err;
 }
 
-export const EXTRACT_VERSION = 59;
+export const EXTRACT_VERSION = 60;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();
@@ -4808,7 +4903,10 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
   for (let p = 1; p <= maxPages; p++) {
     if (onProgress) onProgress(p, maxPages);
     const page = await pdf.getPage(p);
-    const viewport = page.getViewport({ scale: RENDER_SCALE });
+    const pageText = await page.getTextContent();
+    // text printed sideways on this page (a landscape table on a portrait page): look at the page from the side so its lines are read at all
+    const sideways = detectSidewaysText(pageText.items, page.getViewport({ scale: RENDER_SCALE }));
+    const viewport = page.getViewport({ scale: RENDER_SCALE, rotation: ((page.rotate || 0) + sideways) % 360 });
 
     const canvas = document.createElement('canvas');
     canvas.width = Math.round(viewport.width);
@@ -4818,8 +4916,9 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
     await page.render({ canvasContext: ctx, viewport }).promise;
 
     const pagePixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    whitenPaperBackground(pagePixels, canvas.width, canvas.height);
     const [textContent, imageRegions] = await Promise.all([
-      page.getTextContent(),
+      Promise.resolve(pageText),
       extractImageRegions(page, viewport)
     ]);
 
@@ -4911,6 +5010,7 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
       height: canvas.height,
       aspectRatio: canvas.width / canvas.height,
       imageUrl,
+      viewRotation: sideways || 0,
       ...pageMeta,
       ...(() => {
         // never let the header strip run into the first body block (e.g. the title) nor the footer strip into the last one
@@ -4960,7 +5060,7 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
     for (const b of blocks) {
       const l = b.pdfLayout;
       if (b.type !== 'figure' || !b.imageUrl || !(l?.wPct > 0)) continue;
-      const hi = await renderFigureHiRes(page, RENDER_SCALE, canvas.width, canvas.height, (l.xPct / 100) * canvas.width, (l.yPct / 100) * canvas.height, (l.wPct / 100) * canvas.width, (l.hPct / 100) * canvas.height);
+      const hi = await renderFigureHiRes(page, RENDER_SCALE, canvas.width, canvas.height, (l.xPct / 100) * canvas.width, (l.yPct / 100) * canvas.height, (l.wPct / 100) * canvas.width, (l.hPct / 100) * canvas.height, 0, sideways);
       if (!hi) continue;
       const r = hi.ratio;
       b.imageUrl = hi.url;
@@ -5054,6 +5154,7 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
       hasOriginalPdf: true,
       pagesMeta: pages.map((pg) => ({
         pageNum: pg.pageNum,
+        viewRotation: pg.viewRotation || 0,
         runningHeader: pg.runningHeader || '',
         runningFooterPage: pg.runningFooterPage || `Trang ${pg.pageNum}`,
         runningFooterText: pg.runningFooterText || '',
@@ -5100,7 +5201,8 @@ export async function renderOriginalPdfVisualsFromBuffer(arrayBuffer, doc, onPro
   for (let p = 1; p <= maxPages; p++) {
     if (onProgress) onProgress(p, maxPages);
     const page = await pdf.getPage(p);
-    const viewport = page.getViewport({ scale: RENDER_SCALE });
+    const savedViewRotation = Number(savedPagesMeta.get(p)?.viewRotation) || 0; // pages that were read from the side keep that view
+    const viewport = page.getViewport({ scale: RENDER_SCALE, rotation: ((page.rotate || 0) + savedViewRotation) % 360 });
 
     const canvas = document.createElement('canvas');
     canvas.width = Math.round(viewport.width);
@@ -5118,7 +5220,7 @@ export async function renderOriginalPdfVisualsFromBuffer(arrayBuffer, doc, onPro
         const fw = (l.wPct / 100) * canvas.width;
         const fh = (l.hPct / 100) * canvas.height;
         // documents extracted with hi-res figures remember their scale (figScale): re-render that sharp again
-        const hi = blk.figScale > 1 ? await renderFigureHiRes(page, RENDER_SCALE, canvas.width, canvas.height, fx, fy, fw, fh, blk.figScale) : null;
+        const hi = blk.figScale > 1 ? await renderFigureHiRes(page, RENDER_SCALE, canvas.width, canvas.height, fx, fy, fw, fh, blk.figScale, savedViewRotation) : null;
         const cropped = hi ? hi.url : cropCanvasRegion(canvas, fx, fy, fw, fh, 1);
         if (cropped) assetsMap.set(blk.id, { imageUrl: cropped, logoUrl: null });
       } else if (blk.type === 'masthead' && p === 1) {
