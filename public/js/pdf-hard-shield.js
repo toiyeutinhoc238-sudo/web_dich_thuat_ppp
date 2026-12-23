@@ -190,8 +190,49 @@ export function repairLegacyPdfItems(items, styles = {}, page = null) {
 const INTER_WORD_FFFD_RE = /(?<=[\p{L}\p{N}.,;:?!%)\]"'”’–-])\uFFFD(?=[\p{L}\p{N}(["'“‘–-])/gu;
 const EDGE_FFFD_RE = /^\uFFFD+|\uFFFD+$/g;
 
+// Identity-H subset fonts whose glyph ids are ASCII-29 ("Tran" -> "7UDQ", space -> U+0003, "." -> U+0011).
+// pdf.js reports the raw ids, so the whole font reads as control characters + shifted capitals.
+// A font is treated as shifted when it carries several U+0003 and nothing beyond ASCII; elsewhere a
+// lone U+0003 is just a space glyph.
+export function repairControlSpaces(items) {
+  if (!Array.isArray(items) || !items.length) return { shiftedFonts: 0, controlSpaces: 0 };
+  const info = new Map();
+  for (const it of items) {
+    const s = typeof it?.str === 'string' ? it.str : '';
+    if (!s) continue;
+    const f = it.fontName || '';
+    const o = info.get(f) || { ctl: 0, wide: false };
+    for (let i = 0; i < s.length; i++) {
+      const cc = s.charCodeAt(i);
+      if (cc === 3) o.ctl++;
+      if (cc > 0x7e) o.wide = true;
+    }
+    info.set(f, o);
+  }
+  let shiftedFonts = 0;
+  let controlSpaces = 0;
+  const shifted = new Set();
+  for (const [f, o] of info) if (o.ctl >= 6 && !o.wide) { shifted.add(f); shiftedFonts++; }
+  for (const it of items) {
+    if (typeof it?.str !== 'string' || !it.str) continue;
+    if (shifted.has(it.fontName || '')) {
+      let out = '';
+      for (let i = 0; i < it.str.length; i++) {
+        const cc = it.str.charCodeAt(i);
+        out += cc >= 3 && cc <= 0x61 ? String.fromCharCode(cc + 29) : it.str[i];
+      }
+      if (out !== it.str) { it.str = out; controlSpaces++; }
+    } else if (it.str.includes('\u0003')) {
+      it.str = it.str.replace(/\u0003/g, ' ');
+      controlSpaces++;
+    }
+  }
+  return { shiftedFonts, controlSpaces };
+}
+
 export function normalizeDisguisedSpaces(items) {
   if (!Array.isArray(items) || !items.length) return { fixedSpaces: 0, isSpaceAsFffd: false };
+  repairControlSpaces(items);
   let totalSpaces = 0;
   let singleFffd = 0;
   for (const it of items) {

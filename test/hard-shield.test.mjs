@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const { ROOT } = require('./helpers.js');
-const { detectLegacyFontEncoding, tcvn3ToUnicode, vniToUnicode, repairLegacyPdfItems } = await import(pathToFileURL(path.join(ROOT, 'public/js/pdf-hard-shield.js')).href);
+const { detectLegacyFontEncoding, tcvn3ToUnicode, vniToUnicode, repairLegacyPdfItems, repairControlSpaces } = await import(pathToFileURL(path.join(ROOT, 'public/js/pdf-hard-shield.js')).href);
 
 const SENTENCES = [
   'Nghiên cứu về ngôn ngữ lập trình Python và các ứng dụng của trí tuệ nhân tạo hỗ trợ việc học tập.',
@@ -53,4 +53,15 @@ test('legacy font names are recognised without looking at the text', () => {
   assert.equal(detectLegacyFontEncoding('VNI-Times', '')?.encoding, 'vni');
   assert.equal(detectLegacyFontEncoding('Times New Roman', ''), null);
   assert.equal(typeof vniToUnicode('Vieät Nam'), 'string');
+});
+
+test('U+0003 space glyphs: plain spaces in Unicode fonts, ASCII-29 decode in shifted fonts', () => {
+  const items = [];
+  for (let i = 0; i < 8; i++) items.push({ str: 'Sức', fontName: 'f4' }, { str: '\u0003', fontName: 'f4' });
+  for (let i = 0; i < 8; i++) items.push({ str: '7\u0011\u0003', fontName: 'f1' }, { str: 'KLHQ', fontName: 'f1' });
+  const r = repairControlSpaces(items);
+  assert.equal(r.shiftedFonts, 1);
+  assert.equal(items[1].str, ' ');
+  assert.equal(items[16].str, 'T. ');
+  assert.equal(items[17].str, 'hien');
 });

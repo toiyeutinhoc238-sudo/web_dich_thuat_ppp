@@ -1723,7 +1723,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
 
   // Fonts with scrambled names ("FEFF1407CDC") carry no bold flag: a heavier font prints visibly more ink than the body font of the same page
   {
-    const scrambled = (n) => /^[0-9A-F]{7,}$/i.test(String(n || '').replace(/^[A-Z]{6}\+/, ''));
+    const scrambled = (n) => /^[0-9A-F]{7,}$/i.test(String(n || '').replace(/^[A-Z]{6}\+/, '')) ||
+      /^(?:CIDFont\+)?(?:F|Font|TT|T|C\d_|R)\d{1,3}$/i.test(String(n || '').replace(/^[A-Z]{6}\+/, '')); // opaque names ("CIDFont+F3") carry no weight either
     const byFont = new Map();
     for (const it of rawItems) {
       if (!it.fontName || it.isBulletGlyph || it.str.trim().length < 3) continue;
@@ -4572,7 +4573,7 @@ function linkSplitParagraphs(blocks) {
 
 /** Bump whenever extraction improves: older saved documents are re-extracted from their stored PDF on the next translate. */
 const INK_BOLD_RATIO = 1.22;
-export const EXTRACT_VERSION = 50;
+export const EXTRACT_VERSION = 51;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();
