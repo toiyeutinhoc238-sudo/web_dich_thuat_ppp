@@ -58,3 +58,5 @@ The layout tests are skipped automatically when the sample PDFs (git-ignored), `
 ## Giấy phép & ghi công
 
 Dự án phát hành theo **GNU AGPL-3.0-or-later** (xem `LICENSE`). `lib/pdf2zh-core.js` và `public/js/pdf-hard-shield.js` là bản port sang JavaScript từ [PDFMathTranslate](https://github.com/Byaidu/PDFMathTranslate) (c) Byaidu và cộng sự, AGPL-3.0: quy tắc `vflag` (font/ký tự công thức), mã `{vN}`, danh sách lớp bố cục bỏ qua, bảng line-height theo ngôn ngữ, khoá cache. Phần phụ thuộc pdfminer/ONNX (đọc từng glyph, mô hình DocLayout) không port nguyên văn được nên được điều chỉnh. Theo AGPL §13, mã nguồn bản đang chạy có tại liên kết "Source code" trong giao diện.
+
+OCR cục bộ dùng [tesseract.js](https://github.com/naptha/tesseract.js) (Apache-2.0), tải từ CDN khi cần; ảnh không rời trình duyệt.

@@ -1,4 +1,5 @@
 import { localEngine } from './local-engine.js';
+import { localTranscribe } from './local-ocr.js';
 import { hasConfiguredApiKey, ocrFigureWithGemini, ocrPageWithGemini, transcribeMathWithGemini, extractNamesWithGemini } from './gemini-client.js';
 
 const SESSION_TOKEN_KEY = 'ppp_session_token_v1';
@@ -355,7 +356,19 @@ export const api = {
 
   /** Gemini Vision: equation crops -> LaTeX, damaged paragraphs -> text. items: [{ id, kind, imageUrl, hint }] -> [{ n, latex?, text? }] */
   transcribeMath: async (items) => {
-    if (hasConfiguredApiKey()) return transcribeMathWithGemini(items);
+    // No key / quota used up / offline: damaged paragraphs are still read locally (tesseract.js); equations need Gemini
+    const viaLocal = async (err) => {
+      const r = await localTranscribe(items).catch(() => []);
+      if (r.length) return r;
+      throw err;
+    };
+    if (hasConfiguredApiKey()) {
+      try {
+        return await transcribeMathWithGemini(items);
+      } catch (err) {
+        return viaLocal(err);
+      }
+    }
     try {
       const r = await requestJson('/api/ocr-math', {
         method: 'POST',
@@ -365,7 +378,7 @@ export const api = {
     } catch (err) {
       if (err?.status === 401) throw err;
       if (err?.status === 503 || err?.status === 404 || err?.status === 429 || err?.status === 0 || !err?.status) err.noOcr = true;
-      throw err;
+      return viaLocal(err);
     }
   },
 
