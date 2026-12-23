@@ -308,12 +308,15 @@ export function looksShiftGarbled(text) {
   const letters = String(text).replace(/[^A-Za-z]/g, '');
   if (letters.length < 12) return false;
   if (letters.replace(/[^a-z]/g, '').length < 3) return false; // no lower-case at all: a genuine upper-case title
+  let strong = 0;
   let bad = 0;
+  const weak = new Set();
   for (const t of toks) {
     const w = t.replace(/^[^A-Za-z\\]+|[^A-Za-z\\\]]+$/g, '');
-    if (/[A-Za-z][\\[\]^_`][A-Za-z]/.test(w) || /^[A-Z]{4,}$/.test(w) || /^[A-Z]{3,}[\\\]]/.test(w)) bad++;
+    if (/[A-Za-z][\\[\]^_`][A-Za-z]/.test(w) || /^[A-Z]{3,}[\\\]]/.test(w)) { strong++; bad++; }
+    else if (/^[A-Z]{4,}$/.test(w)) { weak.add(w); bad++; } // repeated acronyms (DASS, DASS) count once
   }
-  return bad >= 2 && bad / toks.length >= 0.15;
+  return bad / toks.length >= 0.15 && (strong >= 2 || weak.size >= 3 || (strong >= 1 && weak.size >= 2));
 }
 
 export function repairShiftedCidItems(items) {
