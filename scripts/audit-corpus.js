@@ -4,7 +4,8 @@
 //   node scripts/audit-corpus.js <pdfDir> <outDir> [--jobs=3] [--timeout=300] [--only=regex] [--compare=<previousOutDir>] [--root=<public dir>] [--chrome=path]
 //
 // For every PDF it runs the real extraction (pdf-layout-engine.js in headless Chrome) and writes <outDir>/<name>.json, then
-// prints one line per PDF and a summary. A run can be resumed (finished PDFs are skipped) and compared with an earlier run.
+// prints one line per PDF and a summary. A run can be resumed (finished PDFs are skipped) and compared with an earlier run
+// (--compare reads the per-paper JSON of both folders, so papers that timed out in a parallel run can be re-run alone and copied in).
 // What it measures per paper:
 //   miss      share of the PDF's letters that are in no block (running headers / page numbers count, so it is never 0)
 //   lost      text that lies inside a text block's box but is missing from that block
@@ -177,11 +178,27 @@ function analyse(raw) {
   const errs = rows.filter((r) => r.error), skip = rows.filter((r) => r.skipped);
   console.log(`\nPDFs ${rows.length}: audited ${ok.length}, scanned (no text layer) ${scanned.length}, errors ${errs.length}, skipped ${skip.length}; pages ${sum('numPages')}, blocks ${sum('blocks')}`);
   console.log(`mean miss ${(100 * sum('miss') / Math.max(1, sum('chars'))).toFixed(2)}% | papers with lost text ${ok.filter((r) => r.lostN).length} (${sum('lostN')} items) | papers with suspect dropped text ${ok.filter((r) => r.suspectN).length} (${sum('suspectN')} items) | overlap ${sum('overlap')} | offpage ${sum('offpage')} | inverted ${sum('inverted')} | empty ${sum('empty')} | rescued ${sum('rescued')}`);
-  if (COMPARE && fs.existsSync(path.join(COMPARE, '_summary.json'))) {
-    const prev = new Map(JSON.parse(fs.readFileSync(path.join(COMPARE, '_summary.json'), 'utf8')).map((r) => [r.file, r]));
-    console.log('\n--- compared with ' + COMPARE + ' (only files that changed):');
+  if (COMPARE && fs.existsSync(COMPARE)) {
+    // per-paper JSON of both runs: _summary.json is stale after a resumed run or after timed-out papers were re-run alone and copied in
+    const loadDir = (d) => new Map(fs.readdirSync(d).filter((f) => f.endsWith('.json') && !f.startsWith('_')).map((f) => { const j = JSON.parse(fs.readFileSync(path.join(d, f), 'utf8')); return [j.file || f.replace(/\.json$/, '.pdf'), j]; }));
+    const prev = loadDir(COMPARE), cur = loadDir(OUT_DIR);
+    const fine = (r) => r && !r.error && !r.skipped && r.numPages && !(r.scannedPages >= r.numPages * 0.8);
+    const common = [...cur.keys()].filter((k) => fine(cur.get(k)) && fine(prev.get(k)));
+    const tot = (m, k) => common.reduce((n, key) => n + (m.get(key)[k] || 0), 0);
+    const nPap = (m, k) => common.filter((key) => m.get(key)[k]).length;
+    console.log('\n--- compared with ' + COMPARE + ' on the ' + common.length + ' papers that are fine in both runs:');
+    console.log(''.padEnd(30) + 'before'.padStart(13) + 'now'.padStart(13));
+    const line = (label, a, b) => console.log(label.padEnd(30) + String(a).padStart(13) + String(b).padStart(13));
+    line('pages', tot(prev, 'numPages'), tot(cur, 'numPages'));
+    line('blocks', tot(prev, 'blocks'), tot(cur, 'blocks'));
+    line('mean miss %', (100 * tot(prev, 'miss') / Math.max(1, tot(prev, 'chars'))).toFixed(2), (100 * tot(cur, 'miss') / Math.max(1, tot(cur, 'chars'))).toFixed(2));
+    line('lost items (papers)', tot(prev, 'lostN') + ' (' + nPap(prev, 'lostN') + ')', tot(cur, 'lostN') + ' (' + nPap(cur, 'lostN') + ')');
+    line('suspect items (papers)', tot(prev, 'suspectN') + ' (' + nPap(prev, 'suspectN') + ')', tot(cur, 'suspectN') + ' (' + nPap(cur, 'suspectN') + ')');
+    for (const k of ['overlap', 'inverted', 'offpage', 'empty', 'rescued']) line(k, tot(prev, k), tot(cur, k));
+    line('extract seconds', (tot(prev, 'extractMs') / 1000).toFixed(0), (tot(cur, 'extractMs') / 1000).toFixed(0));
+    console.log('\nchanged papers (only files that changed):');
     let same = 0;
-    for (const r of ok) { const q = prev.get(r.file); if (!q || q.error) continue; const d = ['blocks', 'lostN', 'suspectN', 'overlap', 'offpage', 'inverted', 'empty'].filter((k) => r[k] !== q[k]); if (!d.length && Math.abs(r.missRatio - q.missRatio) < 0.0005) { same++; continue; } console.log(`${r.file.slice(0, 40).padEnd(40)} ` + d.map((k) => `${k} ${q[k]}->${r[k]}`).join('  ') + `  miss ${(q.missRatio * 100).toFixed(1)}->${(r.missRatio * 100).toFixed(1)}`); }
+    for (const k of common) { const r = cur.get(k), q = prev.get(k); const d = ['blocks', 'lostN', 'suspectN', 'overlap', 'offpage', 'inverted', 'empty'].filter((f) => r[f] !== q[f]); if (!d.length && Math.abs(r.missRatio - q.missRatio) < 0.0005) { same++; continue; } console.log(`${k.slice(0, 40).padEnd(40)} ` + d.map((f) => `${f} ${q[f]}->${r[f]}`).join('  ') + `  miss ${(q.missRatio * 100).toFixed(1)}->${(r.missRatio * 100).toFixed(1)}`); }
     console.log(`unchanged: ${same}`);
   }
   process.exit(0);
