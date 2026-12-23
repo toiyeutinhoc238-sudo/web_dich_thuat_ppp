@@ -2385,6 +2385,33 @@ function isClientBlockUnderTranslated(b, options) {
 }
 
 /** Gemini Vision pass: equation pictures -> LaTeX, paragraphs with lost symbols -> text with inline math. Keeps the originals when unavailable. */
+/**
+ * extractPdfWithVisualLayout, but a file pdf.js cannot read (damaged trailer/xref) or finds no text in at all (and that is not a scan)
+ * is rewritten by MuPDF on the server first and read again. The repaired bytes become the document's original (pdfData.pdfBytes).
+ */
+async function extractPdfRepairing(file, onProgress, opts) {
+  const hasText = (d) => (d?.blocks || []).some((b) => (typeof b.source === 'string' ? b.source.trim() : b.source));
+  const viaRepair = async (fallbackErr) => {
+    const fixed = await api.repairPdf(await file.arrayBuffer());
+    if (!fixed) {
+      if (fallbackErr) throw fallbackErr;
+      return null;
+    }
+    const d = await extractPdfWithVisualLayout(new File([fixed], file.name, { type: 'application/pdf' }), onProgress, opts);
+    if (fallbackErr || hasText(d)) return d;
+    return null;
+  };
+  let first;
+  try {
+    first = await extractPdfWithVisualLayout(file, onProgress, opts);
+  } catch (err) {
+    if (err?.code !== 'PDF_INVALID') throw err;
+    return viaRepair(err);
+  }
+  if (hasText(first) || (first.sourceMeta?.scannedRatio || 0) >= 0.5) return first;
+  return (await viaRepair(null)) || first;
+}
+
 async function repairMathBlocks(blocks, onProgress) {
   const needs = (b) => (b.type === 'figure' && b.isMathImage && !b.mathChecked) || (b.type !== 'figure' && b.glyphDamaged && !b.glyphChecked);
   if (!blocks.some(needs)) return blocks;
@@ -2918,7 +2945,7 @@ async function refreshOutdatedPdfExtraction(doc) {
     if (!buf || buf.byteLength === 0) return;
     els.loaderSubtitle.textContent = 'Đang trích xuất lại tài liệu bằng bộ đọc PDF mới nhất...';
     const file = new File([buf], doc.sourceMeta.fileName || 'document.pdf', { type: 'application/pdf' });
-    const pdfData = await extractPdfWithVisualLayout(file, null, await pdfExtractOptions());
+    const pdfData = await extractPdfRepairing(file, null, await pdfExtractOptions());
     const { leanBlocks, assetsMap } = extractAndStripPdfAssets(pdfData.blocks);
     doc.blocks = leanBlocks;
     doc.title = pdfData.title || doc.title;
@@ -3058,7 +3085,7 @@ async function handleFileUpload(file) {
         if (isPdf) {
           try {
             const extractOpts = await pdfExtractOptions();
-            const pdfData = await extractPdfWithVisualLayout(
+            const pdfData = await extractPdfRepairing(
               file,
               (p, total) => {
                 els.loaderSubtitle.textContent = `Đang trích xuất bố cục, hình ảnh & bảng biểu trang ${p}/${total}${extractOpts.layoutProvider ? ' (có AI bố cục)' : ''}...`;

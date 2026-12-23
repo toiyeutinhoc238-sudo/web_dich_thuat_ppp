@@ -254,6 +254,24 @@ export const api = {
   saveOriginalDocx: (docId, arrayBuffer) => savePdfLocal('docx_' + docId, arrayBuffer),
   getOriginalDocx: (docId) => getPdfLocal('docx_' + docId),
 
+  /** Slightly damaged PDF -> clean copy rewritten by MuPDF on the server (ArrayBuffer), or null when not possible (static mode, offline, refused). */
+  repairPdf: async (arrayBuffer) => {
+    if (useLocalFallback) return null;
+    try {
+      const token = getSavedSessionToken();
+      const res = await fetch('/api/repair-pdf', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/pdf', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        body: arrayBuffer
+      });
+      if (!res.ok) return null;
+      return await res.arrayBuffer();
+    } catch {
+      return null;
+    }
+  },
+
   uploadDocumentPdf: async (docId, arrayBuffer) => {
     if (!docId || !arrayBuffer) return { saved: false };
     await savePdfLocal(docId, arrayBuffer);

@@ -904,6 +904,18 @@ async function handleApi(req, res, pathname) {
     return sendJson(res, 200, info);
   }
 
+  // POST /api/repair-pdf -> raw PDF in, MuPDF-rewritten copy out (fixes slightly damaged files that pdf.js cannot read)
+  if (method === 'POST' && pathname === '/api/repair-pdf') {
+    const rl = checkRateLimit('repair-pdf', String(userId), 30, 15 * 60 * 1000);
+    if (!rl.ok) return sendJson(res, 429, { error: 'Bạn sửa PDF quá nhanh. Vui lòng thử lại sau ít phút.', code: 'RATE_LIMITED' });
+    const raw = await readRawBody(req, 13 * 1024 * 1024);
+    const { repairPdf } = require('./lib/pdf-repair');
+    const fixed = await repairPdf(raw);
+    if (!fixed) return sendJson(res, 422, { error: 'Không sửa được file PDF này.', code: 'REPAIR_FAILED' });
+    res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Length': fixed.length, 'Cache-Control': 'no-store' });
+    return res.end(fixed);
+  }
+
   // POST /api/export-pdf-inplace -> True vector in-place PDF export (MuPDF WASM text-only redaction + pdf-lib/fontkit Unicode overlay)
   if (method === 'POST' && pathname === '/api/export-pdf-inplace') {
     const rl = checkRateLimit('export-pdf-inplace', String(userId), 30, 15 * 60 * 1000);

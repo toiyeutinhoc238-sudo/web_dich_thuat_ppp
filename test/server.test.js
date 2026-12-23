@@ -26,7 +26,7 @@ test('unknown API route answers JSON 404', async () => {
 });
 
 test('exports need a login: anonymous callers get 401 JSON, never a file', async () => {
-  for (const [method, p] of [['POST', '/api/export-pdf-inplace'], ['POST', '/api/export']]) {
+  for (const [method, p] of [['POST', '/api/export-pdf-inplace'], ['POST', '/api/export'], ['POST', '/api/repair-pdf']]) {
     const res = await fetch(base + p, { method, headers: { 'Content-Type': 'application/json' }, body: '{}' });
     assert.equal(res.status, 401, p);
     assert.match(res.headers.get('content-type') || '', /json/);
