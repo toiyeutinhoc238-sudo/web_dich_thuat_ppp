@@ -263,7 +263,8 @@ const ALL_NOT = {
   zh: { bad: /(?<![并並非不是])(?:所有|全部|全体|全體)[^。]{0,40}(?:没有|沒有|未|不)/, good: /部分|一些|有些/, say: '"并非所有…都…" or "部分…未…"' },
   hi: { bad: /(?:सभी|सारे)[^।]{0,80}नहीं/, good: /ऐसा नहीं|कुछ/, say: '"कुछ … ने … नहीं …"' },
   tr: { bad: /(?:tamamı|tümü|hepsi|bütün|tüm)[^.]{0,80}?(?:ma|me)(?:mış|miş|dı|di|du|dü|yacak|yecek)/i, good: /değil|bazı|kimi/i, say: '"Bazı … …mamıştır"' },
-  fr: { bad: /\bTous\b[^.]{0,80}?\bn['’](?:ont|a)\b[^.]{0,20}?\bpas\b/i, good: /pas tous/i, say: '"Les … n\'ont pas tous …" or "Certains … n\'ont pas …"' }
+  // any tense; "Tous les patients qui n'ont pas … " is a relative clause, not the negation of "tous"
+  fr: { bad: /\b(?:Tous|Toutes)\b(?:(?!\bqu)[^.]){0,120}?(?:\bne\b|\bn['’])[^.]{0,40}?\bpas\b/i, good: /pas tou(?:s|tes)/i, say: '"Les … ne … pas tous …" or "Certains … ne … pas …"' }
 };
 
 /** Meaning and wording mistakes that real translations made: a negation that now covers everyone, a wrong everyday word. */

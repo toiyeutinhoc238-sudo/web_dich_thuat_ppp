@@ -77,6 +77,10 @@ test('"not all" turned into "none" is reported, a correct wording is not', () =>
   const right = { ko: '모든 참가자가 추적 조사를 완료한 것은 아니다.', hi: 'कुछ प्रतिभागियों ने फॉलो-अप पूरा नहीं किया।', tr: 'Bazı katılımcılar takibi tamamlamamıştır.', fr: "Les participants n'ont pas tous terminé le suivi.", ja: 'すべての参加者が追跡調査を完了したわけではない。', zh: '并非所有参与者都完成了随访。' };
   for (const [lang, text] of Object.entries(wrong)) assert.ok(kinds(src, text, lang).includes('scope'), `${lang}: ${text}`);
   for (const [lang, text] of Object.entries(right)) assert.ok(!kinds(src, text, lang).includes('scope'), `${lang}: ${text}`);
+  // French in the present tense; a relative clause after "tous" is not this mistake
+  assert.ok(kinds('Not all exposed children develop symptoms.', 'Tous les enfants exposés à un air pollué ne développent pas de symptômes.', 'fr').includes('scope'));
+  assert.ok(!kinds('Not all exposed children develop symptoms.', 'Les enfants exposés ne développent pas tous des symptômes.', 'fr').includes('scope'));
+  assert.ok(!kinds('Not all centres agreed. All patients who did not reply were excluded.', "Certains centres ont refusé. Tous les patients qui n'ont pas répondu ont été exclus.", 'fr').includes('scope'));
   // a second sentence saying "some did not" does not repair the first one
   assert.ok(kinds(src, 'सभी प्रतिभागियों ने फॉलो-अप पूरा नहीं किया। कुछ प्रतिभागियों ने प्रक्रिया पूरी नहीं की।', 'hi').includes('scope'));
   assert.ok(!kinds('All participants did not smoke.', '모든 참가자는 흡연하지 않았다.', 'ko').includes('scope'));
