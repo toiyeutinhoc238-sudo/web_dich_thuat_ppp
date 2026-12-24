@@ -15,6 +15,7 @@ import {
 import { translateStandardHeading, translateCellTerm } from './heading-terms.mjs';
 import { polishVietnamese } from './vi-grammar.mjs';
 import { keptByFreeEngine, subjectTerms } from './free-engine-rules.mjs';
+import { isAlreadyInTargetLanguage } from './untranslated.mjs';
 import { protectText, restoreText } from './device-translator.js';
 import {
   isLatexSourceText,
@@ -489,6 +490,7 @@ export const localEngine = {
           const cell = /^(tblcell|figtxt)_/.test(String(b.id)) ? translateCellTerm(b.source, sourceLang, targetLang, domain) : null;
           const known = cell ?? translateStandardHeading(b.source, sourceLang, targetLang, domain);
           if (known !== null) curated.set(idx, known);
+          else if (isAlreadyInTargetLanguage(b.source, targetLang)) curated.set(idx, b.source);
           else if (keep.has(b.id)) kept.add(idx);
           else queue.push({ idx, kind: 'text', block: b, text: normalizeFlowingProse(b.source) });
         }

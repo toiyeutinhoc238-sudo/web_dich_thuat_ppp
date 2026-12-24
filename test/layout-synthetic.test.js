@@ -148,6 +148,51 @@ async function buildAuthorGridPaper() {
   return Buffer.from(await pdf.save());
 }
 
+/** A lettered list: an item that wraps with a hanging indent, items with a title / description / example on their own lines, a stray 1 pt mark. */
+async function buildLetterListPaper() {
+  const { pdf, put, center, bold, reg } = await newPaper();
+  const p1 = pdf.addPage([W, H]);
+  center(p1, 'LETTERLIST PAPER TITLE', 60, 15, bold);
+  for (let i = 0; i < 50; i++) put(p1, sentence(1400 + i), 72, 120 + i * 12, 10);
+  const p2 = pdf.addPage([W, H]);
+  let y = 100;
+  const line = (text, x = 90, size = 11) => { put(p2, text, x, y, size, reg); y += 13.5; };
+  const full = (start, x = 72) => { // a line that reaches the right margin of the body text
+    let t = start;
+    while (reg.widthOfTextAtSize(`${t} more`, 11) < W - 72 - x) t += ' more';
+    return t;
+  };
+  for (let i = 0; i < 6; i++) line(full(`BODY${i} text of the paper`), 72);
+  line('The phrase labels include the following:', 72);
+  line(full('a) Noun Phrase (NP) describes a group of words, for example HANGSTART', 90), 90);
+  line('HANGEND of mine"]', 107);
+  p2.drawText('_ ~ y', { x: 90, y: H - y + 3, size: 1, font: reg });
+  line('b) Verb Phrase (VP)');
+  line('It describes a group of words with a verb and the words that complete it');
+  line('For example: Birds fly high');
+  line('c) ADVP and ADJP');
+  line('Equivalent to adjective phrases and adverb phrases.');
+  line(full('AFTERLIST We observe that these labels are similar to those of other languages'), 72);
+  line('and can be used for Vietnamese as well.', 72);
+  for (let i = 0; i < 6; i++) line(full(`MORE${i} body text`), 72);
+  // a numbered list whose second item enumerates inside its own text: a "3) …" after a full line is no new item
+  line('Our contributions are:', 72);
+  line(full('1) We propose a way of estimating saliency ITEMONE', 90), 90);
+  line('based on human perception ITEMONEEND.', 107);
+  line(full('2) A computation model is proposed ENUMSTART', 90), 90);
+  line(`${full('with properties. 1) It is robust and distinct in both camera views', 107)}.`, 107);
+  line(full('3) Human saliency itself is a useful descriptor for matching', 107), 107);
+  line('and a lower body that differs means another person ENUMEND.', 107);
+  line(full('4) saliency matching and patch matching are integrated', 90), 90);
+  for (let i = 0; i < 8; i++) line(full(`LAST${i} body text`), 72);
+  // a narrow box, far short of the column's edge: its lines wrap there, they are not deliberate breaks
+  y += 30;
+  line('1. Weighing All', 380);
+  line('Child At Once', 394);
+  line('(BOXEND)', 394);
+  return Buffer.from(await pdf.save());
+}
+
 let port = 8900 + Math.floor(Math.random() * 90);
 function auditPdf(buffer) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'layout-syn-'));
@@ -240,4 +285,22 @@ test('layout (synthetic paper): two author columns are read one after the other,
     ['affiliation', 1, 'Harbour City University of Technology'],
     ['affiliation', 1, 'bob@example.org']
   ]);
+});
+
+test('layout (synthetic paper): the lines of a lettered list stay apart, a hanging line stays with its item', { skip: skipAll, timeout: 300000 }, async () => {
+  const { report } = auditPdf(await buildLetterListPaper());
+  const page2 = report.list.filter((b) => b.p === 2).map((b) => b.source);
+  const starts = page2.map((s) => s.slice(0, 12));
+  const at = starts.findIndex((s) => s.startsWith('a) Noun'));
+  assert.ok(at >= 0, starts.join(' | '));
+  assert.match(page2[at], /HANGSTART.*HANGEND of mine"\]$/);
+  assert.deepEqual(starts.slice(at + 1, at + 7), ['b) Verb Phra', 'It describes', 'For example:', 'c) ADVP and ', 'Equivalent t', 'AFTERLIST We']);
+  assert.match(page2[at + 6], /Vietnamese as well\.$/);
+  assert.ok(!page2.some((s) => s.includes('_ ~ y')), 'the 1 pt mark should not be read');
+  const one = page2.findIndex((s) => s.startsWith('1) We propose'));
+  assert.match(page2[one], /ITEMONE.*ITEMONEEND\.$/);
+  // the report cuts a block's text at 200 letters: item 2 is whole when the block after it is item 4
+  assert.match(page2[one + 1], /^2\) A computation.*ENUMSTART.*3\) Human saliency/);
+  assert.match(page2[one + 2], /^4\) saliency/);
+  assert.ok(page2.includes('1. Weighing All Child At Once (BOXEND)'), starts.join(' | '));
 });

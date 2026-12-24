@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { isClientSkippedBlock, isClientBlockUnderTranslated } from '../public/js/untranslated.mjs';
+import { isClientSkippedBlock, isClientBlockUnderTranslated, isAlreadyInTargetLanguage } from '../public/js/untranslated.mjs';
 
 const { isBlockUnderTranslated } = createRequire(import.meta.url)('../lib/translator.js');
 const EN_TO_VI = { sourceLang: 'en', targetLang: 'vi' };
@@ -57,4 +57,37 @@ test('English lines inside a Vietnamese paper are done, not untranslated', () =>
   assert.equal(both(sentence, sentence), true);
   // the other direction is unchanged: English left in an English-to-Vietnamese job is still reported
   assert.equal(flagged('Science and Technology', 'Science and Technology'), true);
+});
+
+test('a passage already written in English stays as printed when translating into English', () => {
+  const VI_TO_EN = { sourceLang: 'vi', targetLang: 'en' };
+  const examples = [
+    'NP He ] [VP reckons ] [NP the current account deficit ] [VP will narrow ] [PP to ] [NP only # 1.8 billion ] [PP in ] [NP September ] .',
+    'This paper presents a method for Vietnamese text chunking with conditional random fields.'
+  ];
+  for (const s of examples) {
+    assert.equal(isAlreadyInTargetLanguage(s, 'en'), true, s);
+    assert.equal(isClientSkippedBlock({ type: 'paragraph', source: s }, 'en'), true, s);
+    assert.equal(isClientBlockUnderTranslated({ type: 'paragraph', source: s, translated: s }, VI_TO_EN), false, s);
+    assert.equal(isBlockUnderTranslated({ type: 'paragraph', source: s }, s, VI_TO_EN), false, s);
+    // only into English: the same lines still go to the translator for a Vietnamese target
+    assert.equal(isAlreadyInTargetLanguage(s, 'vi'), false, s);
+  }
+  const toTranslate = [
+    'Chúng ta có thể thấy các nhãn cụm từ bao gồm the following items and more.', // Vietnamese with a few English words
+    'Die Ergebnisse zeigen, dass in der Studie ein Zusammenhang besteht und was man an ihr ablesen kann.', // German
+    'Les résultats sont présentés dans le tableau, on a un lien entre les deux variables.', // French
+    'Mô tả một cụm động từ',
+    'Verb Phrase and more', // too short to judge: left to the model
+    'Как показано в таблице, the results and the data are similar.',
+    'Die Ergebnisse werden im Buch The Theory of Games and the Economy ausführlich beschrieben und diskutiert.',
+    'Zie ook The History of the Decline and Fall of the Roman Empire voor een uitgebreide bespreking van het onderwerp.'
+  ];
+  for (const s of toTranslate) assert.equal(isAlreadyInTargetLanguage(s, 'en'), false, s);
+  // the server keeps the same rule: an echo of one of these is still reported there as well as in the browser
+  const AUTO = { sourceLang: 'auto', targetLang: 'en' };
+  for (const s of toTranslate.filter((x) => !/[ăâđêôơư]/i.test(x) && !/\p{Script=Cyrillic}/u.test(x))) {
+    assert.equal(isBlockUnderTranslated({ type: 'paragraph', source: s }, s, AUTO), isClientBlockUnderTranslated({ type: 'paragraph', source: s, translated: s }, AUTO), s);
+  }
+  assert.equal(isBlockUnderTranslated({ type: 'paragraph', source: examples[0] }, examples[0], AUTO), false);
 });

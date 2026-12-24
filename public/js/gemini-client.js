@@ -15,6 +15,7 @@ import {
   restoreAcademicPlaceholders
 } from './rosettex-pipeline.js';
 import { checkTranslation, blockingIssues, issueNote, GRAMMAR_FIDELITY, getDomainStyleNote, getSourceLangNote } from './translation-checks.mjs';
+import { isAlreadyInTargetLanguage } from './untranslated.mjs';
 import { DOMAIN_NAMES } from './domains.js';
 import { generateContent, createModelState, modelChain } from './gemini-core.mjs';
 import { translateStandardHeading } from './heading-terms.mjs';
@@ -236,7 +237,8 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
     b.type === 'authors' || b.type === 'pagenote' ||
     (b.type === 'meta' && isPureId(b.source)) ||
     typeof b.source !== 'string' ||
-    !b.source.trim();
+    !b.source.trim() ||
+    isAlreadyInTargetLanguage(b.source, targetLang);
   const translatable = blocks.filter((b) => !isSkipped(b));
   if (translatable.length === 0) return blocks;
 
@@ -401,12 +403,13 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
     const val = translatedMap.get(b.id);
     if (!val) continue;
     const iss = blockingIssues(checkTranslation({ source: b.source, translated: val, type: b.type }, targetLang));
-    if (iss.length) bad.push({ b, count: iss.length, note: issueNote(iss), prev: val });
+    if (iss.length) bad.push({ b, count: iss.length, note: issueNote(iss), prev: val, minor: iss.every((i) => i.kind === 'leftover') });
   }
-  if (bad.length > 0 && bad.length <= 60 && !geminiRunState.quotaHit) {
-    for (const x of bad) translatedMap.delete(x.b.id);
-    await translateChunkList(bad.map((x) => ({ ...x.b, note: x.note })), 20, 6000, true);
-    for (const x of bad) {
+  const redo = bad.length > 60 ? bad.filter((x) => !x.minor) : bad;
+  if (redo.length > 0 && redo.length <= 60 && !geminiRunState.quotaHit) {
+    for (const x of redo) translatedMap.delete(x.b.id);
+    await translateChunkList(redo.map((x) => ({ ...x.b, note: x.note })), 20, 6000, true);
+    for (const x of redo) {
       const nv = translatedMap.get(x.b.id);
       const nc = nv ? blockingIssues(checkTranslation({ source: x.b.source, translated: nv, type: x.b.type }, targetLang)).length : 99;
       if (!nv || nc >= x.count) translatedMap.set(x.b.id, x.prev);

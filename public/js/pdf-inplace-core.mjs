@@ -1040,7 +1040,9 @@ function unifyBodyFontSizes(plans) {
   }
   for (const list of groups.values()) {
     if (list.length < 4) continue;
-    const sizes = list.map((p) => p.fitted.fontSize).sort((a, b) => a - b);
+    // a one-line block is held by its width, so it never pulls the others down: the common size comes from the longer paragraphs
+    const longer = list.filter((p) => p.rawH >= 18);
+    const sizes = (longer.length ? longer : list).map((p) => p.fitted.fontSize).sort((a, b) => a - b);
     const ideal = Math.max(...list.map((p) => p.idealSize));
     const target = Math.min(ideal, sizes[Math.floor((sizes.length - 1) * 0.3)]);
     if (target < ideal * 0.8) continue; // the page is simply crowded: keep the individual fits
@@ -1292,8 +1294,11 @@ async function generateInPlaceTranslatedPdf(originalPdfBytes, doc, options = {})
       const rawH = Math.max(9, (l.hPct / 100) * pageH);
       // a heading's box (or that of a short line such as "Accepted: 7 July 2024") only spans its source text: the
       // translation may run on to the column's right edge (as far as the next block on the same rows)
-      const shortLine = (blk.type === 'paragraph' || blk.type === 'info-bar') && rawText.length <= 90 && l.fsPct > 0 && l.hPct <= l.fsPct * 1.6;
-      if ((blk.type === 'heading' || blk.type === 'section-tag' || shortLine) && !(l.wPct < 74 && Math.abs(l.xPct + l.wPct * 0.5 - 50) <= 6.5)) {
+      const shortLine = (blk.type === 'paragraph' || blk.type === 'info-bar') && rawText.length <= 170 && l.fsPct > 0 && l.hPct <= l.fsPct * 1.6;
+      // a line that starts where other paragraphs start is left-aligned, even when its middle happens to fall near the page's middle
+      const sharesLeftEdge = () => allPageBlocks.some((o) => o !== blk && o.pdfLayout && ['paragraph', 'bullet'].includes(o.type) && Math.abs(o.pdfLayout.xPct - l.xPct) <= 0.6);
+      const looksCentred = l.wPct < 74 && Math.abs(l.xPct + l.wPct * 0.5 - 50) <= 6.5 && !(shortLine && sharesLeftEdge());
+      if ((blk.type === 'heading' || blk.type === 'section-tag' || shortLine) && !looksCentred) {
         let rightPct = 0;
         let nextLeft = Infinity;
         for (const o of allPageBlocks) {
@@ -1342,8 +1347,10 @@ async function generateInPlaceTranslatedPdf(originalPdfBytes, doc, options = {})
       if (srcSize >= 5.5 && srcSize <= 20 && blk.type !== 'title') idealSize = srcSize;
       const srcLh = l.linePct > 0 && srcSize > 0 ? ((l.linePct / 100) * pageH) / srcSize : 0;
 
-      // Clamp idealSize for single-line headings/labels to their original box height so headings never look oversized
-      if (rawH < 18 && blk.type !== 'title') {
+      // Clamp idealSize for single-line headings/labels to their original box height so headings never look oversized.
+      // A one-line paragraph keeps the source's own size: clamped, the lines of a list came out smaller than the text around them
+      const keepsSrcSize = srcSize > 0 && idealSize === srcSize && ['paragraph', 'bullet', 'note-line'].includes(blk.type);
+      if (rawH < 18 && blk.type !== 'title' && !keepsSrcSize) {
         idealSize = Math.min(idealSize, Math.max(7.2, rawH * 0.78));
       }
 

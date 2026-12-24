@@ -10,6 +10,7 @@ import { detectLanguageFromBlocks } from './lang-detect.js';
 import { EN_VI_TERM_FIXES } from './academic-terms.mjs';
 import { polishVietnamese } from './vi-grammar.mjs';
 import { keptByFreeEngine, subjectTerms } from './free-engine-rules.mjs';
+import { isAlreadyInTargetLanguage } from './untranslated.mjs';
 
 const SKIP_TYPES = new Set(['math', 'figure', 'table', 'masthead', 'authors', 'pagenote']);
 const bcp = (l) => (l === 'zh-TW' ? 'zh-Hant' : String(l || ''));
@@ -205,6 +206,10 @@ export async function translateBlocksOnDevice(blocks, { sourceLang = 'auto', tar
   const results = new Map(); // what the engine translated
   const curated = new Map(); // standard headings and cells: written from the lists, as good as a model's
   const open = todo.filter((b) => {
+    if (isAlreadyInTargetLanguage(b.source, targetLang)) {
+      curated.set(b.id, b.source);
+      return false;
+    }
     const cell = /^(tblcell|figtxt)_/.test(String(b.id)) ? translateCellTerm(b.source, sl, targetLang, domain) : null;
     const known = cell ?? translateStandardHeading(b.source, sl, targetLang, domain);
     if (known === null) return true;

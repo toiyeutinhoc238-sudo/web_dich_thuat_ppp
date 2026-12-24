@@ -76,6 +76,50 @@ function numberTokens(text) {
   return (t.match(/\d+(?:[.,]\d{1,3}|\s\d{3}(?!\d))*(?:[.,]\d+)?/g) || []).map((n) => n.replace(/[.,\s]/g, ''));
 }
 
+// languages written in their own letters: any of those left in a translation into another language is a word not translated
+const SOURCE_SCRIPTS = [
+  { re: /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+/gu, targets: /^(zh|ja)/ },
+  { re: /\p{Script=Hangul}+/gu, targets: /^ko/ },
+  { re: /\p{Script=Cyrillic}+/gu, targets: /^(ru|uk|bg|sr|mk|be|kk|ky|mn|tg)/ },
+  { re: /\p{Script=Thai}+/gu, targets: /^th/ },
+  { re: /\p{Script=Arabic}+/gu, targets: /^(ar|fa|ur|ps|sd|ckb|ug)/ },
+  { re: /\p{Script=Devanagari}+/gu, targets: /^(hi|mr|ne|sa|mai)/ }
+];
+const VI_LETTER = new RegExp(VI_DIAC_G.source, 'i');
+// a quoted, bracketed or italic passage: deliberate when it is mostly the source language (an example, the original of a term)
+const SET_ASIDE = /"[^"\n]{1,300}"|“[^”]{1,300}”|‘[^’\n]{1,300}’|«[^»]{1,300}»|「[^」]{1,300}」|\([^()]{1,300}\)|（[^（）]{1,300}）|\[[^[\]]{1,300}\]|\*[^*\n]{1,300}\*/g;
+
+/**
+ * Single words of the source language left inside an otherwise translated sentence ("a good friend of tôi"). Personal and
+ * place names (capitalised) are not counted, nor are whole examples quoted in the source language.
+ */
+export function leftoverSourceWords(source, translated, targetLang) {
+  const tl = String(targetLang || '').split('-')[0];
+  const src = String(source || '').normalize('NFC');
+  const dst = String(translated || '').normalize('NFC').replace(PLACEHOLDER, ' ').replace(/\$[^$\n]*\$/g, ' ');
+  if (!tl || !src || !dst) return [];
+  const isSourceWord = [];
+  if (tl !== 'vi' && VI_LETTER.test(src)) {
+    const words = new Set((src.toLowerCase().match(/\p{L}+/gu) || []).filter((w) => w.length >= 2 && VI_LETTER.test(w)));
+    // lower-case only: "Nguyễn", "Hà Nội" are names and keep their marks
+    isSourceWord.push({ find: (t) => (t.match(/(?<![\p{L}\p{M}])\p{Ll}{2,}(?![\p{L}\p{M}])/gu) || []).filter((w) => words.has(w)), mostly: (w) => VI_LETTER.test(w) });
+  }
+  for (const { re, targets } of SOURCE_SCRIPTS) {
+    if (targets.test(tl) || (src.match(re) || []).join('').length < 4) continue;
+    const one = new RegExp(re.source, 'u');
+    isSourceWord.push({ find: (t) => t.match(re) || [], mostly: (w) => one.test(w) });
+  }
+  const found = new Set();
+  for (const { find, mostly } of isSourceWord) {
+    const text = dst.replace(SET_ASIDE, (span) => {
+      const words = span.match(/[\p{L}\p{M}]+/gu) || [];
+      return words.length && words.filter(mostly).length / words.length >= 0.5 ? ' ' : span;
+    });
+    for (const w of find(text)) found.add(w);
+  }
+  return [...found].slice(0, 6);
+}
+
 /** Returns [{kind, level:'error'|'warning', msg}] */
 export function checkTranslation({ source, translated, type }, targetLang) {
   const issues = [];
@@ -129,6 +173,13 @@ export function checkTranslation({ source, translated, type }, targetLang) {
     const dl = letters(cleanDst) || 1;
     if (viCount(cleanSrc) / sl > 0.03 && viCount(cleanDst) >= 6 && viCount(cleanDst) / dl > 0.05) {
       issues.push({ kind: 'untranslated', level: 'error', msg: 'part of the text is still in Vietnamese: translate every sentence into the target language (only personal names may keep their diacritics)' });
+    }
+  }
+  // 6. A stray source word left inside the sentence
+  if (!type || !/reference/i.test(type)) {
+    const left = leftoverSourceWords(cleanSrc, cleanDst, targetLang);
+    if (left.length) {
+      issues.push({ kind: 'leftover', level: 'error', msg: `these source-language words are still in the translation: ${left.map((w) => `"${w}"`).join(', ')}. Translate them (keep a word only if it is a name, or a quoted example that the source presents as such)` });
     }
   }
   issues.push(...checkGrammar(src, dst, targetLang));

@@ -2702,9 +2702,10 @@ async function translateOnDeviceOnly(blocks, options, tmHits, onProgress) {
   });
   const byId = new Map(done.map((b) => [b.id, b]));
   const out = blocks.map((b) => {
-    if (tmHits.has(b.id)) return { ...b, translated: tmHits.get(b.id), edited: false, translatedBy: undefined, kept: undefined };
     const t = byId.get(b.id) || b;
-    return isClientSkippedBlock(t) ? { ...t, translated: t.source } : t;
+    if (isClientSkippedBlock(t, options.targetLang)) return { ...t, translated: t.source };
+    if (tmHits.has(b.id)) return { ...b, translated: tmHits.get(b.id), edited: false, translatedBy: undefined, kept: undefined };
+    return t;
   });
   return translateTablesOnDevice(out, deviceOptions);
 }
@@ -2732,14 +2733,17 @@ async function translateBlocksCore(blocks, options, onProgress = null) {
 
   // If 100% of translatable prose blocks hit Translation Memory (and no OCR/beforeTranslate hook), skip consuming cloud quota!
   const needsRemoteProse = blocks.some(
-    (b) => !isClientSkippedBlock(b) && typeof b.source === 'string' && b.source.trim() && !tmHits.has(b.id)
+    (b) => !isClientSkippedBlock(b, options.targetLang) && typeof b.source === 'string' && b.source.trim() && !tmHits.has(b.id)
   );
   const needsRemoteMedia = blocks.some(
     (b) => b.type === 'table' || (b.type === 'figure' && (b.mathTex || b.figTexts || !b.figOcr))
   );
   if (tmHitCount > 0 && !needsRemoteProse && !needsRemoteMedia && !options.beforeTranslate) {
     if (onProgress) onProgress(1, 1, blocks.length, blocks.length, `Khớp Bộ nhớ dịch (TM) 100% (${tmHitCount} đoạn · 0ms, 0 tốn lượt dịch)!`);
-    return blocks.map((b) => (tmHits.has(b.id) ? { ...b, translated: tmHits.get(b.id), edited: false, translatedBy: undefined } : b));
+    return blocks.map((b) => {
+      if (isClientSkippedBlock(b, options.targetLang)) return { ...b, translated: b.source };
+      return tmHits.has(b.id) ? { ...b, translated: tmHits.get(b.id), edited: false, translatedBy: undefined } : b;
+    });
   }
 
   // Daily limit per account (5 translation runs/day): consumed once per translation job; throws a clear 429 message when exhausted
@@ -2784,7 +2788,7 @@ async function translateBlocksCore(blocks, options, onProgress = null) {
   for (let idx = 0; idx < workingBlocks.length; idx++) {
     const b = workingBlocks[idx];
     if (b._tmHit) continue;
-    const len = typeof b.source === 'string' && !isClientSkippedBlock(b) ? b.source.length : 60;
+    const len = typeof b.source === 'string' && !isClientSkippedBlock(b, options.targetLang) ? b.source.length : 60;
     if (cur.length > 0 && (cur.length >= MAX_BLOCKS_PER_REQ || curChars + len > MAX_CHARS_PER_REQ)) {
       chunks.push(cur);
       cur = [];
@@ -2878,7 +2882,7 @@ async function translateBlocksCore(blocks, options, onProgress = null) {
       for (let j = 0; j < items.length; j++) {
         const origIdx = items[j].idx;
         const tb = resolvedSlice[j] || items[j].block;
-        workingBlocks[origIdx] = isClientSkippedBlock(tb) ? { ...tb, translated: tb.source } : tb;
+        workingBlocks[origIdx] = isClientSkippedBlock(tb, apiOptions.targetLang) ? { ...tb, translated: tb.source } : tb;
       }
 
       completedChunks += 1;
@@ -2909,7 +2913,7 @@ async function translateBlocksCore(blocks, options, onProgress = null) {
   if (fatalError) throw fatalError;
 
   const out = workingBlocks.map(({ _tmHit, ...b }) =>
-    isClientSkippedBlock(b) ? { ...b, translated: b.source } : b
+    isClientSkippedBlock(b, apiOptions.targetLang) ? { ...b, translated: b.source } : b
   );
 
   // If user clicked Cancel, return partial progress cleanly so nothing completed so far is lost!

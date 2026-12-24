@@ -3,8 +3,9 @@
  * finishing step and the completion report. Every false alarm here costs a paid request, so names, web addresses, citation
  * groups and kept terms must not count.
  */
-export function isClientSkippedBlock(b) {
+export function isClientSkippedBlock(b, targetLang = '') {
   if (!b) return true;
+  if (targetLang && isAlreadyInTargetLanguage(b.source, targetLang)) return true;
   if (
     b.type === 'math' ||
     b.type === 'figure' ||
@@ -72,9 +73,33 @@ export function hasNoSourceLetters(text, sourceLang) {
   return Boolean(own) && !own.test(String(text || '').normalize('NFC'));
 }
 
+// words English uses all the time and the other Latin-script languages of papers do not (strong), and ones they may share (weak)
+const EN_STRONG = new Set('the and are with that which from this these their were only between would should'.split(' '));
+const EN_WEAK = new Set('of is to in for by as on an be it we our not or may was than such each both will can have has been'.split(' '));
+// everyday words of other Latin-script languages: two of them and the passage is not English, whatever title it quotes
+const FOREIGN_WORDS = new Set('der die das und ist nicht mit von dem ein eine wird sind le la les est une dans pour avec que qui sur du au el los las del por para una os uma não com il che della sono de het een van niet voor dat'.split(' '));
+const NOT_LATIN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Cyrillic}\p{Script=Thai}\p{Script=Arabic}\p{Script=Devanagari}]/u;
+
+/**
+ * A passage already written in English (an example or abstract inside a Vietnamese paper) is left as printed: asked to
+ * "translate" it into English, a model rewrites the author's own words and the export loses their colours.
+ */
+export function isAlreadyInTargetLanguage(text, targetLang) {
+  if (String(targetLang || '').split('-')[0] !== 'en') return false;
+  const s = String(text || '').normalize('NFC');
+  if (OWN_LETTERS.vi.test(s) || NOT_LATIN.test(s)) return false;
+  const words = s.toLowerCase().match(/\p{L}+(?:['’]\p{L}+)?/gu) || [];
+  if (words.length < 5 || new Set(words.filter((w) => FOREIGN_WORDS.has(w))).size >= 2) return false;
+  // English prose is full of function words; a foreign sentence that only quotes an English title is not
+  if (words.filter((w) => EN_STRONG.has(w) || EN_WEAK.has(w)).length < words.length * 0.15) return false;
+  const strong = new Set(words.filter((w) => EN_STRONG.has(w)));
+  const weak = new Set(words.filter((w) => EN_WEAK.has(w)));
+  return (strong.has('the') && strong.size + weak.size >= 2) || strong.size >= 2 || (strong.size === 1 && weak.size >= 2);
+}
+
 export function isClientBlockUnderTranslated(b, options) {
-  if (isClientSkippedBlock(b)) return false;
   const targetLang = options?.targetLang || 'vi';
+  if (isClientSkippedBlock(b, targetLang)) return false;
   const sourceLang = options?.sourceLang || 'auto';
   if (sourceLang !== 'auto' && sourceLang === targetLang) return false;
 

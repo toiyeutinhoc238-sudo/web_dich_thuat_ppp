@@ -1564,6 +1564,12 @@ function mapToSafeFontFamily(realName, styleFamily = '') {
 const BULLET_GLYPH_RE = /^[•●▪▫◦‣⁃■□▸▹►◆◇➢➤➔»¾]$/;
 const BULLET_LINE_RE = /^([•●▪▫◦‣⁃■□▸▹►◆◇➢➤➔»¾]\s*|[-–—*]\s+|[-–—](?=[A-ZÀ-Ỹ][a-zà-ỹ])|\([a-z0-9]+\)\s+)/;
 const NUMBERED_STEP_RE = /^\d{1,2}\.\s+[A-ZÀ-Ỹ]/;
+// "a) …", "(b) …", "iv) …", "2) …": the items of a lettered or numbered list
+const LIST_MARK_RE = /^\(?(?:[A-Za-zđĐ]|i{1,3}|iv|vi{1,3}|ix|\d{1,2})\)(?:\s+\S|\p{Lu})/u;
+// the first item of a sequence: it may open a list after any sentence, a later one only inside a list or after a ":"
+const FIRST_MARK_RE = /^\(?(?:1|a|A|i|I)\)/;
+// a line that plainly runs on into the next one (a connector at its end)
+const RUNS_ON_RE = /(?:[,\-–(\[]|(?:^|\s)(?:and|or|of|the|to|in|with|for|by|và|hoặc|hay|của|là|trong|với|cho))$/i;
 const REF_TAG_ONLY_RE = /^(?:\[\d{1,3}\]\.?|\d{1,3}\.)$/;
 const REF_HEADING_RE = /^(\d+(\.\d+)*\.?\s*)?(References|Bibliography|Works\s+Cited|Reference\s+List|Tài\s+liệu\s+tham\s+khảo|参\s*考\s*文\s*献)\s*[:：]?\s*$/i;
 const ENDNOTES_HEADING_RE = /^(Endnotes|Notes|Footnotes|Appendix|Appendices|Phụ\s+lục|Chú\s+thích)\b/i;
@@ -1800,6 +1806,14 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     }
   }
 
+  // Invisible junk (a 1 pt run of stray marks left behind by a word processor) is far smaller than the page's usual type: nobody
+  // reads it, and it would cut a list in two. Measured against the page, because some papers are set entirely in 4 pt.
+  const typeHeights = (textContent.items || [])
+    .filter((it) => it.str && it.str.trim())
+    .map((it) => { const t = window.pdfjsLib.Util.transform(viewport.transform, it.transform); return Math.hypot(t[2], t[3]); })
+    .sort((a, b) => a - b);
+  const junkHeight = Math.min(viewport.scale * 2.6, (typeHeights[Math.floor(typeHeights.length / 2)] || 0) * 0.3);
+
   // Extract raw text spans, excluding spans inside embedded raster images/logos and rotated Y-axis chart labels
   const rawItems = [];
   for (const item of textContent.items || []) {
@@ -1808,6 +1822,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     // Skip vertically rotated text (e.g., 90° Y-axis plot labels "Intensity (a. u.)" / margin watermarks):
     // keeping them inside the cropped vector/raster figure prevents them from producing bogus horizontal boxes across plots!
     if (Math.abs(tx[1]) > Math.abs(tx[0]) * 0.45) continue;
+    // a real font with a tiny nominal size (some Type3 fonts) still has normal glyph widths
+    if (Math.hypot(tx[2], tx[3]) < junkHeight && (item.width || 0) < item.str.length * 2) continue;
     const fontSize = Math.max(7, Math.hypot(tx[0], tx[1]));
     const width = Math.max(2, (item.width || 0) * viewport.scale);
     const height = Math.max(fontSize * 1.18, (item.height || 0) * viewport.scale);
@@ -2242,6 +2258,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     ln.isBold = ln.boldChars / Math.max(1, ln.totalChars) > 0.55;
     ln.isItalic = ln.italicChars / Math.max(1, ln.totalChars) > 0.58;
     ln.isBulletStart = BULLET_LINE_RE.test(ln.text);
+    ln.listMark = ln.isBulletStart || LIST_MARK_RE.test(ln.text) || NUMBERED_STEP_RE.test(ln.text);
     ln.hasLeftBorder = hasVerticalBorderBetween(pagePixels, pageW, pageH, ln.x - 18, ln.x - 1, ln.y, ln.bottom);
     ln.hasRightBorder = hasVerticalBorderBetween(pagePixels, pageW, pageH, ln.right + 1, ln.right + 28, ln.y, ln.bottom);
     ln.isTableCellLine = ln.hasLeftBorder || ln.hasRightBorder;
@@ -4039,7 +4056,19 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       // Keep same-baseline horizontal info triplets separated (ACCEPTED / PUBLISHED / DOI)
       const sameBaselineSideBySide = Math.abs(ln.y - prev.y) < prev.fontSize * 0.5 && ln.x > prev.right + 12;
 
-      const startsNewBullet = ln.isBulletStart || NUMBERED_STEP_RE.test(ln.text);
+      // "b) …" opens its own item after a line that stops short, or in the marker column of a list (or after its ":").
+      // An enumeration inside running text (a "3) …" after a full justified line) stays with its paragraph.
+      const listColRight = prev.colIndex >= 0 && prev.bandColInfo?.gutters?.length && prev.colIndex < prev.bandColInfo.gutters.length
+        ? prev.bandColInfo.gutters[prev.colIndex] - 6
+        : pageBodyRight;
+      const startsListItem =
+        ln.listMark &&
+        !ln.isBulletStart &&
+        ((prev.lastLineRight || prev.right) < listColRight - prev.fontSize * 3 ||
+          (prev.listX !== undefined
+            ? ln.x <= prev.listX + prev.fontSize * 0.6 && !RUNS_ON_RE.test(prev.text)
+            : /[:;]["”’')\]]*$/.test(prev.text) || (FIRST_MARK_RE.test(ln.text) && /[.!?…]["”’')\]]*$/.test(prev.text))));
+      const startsNewBullet = ln.isBulletStart || NUMBERED_STEP_RE.test(ln.text) || startsListItem;
       const prevIsNumberedStep = NUMBERED_STEP_RE.test(prev.text);
       const prevBodyLeft = prev.bodyLeftX ?? prev.x;
       const isTrulyCenteredShortLine =
@@ -4057,8 +4086,10 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         ln.x >= Math.min(prev.firstLineX, prevBodyLeft) - Math.max(4, prev.fontSize * 3.2) &&
         ln.x - prev.firstLineX <= prev.fontSize * 4.8;
 
+      // an item of the list, also one numbered "4. …" that goes on in lower case: its hanging lines belong to it
+      const prevIsListItem = prev.listX !== undefined && (prev.listMark || /^\d{1,2}\.\s/.test(prev.text));
       const isHangingStepCont =
-        (prevIsNumberedStep || prev.isBulletStart) &&
+        (prevIsNumberedStep || prev.isBulletStart || prevIsListItem) &&
         !startsNewBullet &&
         ln.x > prev.firstLineX &&
         ln.x - prev.firstLineX <= prev.fontSize * 4.2;
@@ -4083,6 +4114,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       const startsNewIndentedParagraph =
         !prev.isBulletStart &&
         !prevIsNumberedStep &&
+        !(prevIsListItem && isHangingStepCont) &&
         !isHangingHeadingCont &&
         !isHangingAffilCont &&
         !isUrlWrapCont &&
@@ -4106,6 +4138,25 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         (prev.lastLineRight || prev.right) < colRightEdge - shortLineSlack &&
         /[.?!]["”’)\]]*$/.test(prev.text) &&
         /^[A-ZÀ-Ỹ0-9"“(\[]/.test(ln.text);
+
+      // Inside a list ("a) …" and the lines under it) a line that stops short although the next word would have fitted is a
+      // deliberate break: title, description, example and the paragraph after the list each keep their own lines
+      const nextWordW = ((ln.text.match(/^\S+/) || [''])[0].length + 1) * (ln.width / Math.max(1, ln.totalChars));
+      let listBreak =
+        prev.listX !== undefined &&
+        (prev.listMark || prev.lineCount <= 2) &&
+        !RUNS_ON_RE.test(prev.text) &&
+        /^[\p{Lu}\p{Lt}0-9"“(\[]/u.test(ln.text) &&
+        (prev.lastLineRight || prev.right) + nextWordW < colRightEdge - prev.fontSize * 0.5;
+      // In a table cell, a figure or a sidebar the text wraps far short of the column's edge: what counts there is how wide the
+      // lines at this indent really get. A line that falls back left of the list starts a new paragraph either way.
+      if (listBreak && ln.x >= prev.listX - prev.fontSize * 0.6) {
+        let wrapRight = 0;
+        for (const o of proseLines) {
+          if (o.right > wrapRight && o.x >= prev.listX - prev.fontSize * 0.6 && o.x <= prev.listX + prev.fontSize * 4.5 && Math.abs(o.y - ln.y) < prev.fontSize * 30 && Math.abs(o.fontSize - prev.fontSize) <= prev.fontSize * 0.15) wrapRight = o.right;
+        }
+        listBreak = (prev.lastLineRight || prev.right) + nextWordW < wrapRight - prev.fontSize * 0.5;
+      }
 
       const verticalGap = ln.y - prev.bottom;
       const prevIsCentredLine =
@@ -4180,6 +4231,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         !startsNewBullet &&
         !startsNewIndentedParagraph &&
         !prevEndedParagraphShort &&
+        !listBreak &&
         !prevEndedSemicolonItem &&
         !centredLinesApart &&
         !isMetaBoundary &&
@@ -4289,8 +4341,16 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       candidate.isItalic = candidate.italicChars / Math.max(1, candidate.totalChars) > 0.65;
       candidate.lineCount++;
     } else {
+      // the left edge of the list this block belongs to (an item, or a line written under an item)
+      const before = grouped[grouped.length - 1];
+      const listX = ln.listMark && !ln.isBold
+        ? ln.x
+        : before && before.listX !== undefined && !ln.isBold && before.zone === ln.zone && ln.x >= before.listX - ln.fontSize * 0.6 && ln.x <= before.listX + ln.fontSize * 4.5
+          ? before.listX
+          : undefined;
       grouped.push({
         ...ln,
+        listX,
         firstLineX: ln.x,
         bodyLeftX: ln.x,
         lastLineRight: ln.right,
