@@ -993,6 +993,52 @@ function detectShadedTableRegions(pagePixels, canvasW, canvasH, lines) {
 }
 
 /**
+ * A narrow margin column beside the article on the first page (MDPI "Citation / Received / Copyright", Cambridge
+ * "Cite this article / Keywords", Frontiers "Edited by"). Without its own column its lines are read between the article's
+ * lines and joined to them, so sentences arrive cut in pieces. Returns the gutter { x, xMin, xMax, yStart, yEnd } or null.
+ */
+function detectMarginSidebar(rawItems, pageW, pageH) {
+  const body = rawItems.filter((it) => it.str.trim() && it.y > pageH * 0.03 && it.bottom < pageH * 0.97);
+  // the article's own left margin: where many lines start, between a fifth and 42% of the page
+  const starts = new Map();
+  for (const it of body) {
+    if (it.x > pageW * 0.22 && it.x < pageW * 0.42) starts.set(Math.round(it.x), (starts.get(Math.round(it.x)) || 0) + 1);
+  }
+  let margin = 0;
+  let votes = 0;
+  for (const x of starts.keys()) {
+    const n = (starts.get(x - 1) || 0) + starts.get(x) + (starts.get(x + 1) || 0);
+    if (n > votes || (n === votes && x < margin)) { votes = n; margin = x; }
+  }
+  if (votes < 8) return null;
+  const lineCount = (list) => new Set(list.map((it) => Math.round(it.y / 5))).size;
+  const crossing = body.filter((it) => it.x < margin - 6 && it.right > margin - 1);
+  const side = body.filter((it) => it.x < pageW * 0.2 && it.right <= margin - 4);
+  if (lineCount(side) < 8) return null;
+  // the region runs from under the last full-width line above the sidebar (title, authors) to the next one below it
+  const ys = side.map((it) => it.y).sort((a, b) => a - b);
+  const mid = ys[ys.length >> 1];
+  let yStart = Math.max(0, ...crossing.filter((it) => it.y < mid).map((it) => it.bottom));
+  // a header line that runs on below the last full-width one (a second line of authors) belongs to the header
+  const last = crossing.find((it) => it.bottom === yStart);
+  if (last) {
+    const h0 = last.bottom - last.y;
+    for (const it of side.filter((s) => s.y >= last.y && s.y < mid).sort((a, b) => a.y - b.y)) {
+      if (it.y - yStart < h0 * 0.6 && Math.abs(it.bottom - it.y - h0) < h0 * 0.12) yStart = Math.max(yStart, it.bottom);
+    }
+  }
+  const yEnd = Math.min(pageH, ...crossing.filter((it) => it.y >= mid).map((it) => it.y));
+  const inside = side.filter((it) => it.y >= yStart - 1 && it.bottom <= yEnd + 1);
+  const beside = body.filter((it) => it.x >= margin - 2 && it.y >= yStart - 1 && it.bottom <= yEnd + 1);
+  if (lineCount(inside) < 8 || lineCount(beside) < 12) return null;
+  if (Math.max(...inside.map((it) => it.bottom)) - Math.min(...inside.map((it) => it.y)) < pageH * 0.15) return null;
+  const sideRight = Math.max(...inside.map((it) => it.right));
+  // the article column must be the wide one (two equal columns are handled elsewhere)
+  if (Math.max(...beside.map((it) => it.right)) - margin < pageW * 0.45) return null;
+  return { x: (sideRight + margin) / 2, xMin: sideRight, xMax: margin, yStart, yEnd };
+}
+
+/**
  * Pre-Step-1 vertically-scoped raw white-gutter detector:
  * Scans raw PDF text items row-by-row BEFORE horizontal line assembly to find
  * vertical white-space channels `{ x, yStart, yEnd }` separating 2, 3, 4, 5, or 6+ columns
@@ -1865,6 +1911,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
   // Pre-scan vertically-scoped white-space channels across arbitrary N columns so Step 1 NEVER merges text across ANY column gutter!
   // Uses exact [xMin, xMax] interval (including the flush-left edge `xMax` of the next column!) so even the longest line of a ragged-right column is 100% blocked!
   const preLineGutters = detectPreLineGutters(rawItems, pageW, pageH);
+  const marginSidebar = pageNum === 1 ? detectMarginSidebar(rawItems, pageW, pageH) : null;
+  if (marginSidebar) preLineGutters.push(marginSidebar);
   const spansCrossAnyGutter = (leftBox, rightBox, horizGap, minFs) => {
     const cy = ((leftBox.y + leftBox.bottom) + (rightBox.y + rightBox.bottom)) * 0.25;
     if (
@@ -3367,6 +3415,23 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     }
   }
 
+  // the first-page margin column found before line assembly: read it as its own column, apart from the article
+  // a two-column body to the right of the margin column (three columns in all) is left to the column detection
+  const bodyGutter = marginSidebar && verticalSlices.some((s) => (s.colInfo.gutters || []).some((g) => g > marginSidebar.xMax + pageW * 0.1));
+  if (marginSidebar && !isTocPage && !bodyGutter && !verticalSlices.some((s) => s.colInfo.isSidebarSlice)) {
+    const { x: gx, yStart, yEnd } = marginSidebar;
+    const oneCol = { colCount: 1, isTwoCol: false, gutters: [], colWidthsPct: [100] };
+    const leftPct = Math.max(12, Math.round((gx / pageW) * 100));
+    verticalSlices.length = 0;
+    if (yStart > 0) verticalSlices.push({ y: 0, bottom: yStart - 1, colInfo: oneCol });
+    verticalSlices.push({
+      y: yStart,
+      bottom: yEnd,
+      colInfo: { colCount: 2, isTwoCol: true, gutters: [gx], colWidthsPct: [leftPct, 100 - leftPct], maxSingleColW: pageW * 0.8, isSidebarSlice: true, isMarginSidebar: true }
+    });
+    if (yEnd < pageH) verticalSlices.push({ y: yEnd + 1, bottom: pageH, colInfo: oneCol });
+  }
+
   // General language-agnostic gutter-shift splitter: if a single tall slice switches column layout midway
   // (e.g. asymmetric 30/70 upper band directly above symmetric 50/50 body without a wide figure between them),
   // split it at the vertical boundary so each regime keeps its exact gutter & column widths!
@@ -3819,7 +3884,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       pageNum === 1 &&
       ln.y > pageH * 0.885 &&
       ln.fontSize < 16 &&
-      (isRealCopyrightOrPublisher || (copyrightLines.length > 0 && ln.x >= copyrightLines[0].x - 10 && ln.y >= copyrightLines[copyrightLines.length - 1].y - 4))
+      (isRealCopyrightOrPublisher || (copyrightLines.length > 0 && ln.zone === copyrightLines[0].zone && ln.x >= copyrightLines[0].x - 10 && ln.y >= copyrightLines[copyrightLines.length - 1].y - 4))
     ) {
       // Strip Springer's technical "Vol.:(0123456789)" placeholder stamp if it stands alone
       if (!/^Vol\.?\s*:\s*\(0123456789\)$/i.test(ln.text.trim())) {
@@ -3932,7 +3997,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         // affiliation lines that start with a letter marker (ᵃ / a, ᵇ / b ...) each open their own affiliation
         (isPageOne && ln.y < pageH * 0.46 && /^[a-d\u1D43\u1D47\u1D9C\u1D48](?=[A-Z])/.test(ln.text)) ||
         // the keyword / article-history list of the ARTICLE INFO sidebar: one entry per line
-        (ln.bandColInfo?.maxSingleColW && ln.colIndex === 0 && prev.bandColInfo?.maxSingleColW && prev.colIndex === 0 && ln.text.length < 48 && !/[.:]$/.test(prev.text) === true && /^[A-ZÀ-Ỹ]/.test(ln.text)) ||
+        (ln.bandColInfo?.maxSingleColW && !ln.bandColInfo.isMarginSidebar && ln.colIndex === 0 && prev.bandColInfo?.maxSingleColW && prev.colIndex === 0 && ln.text.length < 48 && !/[.:]$/.test(prev.text) === true && /^[A-ZÀ-Ỹ]/.test(ln.text)) ||
         (ln.bandColInfo?.maxSingleColW && ln.colIndex === 0 && /^(Keywords?|Article history|Received|Accepted|Available online|Revised)\b/i.test(ln.text)) ||
         (prev.isItalic && /^\d+\s*[A-Z]/.test(prev.text) && ln.isItalic && /^\d+\s*[A-Z]/.test(ln.text));
 
@@ -4868,7 +4933,7 @@ function friendlyPdfError(err) {
   throw err;
 }
 
-export const EXTRACT_VERSION = 60;
+export const EXTRACT_VERSION = 61;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();
