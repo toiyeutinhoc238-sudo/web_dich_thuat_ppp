@@ -21,6 +21,7 @@ const {
   takeTranslationRun,
   hasTranslationRun,
   takeOcrQuota,
+  chargeDailyUsage,
   readWorkspace,
   readStore,
   getDocument,
@@ -52,6 +53,7 @@ let sourceDownloads = 0;
 let pdfDownloads = 0;
 const { translateBlocks, extractNames, generateAcademicSummary, explainAcademicTerm, answerPaperQuestion, ocrFigureImage, ocrPageImage, transcribeMathImages, isServerQuotaBlocked } = require('./lib/translator');
 const { checkAcademicGrammar } = require('./lib/grammar-vale');
+const { LIMITS } = require('./lib/limits');
 
 // The one and only administrator account (override with ADMIN_EMAIL; matched against the Google-verified e-mail)
 const ADMIN_EMAIL = String(process.env.ADMIN_EMAIL || 'phanphiphu04@gmail.com').trim().toLowerCase();
@@ -87,10 +89,13 @@ const MIME_TYPES = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
-  '.ico': 'image/x-icon'
+  '.ico': 'image/x-icon',
+  '.ttf': 'font/ttf'
 };
 
-const COMPRESSIBLE_EXTS = new Set(['.html', '.css', '.js', '.mjs', '.json', '.webmanifest', '.svg']);
+const COMPRESSIBLE_EXTS = new Set(['.html', '.css', '.js', '.mjs', '.json', '.webmanifest', '.svg', '.ttf']);
+// The PDF export fonts live in lib/fonts (the server export reads them from disk); the browser export downloads them from here
+const EXPORT_FONT_ROUTE = /^\/assets\/fonts\/([A-Za-z]+(?:-[A-Za-z]+)+\.ttf)$/;
 const MIN_COMPRESS_BYTES = 1024;
 const MAX_STATIC_CACHE_BYTES = 24 * 1024 * 1024;
 const staticCompressCache = new Map(); // key -> { buf, bytes }
@@ -189,6 +194,35 @@ setInterval(() => {
   }
 }, 10 * 60 * 1000).unref();
 
+/** A string field from the request, cut to a sane length (everything here can end up in an AI prompt or the database). */
+const clip = (value, max) => String(value ?? '').slice(0, max);
+
+/** The account's dictionary as sent with a translation request: bounded in number and in length. */
+function boundedGlossary(list) {
+  return list.slice(0, 1000).map((g) => ({
+    ...g,
+    source: clip(g?.source, 200),
+    target: clip(g?.target, 200),
+    note: clip(g?.note, 300)
+  }));
+}
+
+/** Daily allowances of the other AI features. Each takes one unit; sends the 429 itself and returns false when used up. */
+const ALLOWANCES = {
+  assist: { max: LIMITS.assistPerDay, what: 'lượt hỏi đáp và tóm tắt AI', note: '' },
+  explain: { max: LIMITS.explainPerDay, what: 'lượt giải thích thuật ngữ bằng AI', note: ' Từ điển và Wikipedia vẫn dùng được.' }
+};
+async function takeAllowance(res, field, userId, email) {
+  const { max, what, note } = ALLOWANCES[field];
+  const r = await chargeDailyUsage(userId, [{ field, add: 1, max }], email);
+  if (r.ok) return true;
+  sendJson(res, 429, {
+    error: `Bạn đã dùng hết ${max} ${what} của hôm nay.${note} Hạn mức được làm mới lúc 00:00 (giờ Việt Nam).`,
+    code: 'ASSIST_LIMIT'
+  });
+  return false;
+}
+
 function sendJson(res, status, data, extraHeaders = {}) {
   const req = res._req;
   const rawBuf = Buffer.from(JSON.stringify(data), 'utf8');
@@ -279,9 +313,10 @@ function readRawBody(req, maxBytes = 13 * 1024 * 1024) {
 
 function serveStatic(req, res, pathname) {
   const safePath = pathname === '/' ? '/index.html' : pathname;
-  const fullPath = path.normalize(path.join(PUBLIC_DIR, safePath));
+  const font = safePath.match(EXPORT_FONT_ROUTE);
+  const fullPath = font ? path.join(__dirname, 'lib', 'fonts', font[1]) : path.normalize(path.join(PUBLIC_DIR, safePath));
   const secHeaders = securityHeaders(req);
-  if (!fullPath.startsWith(PUBLIC_DIR)) {
+  if (!font && !fullPath.startsWith(PUBLIC_DIR)) {
     res.writeHead(403, secHeaders);
     res.end('Forbidden');
     return;
@@ -297,7 +332,7 @@ function serveStatic(req, res, pathname) {
     const ext = path.extname(fullPath).toLowerCase();
     const normPath = fullPath.split(path.sep).join('/');
     const isVendor = normPath.includes('/public/vendor/');
-    const isLongStatic = normPath.includes('/public/wordlists/') || normPath.includes('/public/assets/');
+    const isLongStatic = Boolean(font) || normPath.includes('/public/wordlists/') || normPath.includes('/public/assets/');
     const cacheControl = isVendor
       ? 'public, max-age=31536000, immutable'
       : isLongStatic
@@ -531,8 +566,11 @@ async function handleApi(req, res, pathname) {
   // POST /api/folders -> create folder
   if (method === 'POST' && pathname === '/api/folders') {
     const body = await readRequestBody(req);
-    const name = (body.name || '').trim();
+    const name = clip((body.name || '').trim(), 80);
     if (!name) return sendJson(res, 400, { error: 'Tên thư mục không được trống' });
+    if ((await readWorkspace(userId)).folders.length >= 100) {
+      return sendJson(res, 413, { error: 'Bạn đã có quá nhiều thư mục (tối đa 100).', code: 'TOO_MANY_FOLDERS' });
+    }
     const folder = {
       id: `fld-${crypto.randomBytes(4).toString('hex')}`,
       name,
@@ -546,17 +584,21 @@ async function handleApi(req, res, pathname) {
   // POST /api/glossary -> add or update glossary term
   if (method === 'POST' && pathname === '/api/glossary') {
     const body = await readRequestBody(req);
-    const source = (body.source || '').trim();
+    const source = clip((body.source || '').trim(), 200);
     if (!source) return sendJson(res, 400, { error: 'Thuật ngữ gốc không được trống' });
     const mode = body.mode === 'keep' ? 'keep' : 'fixed';
-    const target = mode === 'keep' ? source : (body.target || source).trim();
+    const target = mode === 'keep' ? source : clip((body.target || source).trim(), 200);
+    const terms = (await readWorkspace(userId)).glossary;
+    if (terms.length >= 1000 && !terms.some((g) => String(g.source).toLowerCase() === source.toLowerCase())) {
+      return sendJson(res, 413, { error: 'Từ điển thuật ngữ của bạn đã đầy (tối đa 1000 mục).', code: 'GLOSSARY_FULL' });
+    }
     const entry = {
       id: `g-${crypto.randomBytes(4).toString('hex')}`,
       source,
       mode,
       target,
-      domain: body.domain || 'general',
-      note: (body.note || '').trim()
+      domain: clip(body.domain || 'general', 40),
+      note: clip((body.note || '').trim(), 300)
     };
     const saved = await upsertGlossaryTerm(entry, userId);
     return sendJson(res, 201, saved);
@@ -623,16 +665,40 @@ async function handleApi(req, res, pathname) {
     if (!(await hasTranslationRun(userId, body.runId, user?.email))) {
       return sendJson(res, 429, { error: 'Cần bắt đầu một lượt dịch hợp lệ (hoặc đã hết lượt dịch hôm nay).', code: 'RUN_REQUIRED' });
     }
+    // A run unlocks the app's requests, not an unlimited stream of them: each account also has a daily volume
+    const burst = checkRateLimit('translate', String(userId), LIMITS.translateRequestsPerMinute, 60 * 1000);
+    if (!burst.ok) {
+      return sendJson(res, 429, { error: 'Bạn gửi yêu cầu dịch quá nhanh. Vui lòng thử lại sau ít giây.', code: 'RATE_LIMITED' }, { 'Retry-After': String(burst.retryAfterSec) });
+    }
+    const blocks = Array.isArray(body.blocks) ? body.blocks : [];
+    const chars = blocks.reduce((n, b) => n + (typeof b?.source === 'string' ? b.source.length : 0), 0);
+    if (blocks.length > LIMITS.blocksPerRequest || chars > LIMITS.charsPerRequest) {
+      return sendJson(res, 413, { error: 'Một lần gửi dịch quá lớn. Hãy chia văn bản thành các đoạn ngắn hơn.', code: 'REQUEST_TOO_LARGE' });
+    }
+    const volume = await chargeDailyUsage(
+      userId,
+      [
+        { field: 'translateRequests', add: 1, max: LIMITS.translateRequestsPerDay },
+        { field: 'translateChars', add: chars, max: LIMITS.translateCharsPerDay }
+      ],
+      user?.email
+    );
+    if (!volume.ok) {
+      return sendJson(res, 429, {
+        error: 'Bạn đã dịch hết khối lượng cho phép của hôm nay. Hạn mức được làm mới lúc 00:00 (giờ Việt Nam).',
+        code: 'VOLUME_LIMIT'
+      });
+    }
     // Avoid reading all user documents from MongoDB on every chunk; only fetch workspace glossary if omitted
-    const glossary = Array.isArray(body.glossary) ? body.glossary : (await readWorkspace(userId)).glossary;
-    const result = await translateBlocks(body.blocks || [], {
-      sourceLang: body.sourceLang || 'auto',
-      targetLang: body.targetLang || 'vi',
-      domain: body.domain || 'general',
-      tone: body.tone || 'formal',
+    const glossary = boundedGlossary(Array.isArray(body.glossary) ? body.glossary : (await readWorkspace(userId)).glossary);
+    const result = await translateBlocks(blocks, {
+      sourceLang: clip(body.sourceLang || 'auto', 20),
+      targetLang: clip(body.targetLang || 'vi', 20),
+      domain: clip(body.domain || 'general', 40),
+      tone: clip(body.tone || 'formal', 40),
       glossary,
       reflection: Boolean(body.reflection),
-      forceRetranslateFromSource: Boolean(body.forceRetranslateFromSource),
+      skipCache: Boolean(body.fresh), // "translate again" on an already translated document
       docContext: body.docContext && typeof body.docContext === 'object'
         ? { title: String(body.docContext.title || '').slice(0, 200), abstract: String(body.docContext.abstract || '').slice(0, 700) }
         : undefined
@@ -646,9 +712,11 @@ async function handleApi(req, res, pathname) {
     if (!(await hasTranslationRun(userId, body.runId, user?.email))) {
       return sendJson(res, 429, { error: 'Cần bắt đầu một lượt dịch hợp lệ (hoặc đã hết lượt dịch hôm nay).', code: 'RUN_REQUIRED' });
     }
+    const volume = await chargeDailyUsage(userId, [{ field: 'translateRequests', add: 1, max: LIMITS.translateRequestsPerDay }], user?.email);
+    if (!volume.ok) return sendJson(res, 200, { names: [] });
     try {
       const blocks = (Array.isArray(body.blocks) ? body.blocks : []).map((b) => ({ type: b?.type, source: typeof b?.source === 'string' ? b.source : '' }));
-      const names = await extractNames(blocks, { sourceLang: body.sourceLang || 'auto', targetLang: body.targetLang || 'vi' });
+      const names = await extractNames(blocks, { sourceLang: clip(body.sourceLang || 'auto', 20), targetLang: clip(body.targetLang || 'vi', 20) });
       return sendJson(res, 200, { names });
     } catch {
       return sendJson(res, 200, { names: [] }); // best effort: a failed name pass never blocks the translation
@@ -719,10 +787,10 @@ async function handleApi(req, res, pathname) {
   // POST /api/documents -> create or update document in history
   if (method === 'POST' && pathname === '/api/documents') {
     const body = await readRequestBody(req);
-    const id = body.id || `doc-${crypto.randomBytes(4).toString('hex')}`;
+    const id = body.id ? clip(body.id, 100) : `doc-${crypto.randomBytes(4).toString('hex')}`;
     const doc = {
       id,
-      title: (body.title || 'Tài liệu học thuật chưa đặt tên').trim(),
+      title: clip((body.title || 'Tài liệu học thuật chưa đặt tên').trim(), 500),
       folderId: body.folderId || 'all',
       sourceType: body.sourceType || 'text',
       sourceMeta: body.sourceMeta || { fileName: 'Paste Text', pages: 1, layout: 'single-column', citationId: 'Direct Input' },
@@ -790,7 +858,8 @@ async function handleApi(req, res, pathname) {
       return sendJson(res, 429, { error: 'Bạn đã tạo quá nhiều bản tóm tắt trong thời gian ngắn. Vui lòng thử lại sau ít phút.', code: 'RATE_LIMITED' }, { 'Retry-After': String(rl.retryAfterSec) });
     }
     const body = await readRequestBody(req);
-    const summary = await generateAcademicSummary(body.document || {});
+    if (!(await takeAllowance(res, 'assist', userId, user?.email))) return;
+    const summary = await generateAcademicSummary({ ...body.document, title: clip(body.document?.title, 300) });
     return sendJson(res, 200, { summary });
   }
 
@@ -895,7 +964,8 @@ async function handleApi(req, res, pathname) {
       return sendJson(res, 429, { error: 'Bạn đặt quá nhiều câu hỏi liên tiếp. Vui lòng thử lại sau ít phút.', code: 'RATE_LIMITED' }, { 'Retry-After': String(rl.retryAfterSec) });
     }
     const body = await readRequestBody(req);
-    const out = await answerPaperQuestion(body.question || '', body.passages || [], body.docMeta || {});
+    if (!(await takeAllowance(res, 'assist', userId, user?.email))) return;
+    const out = await answerPaperQuestion(clip(body.question, 2000), body.passages || [], { title: clip(body.docMeta?.title, 300) });
     return sendJson(res, 200, out);
   }
 
@@ -906,7 +976,8 @@ async function handleApi(req, res, pathname) {
       return sendJson(res, 429, { error: 'Bạn đã giải thích quá nhiều thuật ngữ trong thời gian ngắn. Vui lòng thử lại sau ít phút.', code: 'RATE_LIMITED' }, { 'Retry-After': String(rl.retryAfterSec) });
     }
     const body = await readRequestBody(req);
-    const info = await explainAcademicTerm(body.phrase || '', body.domain || 'cs-ai');
+    if (!(await takeAllowance(res, 'explain', userId, user?.email))) return;
+    const info = await explainAcademicTerm(clip(body.phrase, 500), clip(body.domain || 'cs-ai', 40));
     return sendJson(res, 200, info);
   }
 
@@ -1004,7 +1075,8 @@ const server = http.createServer(async (req, res) => {
     }
   } catch (err) {
     if (err?.code === 'SERVER_BUSY') return sendJson(res, 503, { error: err.message, code: 'SERVER_BUSY' }, { 'Retry-After': '15' });
-    sendJson(res, err?.statusCode >= 400 && err.statusCode < 500 ? err.statusCode : 500, { error: err.message || 'Internal Server Error' });
+    const expected = err?.statusCode >= 400 && err.statusCode < 500;
+    sendJson(res, expected ? err.statusCode : 500, { error: err.message || 'Internal Server Error', ...(expected && err.code ? { code: err.code } : {}) });
   }
 });
 

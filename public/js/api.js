@@ -1,4 +1,6 @@
 import { localEngine } from './local-engine.js';
+import { exportMarkdown, exportBilingualMarkdown, safeFileStem } from './text-export.mjs';
+import { exportTranslatedLatex } from './rosettex-pipeline.js';
 import { localTranscribe } from './local-ocr.js';
 import { hasConfiguredApiKey, ocrFigureWithGemini, ocrPageWithGemini, transcribeMathWithGemini, extractNamesWithGemini } from './gemini-client.js';
 
@@ -272,10 +274,11 @@ export const api = {
     }
   },
 
-  uploadDocumentPdf: async (docId, arrayBuffer) => {
+  uploadDocumentPdf: async (docId, arrayBuffer, { cloud = true } = {}) => {
     if (!docId || !arrayBuffer) return { saved: false };
     await savePdfLocal(docId, arrayBuffer);
-    if (useLocalFallback) return { saved: true, engine: 'indexeddb' };
+    // no cloud copy for a document the server did not store
+    if (useLocalFallback || !cloud) return { saved: true, engine: 'indexeddb' };
     try {
       const token = getSavedSessionToken();
       const authHeader = token ? { Authorization: `Bearer ${token}` } : {};
@@ -538,6 +541,7 @@ export const api = {
         method: 'POST',
         credentials: 'same-origin',
         headers,
+        signal: typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(150_000) : undefined, // never wait forever
         body: JSON.stringify({
           docId: doc.id,
           document: doc,
@@ -580,11 +584,18 @@ export const api = {
     };
   },
 
-  exportDocument: (doc, format) =>
-    format === 'latex'
-      ? localEngine.exportDocument(doc, format)
-      : withFallback(
-          () => requestJson('/api/export', { method: 'POST', body: JSON.stringify({ document: doc, format }) }),
-          () => localEngine.exportDocument(doc, format)
-        )
+  // Text formats are made here from the document the page already holds (the same code the server runs): instant, no upload
+  exportDocument: async (doc, format) => {
+    const name = safeFileStem(doc?.title);
+    if (format === 'latex') {
+      return { filename: `${name}_${doc?.targetLang || 'vi'}.tex`, mime: 'application/x-tex;charset=utf-8', content: exportTranslatedLatex(doc) };
+    }
+    if (format === 'markdown') {
+      return { filename: `${name}.md`, mime: 'text/markdown;charset=utf-8', content: exportMarkdown(doc) };
+    }
+    if (format === 'bilingual-md') {
+      return { filename: `${name}_bilingual.md`, mime: 'text/markdown;charset=utf-8', content: exportBilingualMarkdown(doc) };
+    }
+    throw new Error(`Không hỗ trợ định dạng xuất: ${format}`);
+  }
 };

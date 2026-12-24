@@ -9,6 +9,7 @@ import { suggestTerms, mergeGlossary } from './vocab.mjs';
 import { detectLanguageFromBlocks } from './lang-detect.js';
 import { EN_VI_TERM_FIXES } from './academic-terms.mjs';
 import { polishVietnamese } from './vi-grammar.mjs';
+import { keptByFreeEngine, subjectTerms } from './free-engine-rules.mjs';
 
 const SKIP_TYPES = new Set(['math', 'figure', 'table', 'masthead', 'authors', 'pagenote']);
 const bcp = (l) => (l === 'zh-TW' ? 'zh-Hant' : String(l || ''));
@@ -91,8 +92,16 @@ export function protectText(text, terms = []) {
 /** Put the held pieces back; `missing` lists those the engine dropped. */
 export function restoreText(translated, values) {
   const used = new Set();
-  const text = String(translated || '').replace(/(?:(?<!\p{L})(\p{L}+)(\s+))?§\s*(\d+)\s*§/gu, (m, word, gap, n) => {
-    const v = values[Number(n)];
+  const held = [...values];
+  // "tỷ lệ §0§" for "tỷ lệ hiện mắc": the engine wrote the term's first two words itself
+  const once = String(translated || '').replace(/(?<!\p{L})t[ỷỉ]\s+(?:lệ|số|suất)\s+(?=§\s*(\d+)\s*§)/giu, (m, n) => {
+    const v = held[Number(n)];
+    if (!/^t[ỷỉ] /i.test(v || '')) return m;
+    if (/^\p{Lu}/u.test(m)) held[Number(n)] = v[0].toUpperCase() + v.slice(1);
+    return '';
+  });
+  const text = once.replace(/(?:(?<!\p{L})(\p{L}+)(\s+))?§\s*(\d+)\s*§/gu, (m, word, gap, n) => {
+    const v = held[Number(n)];
     if (v === undefined) return m;
     used.add(Number(n));
     if (!word) return v;
@@ -181,9 +190,11 @@ const isIdentifier = (s) => !/\p{L}{2,}/u.test(String(s).replace(/https?:\/\/\S+
 
 /**
  * Translate the prose blocks on the device. Translated blocks get translatedBy: 'device' (they are not kept in the
- * translation memory, so a later model translation replaces them). Throws when the browser has no translator for the pair.
+ * translation memory, so a later model translation replaces them). Journal names, references and addresses come back as
+ * printed, marked `kept`. `documentBlocks` is the whole paper when only part of it is given.
+ * Throws when the browser has no translator for the pair.
  */
-export async function translateBlocksOnDevice(blocks, { sourceLang = 'auto', targetLang = 'vi', domain = '', glossary = [], onProgress = null, onDownload = null, signal = null } = {}) {
+export async function translateBlocksOnDevice(blocks, { sourceLang = 'auto', targetLang = 'vi', domain = '', glossary = [], documentBlocks = null, docContext = null, onProgress = null, onDownload = null, signal = null } = {}) {
   let sl = sourceLang && sourceLang !== 'auto' ? sourceLang : detectLanguageFromBlocks(blocks);
   if (!sl) sl = targetLang === 'vi' ? 'en' : 'vi';
   if (bcp(sl).split('-')[0] === bcp(targetLang).split('-')[0]) return blocks;
@@ -200,14 +211,18 @@ export async function translateBlocksOnDevice(blocks, { sourceLang = 'auto', tar
     curated.set(b.id, known);
     return false;
   });
-  if (open.length) {
+  const paper = documentBlocks || blocks;
+  const keep = keptByFreeEngine(open, paper);
+  const wanted = open.filter((b) => !keep.has(b.id));
+  if (wanted.length) {
     const translator = await getDeviceTranslator(sl, targetLang, onDownload);
-    // the user's glossary first, then the fixes for known engine mistakes, then multi-word terms of the domain lists
+    // the user's glossary first, then the subject's terms and the fixes for known engine mistakes, then multi-word terms of the domain lists
     const fixes = sl === 'en' && targetLang === 'vi' ? EN_VI_TERM_FIXES : [];
-    const hints = (await suggestTerms(open.map((b) => b.source).join('\n'), domain, sl, targetLang, 80)).filter((h) => h.source.includes(' '));
-    const terms = mergeGlossary(mergeGlossary(glossary, fixes), hints);
+    const subject = subjectTerms(paper, { sourceLang: sl, targetLang, domain, context: `${docContext?.title || ''}\n${docContext?.abstract || ''}` });
+    const hints = (await suggestTerms(wanted.map((b) => b.source).join('\n'), domain, sl, targetLang, 80)).filter((h) => h.source.includes(' '));
+    const terms = mergeGlossary(mergeGlossary(mergeGlossary(glossary, subject), fixes), hints);
     let done = 0;
-    for (const b of open) {
+    for (const b of wanted) {
       if (signal?.aborted) break;
       try {
         results.set(b.id, await translateBlockText(translator, b, terms, sl, targetLang));
@@ -215,11 +230,12 @@ export async function translateBlocksOnDevice(blocks, { sourceLang = 'auto', tar
         console.warn('Device translation failed for a block:', err?.message || err);
       }
       done += 1;
-      onProgress?.(done, open.length);
+      onProgress?.(done, wanted.length);
     }
   }
   return blocks.map((b) => {
-    if (curated.has(b.id)) return { ...b, translated: curated.get(b.id), edited: false, translatedBy: undefined };
-    return results.has(b.id) ? { ...b, translated: results.get(b.id), edited: false, translatedBy: 'device' } : b;
+    if (curated.has(b.id)) return { ...b, translated: curated.get(b.id), edited: false, translatedBy: undefined, kept: undefined };
+    if (keep.has(b.id)) return { ...b, translated: b.source, edited: false, translatedBy: 'device', kept: true };
+    return results.has(b.id) ? { ...b, translated: results.get(b.id), edited: false, translatedBy: 'device', kept: undefined } : b;
   });
 }

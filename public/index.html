@@ -195,62 +195,54 @@
               </svg>
             </button>
             <div class="dropdown-menu" id="exportMenu">
-              <div class="dropdown-label">Định dạng bản dịch chuẩn bài báo</div>
+              <div class="dropdown-label">Tải xuống</div>
               <button class="dropdown-item" data-export="pdf-inplace" id="exportPdfInplace" hidden>
-                <span class="item-title">PDF đè chữ trực tiếp lên file gốc (.PDF — Chuẩn 1:1)</span>
-                <span class="item-sub">MuPDF + pdf-lib: Xóa chữ gốc, vẽ chữ dịch vector đúng tọa độ & giữ 100% ảnh, khung, số trang</span>
-              </button>
-              <button class="dropdown-item" data-export="pdf">
-                <span class="item-title">PDF in từ bản xem trước (Giữ Style & Khóa 1 trang)</span>
-                <span class="item-sub">Tự co chữ khớp từng trang A4, hỗ trợ công thức KaTeX & xuất qua hộp thoại in</span>
-              </button>
-              <button class="dropdown-item" data-export="pdf-2col">
-                <span class="item-title">PDF 2 cột chuẩn Paper (IEEE / arXiv)</span>
-                <span class="item-sub">Tái tạo bố cục 2 cột như bài báo khoa học gốc</span>
-              </button>
-              <button class="dropdown-item" data-export="latex">
-                <span class="item-title">Mã nguồn LaTeX (.TEX — Overleaf)</span>
-                <span class="item-sub">Giữ nguyên documentclass & gói ngôn ngữ chuẩn RosetTeX</span>
+                <span class="item-title">PDF đã dịch — giữ bố cục gốc</span>
+                <span class="item-sub">Chữ dịch đặt đúng chỗ trên file PDF gốc</span>
               </button>
               <button class="dropdown-item" data-export="docx-original" id="exportDocxOriginal" hidden>
-                <span class="item-title">Word gốc đã dịch (.DOCX — giữ nguyên định dạng)</span>
-                <span class="item-sub">Thay chữ ngay trong file Word bạn đã tải lên: kiểu chữ, bảng, hình, header/footer giữ nguyên</span>
+                <span class="item-title">Word — đúng file bạn đã tải lên</span>
+                <span class="item-sub">Giữ nguyên định dạng, chỉ thay chữ</span>
               </button>
               <button class="dropdown-item" data-export="docx">
-                <span class="item-title">Word chuẩn (.DOCX)</span>
-                <span class="item-sub">Đồng bộ 1 font chữ, nhúng trọn vẹn hình ảnh, logo & bảng biểu</span>
-              </button>
-              <button class="dropdown-item" data-export="markdown">
-                <span class="item-title">Markdown (.MD)</span>
-                <span class="item-sub">Giữ nguyên cú pháp LaTeX ($...$, $$...$$)</span>
+                <span class="item-title">Word (.docx)</span>
+                <span class="item-sub">Kèm hình, logo và bảng</span>
               </button>
               <div class="dropdown-divider"></div>
-              <div class="dropdown-label">Định dạng đối chiếu song ngữ</div>
+              <div class="dropdown-label">Song ngữ (gốc và dịch)</div>
               <button class="dropdown-item" data-export="pdf-bilingual-inplace" id="exportPdfBilingualInplace" hidden>
-                <span class="item-title">PDF song ngữ Gốc | Dịch (.PDF — Giữ nguyên file gốc)</span>
-                <span class="item-sub">Ghép trang PDF gốc bên trái và trang dịch vector in-place bên phải trên cùng 1 trang</span>
+                <span class="item-title">PDF song ngữ</span>
+                <span class="item-sub">Trang gốc bên trái, trang dịch bên phải</span>
               </button>
               <button class="dropdown-item" data-export="bilingual-docx">
-                <span class="item-title">Song ngữ 2 cột (.DOCX — Word)</span>
-                <span class="item-sub">Khổ ngang đối chiếu từng đoạn Gốc ↔ Dịch kèm hình ảnh & bảng</span>
+                <span class="item-title">Word song ngữ</span>
+                <span class="item-sub">Đối chiếu từng đoạn</span>
               </button>
               <button class="dropdown-item" data-export="bilingual-md">
-                <span class="item-title">Song ngữ Markdown (.MD)</span>
-                <span class="item-sub">Bảng đối chiếu chuẩn cho Notion / Obsidian</span>
+                <span class="item-title">Markdown song ngữ</span>
+                <span class="item-sub">Cho Notion, Obsidian</span>
               </button>
               <div class="dropdown-divider"></div>
-              <div class="dropdown-label">Sắp chữ chuẩn tạp chí (Typst WASM · Siêu tốc)</div>
-              <button class="dropdown-item" data-export="typst-ieee">
-                <span class="item-title">PDF chuẩn IEEE 2 cột (Typst WASM)</span>
-                <span class="item-sub">Biên dịch vector chuẩn hội nghị IEEE/ACM ngay trên trình duyệt (kèm nguồn .typ)</span>
+              <div class="dropdown-label">Khác</div>
+              <button class="dropdown-item" data-export="markdown">
+                <span class="item-title">Markdown (.md)</span>
+                <span class="item-sub">Văn bản thuần kèm công thức</span>
               </button>
-              <button class="dropdown-item" data-export="typst-springer">
-                <span class="item-title">PDF chuẩn Springer LNCS (Typst WASM)</span>
-                <span class="item-sub">Sắp chữ bài báo khoa học 1 cột thanh lịch chuẩn tạp chí Springer</span>
+              <button class="dropdown-item" data-export="latex">
+                <span class="item-title">LaTeX (.tex)</span>
+                <span class="item-sub">Mở bằng Overleaf</span>
               </button>
-              <button class="dropdown-item" data-export="typst-thesis">
-                <span class="item-title">PDF Luận văn / Báo cáo A4 (Typst WASM)</span>
-                <span class="item-sub">Định dạng lề chuẩn luận văn/báo cáo nghiên cứu 12pt, giãn dòng thoáng</span>
+              <button class="dropdown-item" data-export="typst">
+                <span class="item-title">Typst (.typ)</span>
+                <span class="item-sub">Mã nguồn, mở bằng typst.app</span>
+              </button>
+              <button class="dropdown-item" data-export="pdf">
+                <span class="item-title">In hoặc lưu PDF qua trình duyệt</span>
+                <span class="item-sub">Mở hộp thoại in</span>
+              </button>
+              <button class="dropdown-item" data-export="pdf-2col">
+                <span class="item-title">In PDF hai cột</span>
+                <span class="item-sub">Mở hộp thoại in</span>
               </button>
             </div>
           </div>
@@ -339,7 +331,7 @@
               <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
               <polyline points="22 4 12 14.01 9 11.01" />
             </svg>
-            <span id="auditBadgeText">Kiểm tra: 100%</span>
+            <span id="auditBadgeText">Kiểm tra</span>
           </button>
 
           <!-- Consolidated Minimalist AI Academic Tools Menu -->
@@ -640,7 +632,7 @@
               <span class="pane-dot target"></span>
               <span class="pane-title">Bản dịch học thuật</span>
               <span class="pane-badge accent" id="targetLangBadge">VI</span>
-              <span class="save-indicator" id="saveIndicator">Đã lưu lịch sử</span>
+              <span class="save-indicator" id="saveIndicator">Đã lưu</span>
             </div>
             <div class="pane-tools">
               <div class="view-mode-switch" id="viewModeSwitch" role="group" aria-label="Chế độ xem song ngữ">
@@ -934,6 +926,7 @@
           </svg>
           <span>Phiên đăng nhập thành công sẽ được duy trì liên tục trong <strong>24 giờ</strong> trên trình duyệt này.</span>
         </div>
+        <p class="auth-gate-privacy">Đăng nhập tức là bạn đồng ý với <a href="./privacy.html" target="_blank" rel="noopener">chính sách quyền riêng tư</a>.</p>
       </div>
     </div>
   </div>

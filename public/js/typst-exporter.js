@@ -1,18 +1,13 @@
-import { safeFileStem } from './text-export.mjs';
-
 /**
- * Next-Gen Typst Publication Typesetter & WASM PDF Exporter (inspired by typst/typst & Myriad-Dreamin/typst.ts)
+ * Typst source exporter (inspired by typst/typst)
  *
  * Generates clean publication-grade Typst (.typ) markup in 3 academic journal templates:
  *   - 'ieee': 2-Column IEEE / Conference Paper
  *   - 'springer': Springer LNCS Single-Column Research Article
  *   - 'thesis': Formal A4 Academic Thesis / Report
  *
- * Lazy-loads @myriaddreamin/typst.ts WASM compiler in the browser on demand to compile directly into
- * a crisp vector PDF, with instant fallback to downloading the ready-to-compile .typ file.
+ * The .typ file is ready to compile (typst.app or the typst command line); no in-browser compiler is loaded.
  */
-
-const TYPST_BUNDLE_CDN = 'https://cdn.jsdelivr.net/npm/@myriaddreamin/typst.ts@0.5.5-rc7/dist/esm/contrib/all-in-one-lite.bundle.js';
 
 function escapeTypstText(str) {
   return String(str || '')
@@ -163,44 +158,4 @@ export function generateTypstSource(doc, template = 'ieee') {
     : frontMatter;
 
   return [...preamble, ...headerBlock, '', ...body].join('\n\n');
-}
-
-/**
- * Compile Typst source directly to a crisp vector PDF in-browser via @myriaddreamin/typst.ts WASM,
- * falling back cleanly to returning the ready-to-compile .typ source file if WASM CDN is unavailable.
- */
-export async function exportTypstPublication(doc, template = 'ieee', onStatus = null) {
-  const typSource = generateTypstSource(doc, template);
-  const safeBase = safeFileStem(doc?.title, 'PPP_Translate_Paper');
-  // typst.ts in the browser only has Latin / Cyrillic / Greek fonts: Chinese, Japanese, Korean, Arabic, Hindi and Thai would print as empty boxes,
-  // so for those the ready-to-compile .typ source is delivered (typst.app has the fonts) instead of a broken PDF
-  const needsExtraFonts = /^(zh|ja|ko|ar|hi|th)/i.test(String(doc?.targetLang || ''));
-
-  try {
-    if (needsExtraFonts) throw new Error('target language needs fonts the in-browser compiler does not have');
-    if (onStatus) onStatus('Đang khởi động trình biên dịch Typst WebAssembly (typst.ts)...');
-    const mod = await import(/* @vite-ignore */ TYPST_BUNDLE_CDN);
-    const $typst = mod.$typst || window.$typst;
-    if ($typst && typeof $typst.pdf === 'function') {
-      if (onStatus) onStatus(`Đang sắp chữ PDF chuẩn ${template.toUpperCase()} bằng Typst WASM...`);
-      const pdfBytes = await $typst.pdf({ mainContent: typSource });
-      if (pdfBytes && pdfBytes.length > 500) {
-        return {
-          mode: 'pdf',
-          filename: `${safeBase}_${template}_typst.pdf`,
-          blob: new Blob([pdfBytes], { type: 'application/pdf' }),
-          typSource
-        };
-      }
-    }
-  } catch (err) {
-    console.warn('[typst.ts] WASM compile fallback to .typ source:', err?.message || err);
-  }
-
-  return {
-    mode: 'typ',
-    filename: `${safeBase}_${template}.typ`,
-    blob: new Blob([typSource], { type: 'text/plain;charset=utf-8' }),
-    typSource
-  };
 }

@@ -825,6 +825,9 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
   top: calc(100% + 8px);
   right: 0;
   width: 295px;
+  max-height: calc(100vh - 90px);
+  max-height: calc(100dvh - 90px);
+  overflow-y: auto;
   background: var(--bg-surface);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
@@ -866,6 +869,7 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
 .dropdown-item:hover { background: var(--bg-hover); }
 .dropdown-item .item-title { font-size: 13px; font-weight: 600; color: var(--text-primary); }
 .dropdown-item .item-sub { font-size: 11.5px; color: var(--text-muted); }
+#exportMenu .dropdown-item { flex-shrink: 0; padding: 7px 10px; }
 
 /* ==========================================================================
    ACADEMIC SETTINGS RIBBON
@@ -1099,16 +1103,30 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
 }
 .pane-badge.accent { background: var(--accent-soft); color: var(--accent); }
 
+/* The translation pane header: the title is never squeezed away by the buttons beside it. When the pane is narrow the
+   hint goes first, then the "saved" note; if the buttons still do not fit they move to a second line. */
 .pane-target .pane-header {
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
+  container-type: inline-size;
 }
 .pane-target .pane-title-group {
-  flex: 1 1 0;
-  min-width: 0;
+  flex: 1 1 190px;
+  min-width: 185px;
+}
+.pane-target .pane-title,
+.pane-target .pane-title-group .pane-badge {
+  flex-shrink: 0;
 }
 .pane-target .pane-tools {
   flex-wrap: nowrap;
   flex-shrink: 0;
+  margin-left: auto;
+}
+@container (max-width: 759px) {
+  .pane-target .hint-pill { display: none; }
+}
+@container (max-width: 499px) {
+  .pane-target .save-indicator:not(.is-error) { display: none; }
 }
 
 .save-indicator {
@@ -2951,6 +2969,8 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
   color: var(--success);
   flex-shrink: 0;
 }
+.auth-gate-privacy { margin: 8px 0 0; font-size: 12px; color: var(--text-muted); }
+.auth-gate-privacy a { color: var(--accent); }
 .toast {
   background: var(--text-primary);
   color: var(--bg-surface);
@@ -2999,19 +3019,16 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
     flex-shrink: 0;
     margin-left: auto;
   }
+  /* wraps instead of scrolling sideways: a control scrolled out of sight is a control nobody finds */
   .academic-group {
     order: 3;
     width: 100%;
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: none;
+    flex-wrap: wrap;
     gap: 7px;
   }
-  .academic-group::-webkit-scrollbar { display: none; }
   .academic-group .control-label { display: none; }
   .control-pill { flex-shrink: 0; }
-  #domainSelect { max-width: 240px; }
+  #domainSelect { max-width: 165px; text-overflow: ellipsis; }
   #toneSelect { max-width: 175px; }
   .btn-audit { flex-shrink: 0; }
   .hint-pill { display: none; }
@@ -3134,18 +3151,18 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
     -webkit-overflow-scrolling: touch;
   }
 
-  /* Compact 2-row CSS-grid mobile settings bar:
-     Row 1 = Balanced 50/50 Language Pair
-     Row 2 = Swipeable Academic Controls (left) + Pinned Primary Translate CTA (right) */
+  /* Phone settings bar, every control visible:
+     Row 1 = language pair · Row 2 = domain + tone · Row 3 = check, AI tools, chat and the translate button */
   .settings-toolbar {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    display: flex;
+    flex-wrap: wrap;
     align-items: center;
+    justify-content: flex-start;
     padding: 7px 10px;
-    gap: 6px 8px;
+    gap: 6px;
   }
   .lang-group {
-    grid-column: 1 / -1;
+    flex: 1 1 100%;
     order: 0;
     display: grid;
     grid-template-columns: minmax(0, 1fr) 28px minmax(0, 1fr);
@@ -3172,25 +3189,10 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
     height: 28px;
     flex-shrink: 0;
   }
-  .academic-group {
-    grid-column: 1;
-    order: 0;
-    width: 100%;
-    min-width: 0;
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: none;
-    gap: 6px;
-    padding-bottom: 1px;
-  }
-  .academic-group::-webkit-scrollbar { display: none; }
+  /* their buttons become items of the bar itself, so rows 2 and 3 can be laid out as one grid */
+  .academic-group,
   .action-group {
-    grid-column: 2;
-    order: 0;
-    flex-shrink: 0;
-    margin-left: 0;
-    gap: 6px;
+    display: contents;
   }
   .sync-toggle { display: none; }
   #translateBtn {
@@ -3198,16 +3200,37 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
     font-size: 12px;
     min-height: 34px;
     white-space: nowrap;
-    flex-shrink: 0;
+    flex: 1 1 100px;
+    justify-content: center;
   }
   .control-pill {
     padding: 4px 8px;
-    flex-shrink: 0;
+    flex: 1 1 calc(50% - 3px);
+    min-width: 0;
     min-height: 32px;
   }
   .control-label { display: none; }
-  #domainSelect { max-width: 150px; }
-  #toneSelect { max-width: 130px; }
+  #domainSelect,
+  #toneSelect {
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+    text-overflow: ellipsis;
+  }
+  /* icons only: the labels do not fit beside the translate button (the buttons keep their tooltips) */
+  #aiToolsMenuBtn > span:not(.ai-tools-dot),
+  #openChatDrawerBtn > span {
+    display: none;
+  }
+  /* the tab above already says which pane this is */
+  .pane-target .pane-title,
+  .pane-target .pane-dot {
+    display: none;
+  }
+  .pane-target .pane-title-group {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
   .btn-audit {
     min-height: 32px;
     padding: 5px 10px;

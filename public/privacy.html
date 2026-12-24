@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Quyền riêng tư — PPP Translate</title>
+  <style>
+    :root { --bg: #f7f8fa; --card: #ffffff; --text: #1b2130; --muted: #5b6475; --line: #e3e7ee; --link: #2f4f9e; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #11141b; --card: #181c26; --text: #e6e9f0; --muted: #a3acbe; --line: #2a303d; --link: #8fb0ff; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 15.5px/1.65 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    main { max-width: 760px; margin: 0 auto; padding: 28px 18px 48px; }
+    article { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 26px 24px; }
+    h1 { font-size: 24px; margin: 0 0 4px; }
+    h2 { font-size: 17px; margin: 26px 0 8px; }
+    ul { padding-left: 20px; margin: 6px 0; }
+    li { margin: 5px 0; }
+    a { color: var(--link); }
+    .muted { color: var(--muted); font-size: 13.5px; }
+    .note { border-left: 3px solid var(--link); padding: 8px 12px; margin: 14px 0; background: color-mix(in srgb, var(--link) 8%, transparent); border-radius: 0 8px 8px 0; }
+  </style>
+</head>
+<body>
+<main>
+  <p><a href="./">← Quay lại PPP Translate</a></p>
+  <article>
+    <h1>Quyền riêng tư</h1>
+    <p class="muted">Cập nhật ngày 24/12/2026. Trang này nói rõ PPP Translate lưu gì, gửi gì đi đâu, giữ bao lâu và bạn xoá bằng cách nào.</p>
+
+    <div class="note">
+      <strong>Đừng tải lên tài liệu mật hoặc chứa thông tin cá nhân nhạy cảm.</strong> Nội dung được gửi đến dịch vụ AI bên ngoài để dịch,
+      và quản trị viên trang web có thể xem tài liệu đã lưu trên máy chủ.
+    </div>
+
+    <h2>1. Chúng tôi lưu những gì</h2>
+    <ul>
+      <li><strong>Tài khoản Google:</strong> mã tài khoản, email, tên, ảnh đại diện, ngày tạo và lần đăng nhập gần nhất. Chúng tôi không nhận và không lưu mật khẩu của bạn.</li>
+      <li><strong>Tài liệu của bạn:</strong> nội dung đã trích ra, bản dịch, thư mục, từ điển thuật ngữ riêng và file PDF gốc (khi còn hạn mức lưu trữ).</li>
+      <li><strong>Số lượt và khối lượng đã dùng</strong> mỗi ngày, để áp hạn mức công bằng cho mọi người.</li>
+      <li><strong>Bộ nhớ dịch chung:</strong> đoạn đã được AI dịch và các tên riêng trong bài được lưu kèm một mã băm của đoạn gốc và bối cảnh, không gắn với tài khoản nào. Người gửi đúng đoạn đó, đúng bối cảnh đó sẽ nhận kết quả ngay.</li>
+      <li><strong>Bộ đệm tra cứu:</strong> từ, thuật ngữ đã tra và kết quả, không gắn với tài khoản nào.</li>
+    </ul>
+
+    <h2>2. Ai xem được</h2>
+    <ul>
+      <li>Tài liệu của bạn chỉ hiện trong tài khoản của bạn.</li>
+      <li>Quản trị viên trang web có quyền xem danh sách tài khoản, tài liệu và PDF đã lưu trên máy chủ.</li>
+    </ul>
+
+    <h2>3. Gửi cho bên thứ ba</h2>
+    <p>Chỉ gửi phần cần cho tính năng bạn dùng:</p>
+    <ul>
+      <li><strong>Google Gemini API:</strong> đoạn cần dịch (kèm tên bài, phần đầu bài làm bối cảnh và thuật ngữ riêng liên quan), ảnh công thức, hình hoặc trang quét cần đọc chữ, và câu hỏi kèm trích đoạn khi bạn tóm tắt, hỏi đáp hoặc giải thích thuật ngữ. Với hạn mức miễn phí, theo <a href="https://ai.google.dev/gemini-api/terms" target="_blank" rel="noopener">điều khoản Gemini API</a>, Google có thể dùng nội dung gửi lên và kết quả để cải thiện sản phẩm, và nhân viên duyệt của Google có thể đọc chúng.</li>
+      <li><strong>Groq</strong> (dự phòng khi Gemini hết lượt): đoạn cần dịch hoặc câu hỏi. Xem <a href="https://groq.com/privacy-policy" target="_blank" rel="noopener">chính sách của Groq</a>.</li>
+      <li><strong>Google Dịch và MyMemory</strong> (bộ dịch miễn phí khi không còn AI): đoạn cần dịch.</li>
+      <li><strong>LanguageTool:</strong> bản dịch, khi bạn bấm kiểm tra ngữ pháp.</li>
+      <li><strong>Wikipedia, Wikidata, Wiktionary và từ điển mở:</strong> từ hoặc thuật ngữ cần tra.</li>
+      <li><strong>OpenAlex, Crossref, arXiv:</strong> từ khoá tìm bài, mã DOI hoặc arXiv. Khi bạn dán một đường link, máy chủ sẽ mở trang đó.</li>
+      <li><strong>Thư viện tải về trình duyệt</strong> (jsDelivr, cdnjs, Google Fonts, Hugging Face) và <strong>đăng nhập Google:</strong> các máy chủ này thấy địa chỉ IP của bạn.</li>
+      <li><strong>Hạ tầng:</strong> trang web chạy trên Render, dữ liệu lưu trên MongoDB Atlas.</li>
+    </ul>
+    <p>Bộ dịch có sẵn trong Chrome/Edge và việc tạo file PDF, Word chạy ngay trên máy bạn, không gửi nội dung đi (trừ khi trình duyệt không tạo được file PDF, khi đó máy chủ của chúng tôi tạo giúp).</p>
+
+    <h2>4. Lưu trong trình duyệt của bạn</h2>
+    <ul>
+      <li>Cookie đăng nhập, hết hạn sau 24 giờ.</li>
+      <li>Bản sao file PDF, Word gốc, bộ nhớ dịch cá nhân và cài đặt hiển thị, nằm trên máy của bạn.</li>
+      <li>Không dùng cookie quảng cáo hay công cụ theo dõi.</li>
+    </ul>
+
+    <h2>5. Giữ bao lâu và cách xoá</h2>
+    <ul>
+      <li><strong>Xoá một tài liệu</strong> trong Lịch sử sẽ xoá bản dịch và PDF của nó trên máy chủ và trong trình duyệt đang dùng.</li>
+      <li>Thư mục và thuật ngữ riêng: xoá ngay trong ứng dụng.</li>
+      <li>PDF gốc cũ nhất trên máy chủ tự bị xoá khi vượt hạn mức lưu trữ.</li>
+      <li>Bộ nhớ dịch chung và bộ đệm tra cứu: tối đa 60 ngày. Số lượt OCR: 7 ngày.</li>
+      <li><strong>Xoá toàn bộ tài khoản và dữ liệu:</strong> gửi yêu cầu cho quản trị viên trang web.</li>
+    </ul>
+  </article>
+</main>
+</body>
+</html>

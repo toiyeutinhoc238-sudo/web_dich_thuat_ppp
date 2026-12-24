@@ -3,11 +3,9 @@
  * - Clean localStorage persistence for Folders, Document History, Edits & Glossary
  * - Real PDF/DOCX/TeX/MD/TXT parsing + real arXiv/Crossref DOI fetching
  * - Real Gemini AI (BYOK) + Neural fallback with continuous flowing prose normalization
- * - Real extractive summary & multi-format exporters (LaTeX .tex, Markdown, Word, Bilingual)
+ * - Real extractive summary
  */
 
-import { exportMarkdown, exportBilingualMarkdown, safeFileStem } from './text-export.mjs';
-import { generateAcademicDocx } from './docx-exporter.js';
 import {
   hasConfiguredApiKey,
   translateBlocksWithGemini,
@@ -16,10 +14,11 @@ import {
 } from './gemini-client.js';
 import { translateStandardHeading, translateCellTerm } from './heading-terms.mjs';
 import { polishVietnamese } from './vi-grammar.mjs';
+import { keptByFreeEngine, subjectTerms } from './free-engine-rules.mjs';
+import { protectText, restoreText } from './device-translator.js';
 import {
   isLatexSourceText,
-  parseLatexSource,
-  exportTranslatedLatex
+  parseLatexSource
 } from './rosettex-pipeline.js';
 import { DOMAIN_LABELS } from './domains.js';
 
@@ -480,6 +479,9 @@ export const localEngine = {
     if (forceRetranslateFromSource !== false && typeof fetch === 'function') {
       const queue = [];
       const curated = new Map(); // standard headings and table cells: from the fixed lists, no engine needed
+      const keep = keptByFreeEngine(blocks); // journal names, references, addresses: as printed
+      const kept = new Set();
+      const subject = subjectTerms(blocks, { sourceLang, targetLang, domain, context: `${docContext?.title || ''}\n${docContext?.abstract || ''}` });
       blocks.forEach((b, idx) => {
         if (b.type === 'math' || b.type === 'figure' || b.type === 'table' || b.type === 'masthead' || b.type === 'authors' || b.type === 'pagenote') return;
         if (b.type === 'meta' && isPureIdentifierText(b.source)) return;
@@ -487,6 +489,7 @@ export const localEngine = {
           const cell = /^(tblcell|figtxt)_/.test(String(b.id)) ? translateCellTerm(b.source, sourceLang, targetLang, domain) : null;
           const known = cell ?? translateStandardHeading(b.source, sourceLang, targetLang, domain);
           if (known !== null) curated.set(idx, known);
+          else if (keep.has(b.id)) kept.add(idx);
           else queue.push({ idx, kind: 'text', block: b, text: normalizeFlowingProse(b.source) });
         }
       });
@@ -498,7 +501,12 @@ export const localEngine = {
       const worker = async () => {
         while (cursor < queue.length) {
           const item = queue[cursor++];
-          let out = await translateSingleBrowserFree(item.text, sourceLang, targetLang);
+          const held = subject.some((t) => item.text.toLowerCase().includes(t.source)) ? protectText(item.text, subject) : null;
+          let out = await translateSingleBrowserFree(held ? held.masked : item.text, sourceLang, targetLang);
+          if (held && out) {
+            const back = restoreText(out, held.values);
+            out = back.missing.length ? await translateSingleBrowserFree(item.text, sourceLang, targetLang) : back.text;
+          }
           if (out) {
             if (targetLang === 'vi') out = polishVietnamese(out, item.block.source);
             if (item.block.pdfLayout?.isAllCaps) out = out.toUpperCase();
@@ -510,16 +518,18 @@ export const localEngine = {
 
       await Promise.all(Array.from({ length: Math.min(4, queue.length) }, () => worker()));
 
-      if (okCount > 0 || curated.size > 0) {
+      if (okCount > 0 || curated.size > 0 || kept.size > 0) {
         const outFree = blocks.map((b, idx) =>
           b.type === 'math' || b.type === 'figure' || b.type === 'table' || b.type === 'masthead' || b.type === 'authors' || b.type === 'pagenote'
             ? { ...b, translated: b.source, edited: false }
             : curated.has(idx)
-              ? { ...b, translated: curated.get(idx), edited: false, translatedBy: undefined }
-              : translatedMap.has(idx)
-                // free engine: not kept in the translation memory, so a model can improve it later
-                ? { ...b, translated: translatedMap.get(idx), edited: false, translatedBy: 'fallback' }
-                : { ...b, translated: b.translated || b.source, edited: false }
+              ? { ...b, translated: curated.get(idx), edited: false, translatedBy: undefined, kept: undefined }
+              : kept.has(idx)
+                ? { ...b, translated: b.source, edited: false, translatedBy: 'fallback', kept: true }
+                : translatedMap.has(idx)
+                  // free engine: not kept in the translation memory, so a model can improve it later
+                  ? { ...b, translated: translatedMap.get(idx), edited: false, translatedBy: 'fallback', kept: undefined }
+                  : { ...b, translated: b.translated || b.source, edited: false }
         );
         return { blocks: outFree, engine: 'browser-neural-fallback' };
       }
@@ -573,32 +583,6 @@ export const localEngine = {
       definition: `Vui lòng kết nối Gemini API (nút Gemini API phía trên) để tra cứu định nghĩa học thuật theo ngữ cảnh cho "${clean}".`,
       usage: `Bạn vẫn có thể ghim ngay "${clean}" vào Glossary để cố định cách dịch cho tài liệu.`,
       matchedDictionary: false
-    };
-  },
-
-  async exportDocument(doc, format) {
-    requireLocalAuth();
-    const safeName = safeFileStem(doc?.title);
-
-    if (format === 'latex') {
-      const content = exportTranslatedLatex(doc);
-      return { filename: `${safeName}_${doc?.targetLang || 'vi'}.tex`, mime: 'application/x-tex;charset=utf-8', content };
-    }
-
-    if (format === 'markdown') {
-      return { filename: `${safeName}.md`, mime: 'text/markdown;charset=utf-8', content: exportMarkdown(doc) };
-    }
-
-    if (format === 'bilingual-md') {
-      return { filename: `${safeName}_bilingual.md`, mime: 'text/markdown;charset=utf-8', content: exportBilingualMarkdown(doc) };
-    }
-
-    const bilingual = format === 'bilingual-docx';
-    const pkg = await generateAcademicDocx(doc, { bilingual });
-    return {
-      filename: pkg.filename,
-      mime: pkg.mime,
-      content: pkg.bytes
     };
   }
 };

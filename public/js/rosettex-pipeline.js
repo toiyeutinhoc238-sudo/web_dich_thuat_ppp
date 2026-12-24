@@ -743,6 +743,7 @@ export function runQualityAudit(doc, glossary = []) {
     }
   });
 
-  const score = totalChecks === 0 ? 100 : Math.round((passedChecks / totalChecks) * 100);
+  // rounded down: 100 is shown only when every check passed
+  const score = totalChecks === 0 ? 100 : Math.floor((passedChecks / totalChecks) * 100);
   return { score, totalChecks, passedChecks, issues };
 }

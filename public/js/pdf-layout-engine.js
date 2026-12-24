@@ -9,6 +9,7 @@
  *   * Exact spatial bounding boxes preserved on every block for Left <-> Right hover cross-highlighting!
  */
 import { regroupTableTexts } from './table-ai.js';
+import { pickArticleTitle } from './article-title.mjs';
 import { repairLegacyPdfItems, normalizeDisguisedSpaces, repairShiftedCidItems, computeGarbledScore, looksShiftGarbled, buildBlocksFromPageOcr, stitchMultipageTables, guardFragmentedMathBlocks } from './pdf-hard-shield.js';
 
 let pdfJsPromise = null;
@@ -5184,9 +5185,9 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
   const docFontStyle = serifChars > sansChars * 1.15 ? 'serif' : 'sans';
   // Dominant REAL font family of the source (e.g. Times New Roman) so the translation keeps the same typeface
   const docFontFamily = [...fontFamilyTally.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || null;
-  const titleBlk = allBlocks.find((b) => b.type === 'title');
   const title =
-    titleBlk?.source ||
+    pickArticleTitle(allBlocks) ||
+    allBlocks.find((b) => b.type === 'title')?.source ||
     (file.name || 'Academic_Paper.pdf').replace(/\.pdf$/i, '').replace(/[+_-]+/g, ' ');
 
   const sourceType = maxDocCols >= 3 ? 'pdf-multicol' : maxDocCols === 2 ? 'pdf-2col' : 'pdf';

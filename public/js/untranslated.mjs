@@ -63,6 +63,8 @@ export function isClientBlockUnderTranslated(b, options) {
   const src = String(b.source || '').replace(/\s+/g, ' ').trim();
   const val = String(b.translated || '').replace(/\s+/g, ' ').trim();
   if (!val) return true;
+  // a journal name, reference or address a free engine was told to leave as printed
+  if (b.kept && b.translatedBy && val === src) return false;
 
   const viRe = /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/i;
   if (targetLang === 'vi' && (src.match(viRe) || []).length >= 3) return false;

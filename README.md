@@ -44,6 +44,24 @@ $env:GEMINI_API_KEY="YOUR_API_KEY"
 npm start
 ```
 
+## Giới hạn khi public (mỗi tài khoản)
+
+Mặc định nằm trong `lib/limits.js`; đổi bằng biến môi trường (đặt trên Render, mục Environment).
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `DAILY_TRANSLATION_LIMIT` | 5 | Lượt dịch mỗi ngày |
+| `DAILY_TRANSLATE_CHARS` | 2000000 | Ký tự gửi dịch mỗi ngày (khoảng 500 trang) |
+| `DAILY_TRANSLATE_REQUESTS` | 1000 | Yêu cầu dịch mỗi ngày |
+| `DAILY_ASSIST_LIMIT` | 60 | Tóm tắt + hỏi đáp mỗi ngày |
+| `DAILY_EXPLAIN_LIMIT` | 150 | Giải thích thuật ngữ bằng AI mỗi ngày |
+| `OCR_DAILY_LIMIT_PER_USER` | 60 | OCR ảnh/trang mỗi ngày |
+| `MAX_USER_DOCUMENTS_MB` | 40 | Tổng dung lượng bản dịch đã lưu (vượt thì không lưu thêm) |
+| `MAX_USER_PDF_MB` / `MAX_CLOUD_PDFS_PER_USER` | 30 / 8 | PDF gốc lưu trên cloud (vượt thì xoá file cũ nhất) |
+| `PDF_STORAGE_BUDGET_MB` | 200 | PDF gốc của mọi người cộng lại |
+| `DB_SOFT_LIMIT_MB` / `DB_HARD_LIMIT_MB` | 420 / 480 | Database gần đầy: dọn bộ đệm tra cứu và bộ nhớ dịch trước; quá mức trên thì không lưu mới |
+| `TRANSLATION_CACHE_MAX_ENTRIES` | 40000 | Bộ nhớ dịch chung trên MongoDB (đoạn đã được AI dịch, giữ 60 ngày, khoảng 40 MB khi đầy) |
+
 ## Tests
 
 ```

@@ -13,6 +13,7 @@ import { parseLatexPaper } from './latex-source.mjs';
 import { parseDocxForTranslation, buildTranslatedDocx } from './docx-inplace.js';
 import { extractPdfWithVisualLayout, renderOriginalPdfVisualsFromBuffer, EXTRACT_VERSION } from './pdf-layout-engine.js';
 import { LANGUAGES_19, runQualityAudit } from './rosettex-pipeline.js';
+import { pickArticleTitle } from './article-title.mjs';
 import { repairBlockCitations } from './cite-repair.js';
 import { resolveBlockColIndex, floatSideForFigure } from './figure-float.js';
 import { buildDomainOptgroupsHtml, getDomainLabel } from './domains.js';
@@ -42,7 +43,9 @@ import {
   getBrowserSemanticReranker,
   PaperSpeechReader
 } from './browser-ai.js';
-import { exportTypstPublication } from './typst-exporter.js';
+import { generateTypstSource } from './typst-exporter.js';
+import { createPdfExporter } from './pdf-export.js';
+import { safeFileStem } from './text-export.mjs';
 import { lookupTmBlocks, storeTmBlocks, exportGlossaryCsv, parseGlossaryImport } from './translation-memory.js';
 import { deviceTranslatorSupported, deviceAvailability, primeDeviceTranslator, translateBlocksOnDevice } from './device-translator.js';
 import { isClientSkippedBlock, isClientBlockUnderTranslated } from './untranslated.mjs';
@@ -366,17 +369,24 @@ function getAllSourceText(doc) {
     .join('\n\n');
 }
 
+const isStorageError = (err) => err?.code === 'STORAGE_FULL' || err?.code === 'DOC_TOO_LARGE';
+
+function newDocumentId() {
+  return 'doc-' + Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 function setSaveStatus(status) {
-  if (status === 'saving') {
-    els.saveIndicator.textContent = 'Đang lưu...';
-    els.saveIndicator.style.color = 'var(--text-muted)';
-  } else if (state.storageEngine === 'mongodb') {
-    els.saveIndicator.textContent = `Đã đồng bộ MongoDB (${state.storageDb})`;
-    els.saveIndicator.style.color = 'var(--success)';
-  } else {
-    els.saveIndicator.textContent = 'Đã lưu lịch sử';
-    els.saveIndicator.style.color = 'var(--success)';
-  }
+  // short text (the pane header is narrow); the detail is in the tooltip
+  const [text, color, detail] =
+    status === 'error'
+      ? ['Chưa lưu được', 'var(--danger)', 'Máy chủ chưa lưu tài liệu này']
+      : status === 'saving'
+        ? ['Đang lưu...', 'var(--text-muted)', '']
+        : ['Đã lưu', 'var(--success)', state.storageEngine === 'mongodb' ? `Đã đồng bộ MongoDB (${state.storageDb})` : 'Đã lưu lịch sử'];
+  els.saveIndicator.textContent = text;
+  els.saveIndicator.style.color = color;
+  els.saveIndicator.title = detail;
+  els.saveIndicator.classList.toggle('is-error', status === 'error');
 }
 
 /* ==========================================================================
@@ -585,7 +595,7 @@ function setDocumentPdfAssets(docId, assetsMap) {
 }
 
 const figImgCache = new Map(); // figureCacheKey -> translated figure dataUrl
-const figImgPending = new Set();
+const figImgPending = new Map(); // figureCacheKey -> promise that settles when that figure is composed
 
 /** Figure image with translated labels painted over it (falls back to the original until composed). */
 function getTargetFigureUrl(block, originalUrl) {
@@ -597,22 +607,31 @@ async function warmFigureCache(doc, concurrency = 4) {
   if (!doc || !Array.isArray(doc.blocks)) return false;
   const stack = getDocFontStack(doc) || undefined;
   const jobs = [];
+  const others = []; // already being composed by an earlier call: wait for those too
   for (const b of doc.blocks) {
     if (!figureNeedsComposition(b)) continue;
     const key = figureCacheKey(b);
-    if (figImgCache.has(key) || figImgPending.has(key)) continue;
+    if (figImgCache.has(key)) continue;
+    if (figImgPending.has(key)) {
+      others.push(figImgPending.get(key));
+      continue;
+    }
     const { imageUrl } = getBlockAsset(b, doc.id);
     if (!imageUrl) continue;
-    figImgPending.add(key);
-    jobs.push({ b, key, imageUrl });
+    let done;
+    figImgPending.set(key, new Promise((resolve) => { done = resolve; }));
+    jobs.push({ b, key, imageUrl, done });
   }
-  if (!jobs.length) return false;
+  if (!jobs.length) {
+    await Promise.all(others);
+    return false;
+  }
 
   let changed = false;
   let cursor = 0;
   const worker = async () => {
     while (cursor < jobs.length) {
-      const { b, key, imageUrl } = jobs[cursor++];
+      const { b, key, imageUrl, done } = jobs[cursor++];
       try {
         const url = await composeTranslatedFigure(imageUrl, b.figTexts, stack, { tableMode: Boolean(b.isTableImage) });
         figImgCache.set(key, url);
@@ -624,10 +643,11 @@ async function warmFigureCache(doc, concurrency = 4) {
         // keep original figure if composition fails
       } finally {
         figImgPending.delete(key);
+        done();
       }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, worker));
+  await Promise.all([...Array.from({ length: Math.min(concurrency, jobs.length) }, worker), ...others]);
   return changed;
 }
 
@@ -872,12 +892,20 @@ async function ensureDocumentLoaded(doc) {
   return doc;
 }
 
-async function ensureOriginalPdfLoaded(doc) {
-  if (!doc?.id || !isPdfDoc(doc) || !isDocumentBodyLoaded(doc)) return;
-  if (state.pdfVisualCache.has(doc.id) || state.pdfLoadingDocs.has(doc.id) || state.pdfMissingDocs.has(doc.id)) {
-    return;
-  }
+const pdfLoads = new Map(); // docId -> promise of the load in progress
 
+function ensureOriginalPdfLoaded(doc) {
+  if (!doc?.id || !isPdfDoc(doc) || !isDocumentBodyLoaded(doc)) return Promise.resolve();
+  if (pdfLoads.has(doc.id)) return pdfLoads.get(doc.id);
+  if (state.pdfVisualCache.has(doc.id) || state.pdfLoadingDocs.has(doc.id) || state.pdfMissingDocs.has(doc.id)) {
+    return Promise.resolve();
+  }
+  const load = loadOriginalPdfVisuals(doc).finally(() => pdfLoads.delete(doc.id));
+  pdfLoads.set(doc.id, load);
+  return load;
+}
+
+async function loadOriginalPdfVisuals(doc) {
   state.pdfLoadingDocs.add(doc.id);
   if (state.activeDoc?.id === doc.id) renderWorkspacePanes();
 
@@ -891,6 +919,7 @@ async function ensureOriginalPdfLoaded(doc) {
     state.pdfVisualCache.set(doc.id, visualPages);
     setDocumentPdfAssets(doc.id, assetsMap);
     state.pdfMissingDocs.delete(doc.id);
+    schedulePdfPrewarm();
   } catch (err) {
     console.warn('Could not restore original PDF binary:', err);
     state.pdfMissingDocs.add(doc.id);
@@ -987,6 +1016,7 @@ function renderWorkspacePanes() {
   updateCloseDocButtonState();
   syncMobilePaneVisibility();
   const doc = state.activeDoc;
+  if (!doc) refreshQualityAuditBadge();
   if (!doc && state.inputMode !== 'paste') {
     els.docTitleInput.value = '';
     els.docMetaChips.innerHTML = `<span class="meta-chip">Sẵn sàng nhận PDF · .TEX · DOCX · Markdown</span>`;
@@ -2266,8 +2296,8 @@ function setupSelectionTermLookup() {
       const popH = els.selectionPopover.offsetHeight;
       const finalTop = rect.top - popH - 12 > 14 ? rect.top - popH - 12 : rect.bottom + 12;
       els.selectionPopover.style.top = `${finalTop}px`;
-    } catch {
-      els.popoverDefinition.textContent = 'Không thể tra cứu thuật ngữ lúc này.';
+    } catch (err) {
+      els.popoverDefinition.textContent = err?.status === 429 ? err.message : 'Không thể tra cứu thuật ngữ lúc này.';
     }
   };
 
@@ -2378,8 +2408,11 @@ function schedulePrefetch(doc) {
   }
 }
 
+/** Saves the open document. Returns false (and says why) when the server did not store it. */
 async function persistActiveDocument() {
-  if (!state.activeDoc || !isDocumentBodyLoaded(state.activeDoc)) return;
+  if (!state.activeDoc || !isDocumentBodyLoaded(state.activeDoc)) return false;
+  // chosen here so the original PDF / DOCX stay attached even when the cloud refuses to store the document
+  if (!state.activeDoc.id) state.activeDoc.id = newDocumentId();
   setSaveStatus('saving');
   try {
     const saved = await api.saveDocument(state.activeDoc);
@@ -2392,8 +2425,13 @@ async function persistActiveDocument() {
     renderHistory();
     setSaveStatus('saved');
     schedulePrefetch(saved);
-  } catch {
-    setSaveStatus('saved');
+    schedulePdfPrewarm(2500);
+    return true;
+  } catch (err) {
+    schedulePdfPrewarm(2500);
+    setSaveStatus('error');
+    if (isStorageError(err)) showToast(err.message, 10000);
+    return false;
   }
 }
 
@@ -2600,12 +2638,14 @@ function joinSplitParagraphs(blocks) {
       const { _lenA, _lenB, ...head } = b;
       const done = typeof b.translated === 'string' && b.translated.trim() && b.translated !== b.source;
       if (!done) {
-        out.push({ ...head, source: blocks.find((x) => x.id === b.id).source }, tail);
+        const source = blocks.find((x) => x.id === b.id).source;
+        if (b.kept) out.push({ ...head, source, translated: source }, { ...tail, translated: tail.source, edited: false, translatedBy: b.translatedBy, kept: true }); // both halves as printed
+        else out.push({ ...head, source }, tail);
         continue;
       }
       const [pa, pb] = splitText(b.translated, _lenA || 1, _lenB || 1);
       const orig = blocks.find((x) => x.id === b.id);
-      out.push({ ...head, source: orig.source, translated: pa }, { ...tail, translated: pb, edited: false, translatedBy: b.translatedBy });
+      out.push({ ...head, source: orig.source, translated: pa }, { ...tail, translated: pb, edited: false, translatedBy: b.translatedBy, kept: undefined });
     }
     return reorder(out);
   };
@@ -2628,8 +2668,7 @@ async function translateBlocksProgressively(blocks, options, onProgress = null) 
 /** What the whole paper is about, sent with every request: a chunk from the middle is otherwise translated blind. */
 function documentContext(blocks) {
   const text = (b) => (typeof b?.source === 'string' ? b.source.replace(/\*+/g, '').replace(/\s+/g, ' ').trim() : '');
-  // the journal's name and labels such as "Original Article" are typed as titles too: the article's own title is the longest of the first ones
-  const title = (blocks.slice(0, 20).filter((b) => b.type === 'title').map(text).filter((s) => s.split(' ').length >= 4).sort((a, b) => b.length - a.length)[0] || '').slice(0, 200);
+  const title = pickArticleTitle(blocks).slice(0, 200);
   const at = blocks.findIndex((b) => /^(abstract|summary|tóm tắt|résumé|resumen|resumo|摘要)/i.test(text(b)));
   // without that word: the first long paragraph that is not the list of authors (raised numbers) or their affiliations
   const near = at >= 0 ? blocks.slice(at, at + 4) : blocks.slice(0, 40).filter((b) => b.type === 'paragraph' && !/[¹²³⁴-⁹]/.test(text(b)));
@@ -2649,11 +2688,12 @@ async function translateOnDeviceOnly(blocks, options, tmHits, onProgress) {
   const todo = blocks.filter((b) => !tmHits.has(b.id));
   const done = await translateBlocksOnDevice(todo, {
     ...deviceOptions,
+    documentBlocks: blocks,
     onProgress: (n, total) => onProgress?.(n, total, n, total, `Đang dịch ${n}/${total} đoạn bằng bộ dịch miễn phí ngay trên máy...`)
   });
   const byId = new Map(done.map((b) => [b.id, b]));
   const out = blocks.map((b) => {
-    if (tmHits.has(b.id)) return { ...b, translated: tmHits.get(b.id), edited: false, translatedBy: undefined };
+    if (tmHits.has(b.id)) return { ...b, translated: tmHits.get(b.id), edited: false, translatedBy: undefined, kept: undefined };
     const t = byId.get(b.id) || b;
     return isClientSkippedBlock(t) ? { ...t, translated: t.source } : t;
   });
@@ -2793,7 +2833,8 @@ async function translateBlocksCore(blocks, options, onProgress = null) {
             return;
           }
           if (err?.status === 429) {
-            if (err?.code === 'DAILY_LIMIT' || err?.code === 'RUN_REQUIRED') {
+            if (err?.code === 'DAILY_LIMIT' || err?.code === 'RUN_REQUIRED' || err?.code === 'VOLUME_LIMIT') {
+              if (err.code === 'VOLUME_LIMIT' && !quotaExhausted) showToast(err.message, 9000);
               quotaExhausted = true;
             } else {
               rateLimitedUntil = Math.max(rateLimitedUntil, Date.now() + 2500);
@@ -2886,7 +2927,7 @@ async function translateBlocksCore(blocks, options, onProgress = null) {
     }
     let nextBatch = 0;
     const retryWorker = async () => {
-      while (nextBatch < retryBatches.length && !isAborted()) {
+      while (nextBatch < retryBatches.length && !quotaExhausted && !isAborted()) {
         const idxBatch = retryBatches[nextBatch++];
         const sub = idxBatch.map((idx) => out[idx]);
         try {
@@ -2894,8 +2935,12 @@ async function translateBlocksCore(blocks, options, onProgress = null) {
           (res.blocks || []).forEach((tb, j) => {
             if (idxBatch[j] !== undefined) out[idxBatch[j]] = tb;
           });
-        } catch {
+        } catch (err) {
           // keep best available
+          if (err?.code === 'VOLUME_LIMIT' && !quotaExhausted) {
+            showToast(err.message, 9000);
+            quotaExhausted = true;
+          }
         }
       }
     };
@@ -2911,7 +2956,7 @@ async function translateBlocksCore(blocks, options, onProgress = null) {
       if (onProgress) onProgress(totalChunks, Math.max(1, totalChunks), total, total, `Đang dịch nốt ${left.length} đoạn bằng bộ dịch miễn phí ngay trên máy...`);
       try {
         const asked = left.map((i) => out[i]);
-        const done = await translateBlocksOnDevice(asked, { ...apiOptions, signal });
+        const done = await translateBlocksOnDevice(asked, { ...apiOptions, documentBlocks: out, signal });
         done.forEach((b, j) => {
           if (b !== asked[j]) out[left[j]] = b; // untouched blocks come back as they were
         });
@@ -3063,6 +3108,7 @@ const missedBlocks = (blocks, options) => blocks.filter((b) => !b.edited && isCl
 
 /** Say what was actually done instead of a fixed "100%": what is still missing, and what only a free engine produced. */
 function reportTranslationOutcome(blocks, options, done = 'Đã dịch xong tài liệu & lưu Bộ nhớ dịch (TM)') {
+  schedulePdfPrewarm();
   const prose = blocks.filter((b) => !isClientSkippedBlock(b));
   const missed = missedBlocks(prose, options).length;
   if (missed) {
@@ -3073,7 +3119,7 @@ function reportTranslationOutcome(blocks, options, done = 'Đã dịch xong tài
     return;
   }
   setLiveTranslateProgress(100, `Đã dịch đủ ${prose.length}/${prose.length} đoạn & bảo toàn định dạng!`, true);
-  const spare = prose.filter((b) => b.translatedBy).length;
+  const spare = prose.filter((b) => b.translatedBy && !b.kept).length;
   if (spare) showToast(`Đã dịch đủ; ${spare} đoạn do bộ dịch miễn phí làm nên kém mượt hơn AI. Khi có lại lượt AI, bấm "Dịch tài liệu" để nâng chất lượng.`, 9000);
   else showToast(done);
   setTimeout(() => {
@@ -3110,13 +3156,14 @@ async function fillMissedOnDevice() {
     const done = expand(
       await translateBlocksOnDevice(merged, {
         ...options,
+        documentBlocks: doc.blocks,
         onProgress: (n, total) => setLiveTranslateProgress(Math.min(98, (n / total) * 100), `Đang dịch nốt trên máy ${n}/${total} đoạn...`, true),
         onDownload: (f) => setLiveTranslateProgress(2, `Đang tải gói ngôn ngữ của trình duyệt (${Math.round(f * 100)}%, chỉ một lần)...`, true)
       })
     );
     if (state.activeDoc !== doc) return; // another document was opened meanwhile
     const fresh = new Map(done.filter((b) => typeof b.translated === 'string' && b.translated.trim()).map((b) => [b.id, b]));
-    doc.blocks = doc.blocks.map((b) => (fresh.has(b.id) ? { ...b, translated: fresh.get(b.id).translated, translatedBy: fresh.get(b.id).translatedBy } : b));
+    doc.blocks = doc.blocks.map((b) => (fresh.has(b.id) ? { ...b, translated: fresh.get(b.id).translated, translatedBy: fresh.get(b.id).translatedBy, kept: fresh.get(b.id).kept } : b));
     await persistActiveDocument();
     renderWorkspacePanes();
     reportTranslationOutcome(doc.blocks, options);
@@ -3177,6 +3224,11 @@ async function translateActiveDocument(forceRetranslateFromSource = true) {
   state.activeDoc.domain = els.domainSelect.value;
   state.activeDoc.tone = els.toneSelect.value;
 
+  // 'Translate again' on a text the AI already translated in full asks for a new translation; otherwise the shared memory may answer
+  const prose = state.activeDoc.blocks.filter((b) => !isClientSkippedBlock(b));
+  const fresh = Boolean(forceRetranslateFromSource) && prose.length > 0 && prose.every((b) => b.translated && !b.translatedBy) &&
+    missedBlocks(prose, { sourceLang: state.activeDoc.sourceLang, targetLang: state.activeDoc.targetLang }).length === 0;
+
   const ctl = new AbortController();
   state.translateAbortController = ctl;
 
@@ -3212,6 +3264,7 @@ async function translateActiveDocument(forceRetranslateFromSource = true) {
         tone: state.activeDoc.tone,
         glossary: state.glossary,
         forceRetranslateFromSource,
+        fresh,
         signal: ctl.signal,
         onChunkUpdate: (partialBlocks) => {
           if (!state.activeDoc) return;
@@ -3453,7 +3506,7 @@ async function handleFileUpload(file) {
     );
 
     state.activeDoc = parsedDoc;
-    await persistActiveDocument();
+    const storedInCloud = await persistActiveDocument();
     if (extractedVisualPages && state.activeDoc?.id) {
       state.pdfVisualCache.set(state.activeDoc.id, extractedVisualPages);
       setDocumentPdfAssets(state.activeDoc.id, extractedAssetsMap);
@@ -3461,7 +3514,7 @@ async function handleFileUpload(file) {
       state.pdfViewMode = 'visual';
       if (extractedPdfBytes) {
         // Persist original PDF binary to IndexedDB + MongoDB Atlas so Left Pane ALWAYS shows original PDF!
-        api.uploadDocumentPdf(state.activeDoc.id, extractedPdfBytes).catch(() => {});
+        api.uploadDocumentPdf(state.activeDoc.id, extractedPdfBytes, { cloud: storedInCloud }).catch(() => {});
       }
     }
     if (originalDocxBytes && state.activeDoc?.id) {
@@ -4085,68 +4138,107 @@ function exportVisualPdfOriginalStyle(doc, visualPages) {
   win.document.close();
 }
 
+/* Translated PDF: built in the background on this computer and kept, so the export button downloads it at once. */
+const pdfExporter = createPdfExporter({
+  getPdfBytes: (docId) => api.fetchDocumentPdf(docId),
+  composeFigures: composeFiguresForExport,
+  serverExport: (doc, opts) => api.exportInPlacePdf(doc, opts)
+});
+
+async function composeFiguresForExport(doc) {
+  await ensureOriginalPdfLoaded(doc); // the figure pictures are cut from the original pages
+  await warmFigureCache(doc, 4);
+  const translatedFigures = {};
+  for (const b of doc.blocks || []) {
+    if (!figureNeedsComposition(b)) continue;
+    const composed = figImgCache.get(figureCacheKey(b));
+    if (typeof composed === 'string' && composed.startsWith('data:image/')) translatedFigures[b.id] = composed;
+  }
+  return translatedFigures;
+}
+
+const canExportTranslatedPdf = (doc) =>
+  Boolean(doc && isPdfDoc(doc) && isDocumentBodyLoaded(doc) && !state.pdfMissingDocs.has(doc.id) && (doc.blocks || []).some((b) => b.pdfLayout?.page && b.translated));
+
+let pdfPrewarmTimer = null;
+/** Waits for the document to settle, then builds its translated PDF ahead of the click (skipped on data-saver or very small devices). */
+function schedulePdfPrewarm(delayMs = 1500) {
+  clearTimeout(pdfPrewarmTimer);
+  pdfPrewarmTimer = setTimeout(() => {
+    const doc = state.activeDoc;
+    if (!canExportTranslatedPdf(doc) || state.translateAbortController) return;
+    if (navigator.connection?.saveData || (navigator.deviceMemory || 8) <= 2) return;
+    pdfExporter.prepare(doc, { fontStyle: state.pdfFontOverride }).then(updatePdfMenuHint);
+  }, delayMs);
+}
+
+/** "Ready" under the PDF menu item once a click would download at once. */
+function updatePdfMenuHint() {
+  const sub = document.querySelector('#exportPdfInplace .item-sub');
+  if (!sub) return;
+  const ready = canExportTranslatedPdf(state.activeDoc) && pdfExporter.isReady(state.activeDoc, { fontStyle: state.pdfFontOverride });
+  sub.textContent = ready ? 'Đã sẵn sàng — bấm là tải ngay' : 'Chữ dịch đặt đúng chỗ trên file PDF gốc';
+}
+
+const PDF_STAGES = {
+  load: 'Đang tải bộ tạo PDF (chỉ lần đầu)',
+  figures: 'Đang chuẩn bị hình và bảng',
+  redact: 'Đang xóa chữ gốc',
+  fonts: 'Đang nhúng phông chữ',
+  layout: 'Đang dàn chữ',
+  draw: 'Đang vẽ chữ',
+  save: 'Đang lưu file',
+  done: 'Đang lưu file'
+};
+const pdfExportsRunning = new Set();
+
+async function exportTranslatedPdf(bilingual) {
+  const doc = state.activeDoc;
+  const options = { bilingual, fontStyle: state.pdfFontOverride };
+  if (pdfExportsRunning.has(bilingual)) {
+    showToast('PDF đang được tạo, file sẽ tự tải xuống khi xong.');
+    return;
+  }
+  pdfExportsRunning.add(bilingual);
+  let progress = null;
+  if (!pdfExporter.isReady(doc, options)) {
+    progress = document.createElement('div');
+    progress.className = 'toast';
+    progress.textContent = 'Đang tạo PDF, file sẽ tự tải xuống khi xong...';
+    els.toastContainer.appendChild(progress);
+  }
+  try {
+    const file = await pdfExporter.exportPdf(doc, {
+      ...options,
+      onProgress: (value, stage) => {
+        if (!progress) return;
+        if (stage === 'server') progress.textContent = 'Trình duyệt không tạo được, đang nhờ máy chủ tạo PDF (chậm hơn)...';
+        else progress.textContent = `${PDF_STAGES[stage] || 'Đang tạo PDF'}... ${Math.round((value || 0) * 100)}%`;
+      }
+    });
+    triggerDownload(file.filename, file.blob);
+    showToast(`Đã tải xuống ${file.filename}`, 3500);
+  } catch (err) {
+    showToast(`Lỗi xuất PDF: ${err.message}`, 6000);
+  } finally {
+    progress?.remove();
+    pdfExportsRunning.delete(bilingual);
+  }
+}
+
 async function handleExport(format) {
   if (!requireAuth('xuất file bản dịch')) return;
   if (!state.activeDoc) return;
   els.exportDropdown.classList.remove('open');
 
-  if (format === 'typst-ieee' || format === 'typst-springer' || format === 'typst-thesis') {
-    const tpl = format.replace('typst-', '');
-    showToast(`Đang sắp chữ bài báo chuẩn ${tpl.toUpperCase()} bằng Typst WASM...`, 4000);
-    try {
-      const out = await exportTypstPublication(state.activeDoc, tpl, (msg) => showToast(msg, 3000));
-      triggerDownload(out.filename, out.blob);
-      showToast(
-        out.mode === 'pdf'
-          ? `Đã xuất PDF chuẩn ${tpl.toUpperCase()} (${out.filename}) bằng Typst WASM!`
-          : `Đã tải mã nguồn Typst chuẩn ${tpl.toUpperCase()} (${out.filename}) — mở trực tiếp tại typst.app`,
-        5000
-      );
-    } catch (err) {
-      showToast(`Lỗi xuất Typst: ${err.message}`, 4500);
-    }
+  if (format === 'typst') {
+    triggerDownload(`${safeFileStem(state.activeDoc.title, 'PPP_Translate_Paper')}.typ`, generateTypstSource(state.activeDoc, 'ieee'), 'text/plain;charset=utf-8');
+    showToast('Đã tải mã nguồn Typst (.typ) — mở trực tiếp tại typst.app');
     return;
   }
 
   if (format === 'pdf-inplace' || format === 'pdf-bilingual-inplace') {
-    const isBilingual = format === 'pdf-bilingual-inplace';
-    showToast(
-      isBilingual
-        ? 'Đang tạo PDF song ngữ Gốc | Dịch kèm bảng & sơ đồ đã dịch (MuPDF + pdf-lib)...'
-        : 'Đang tạo PDF vector in-place kèm bảng & sơ đồ đã dịch (MuPDF + pdf-lib)...',
-      5000
-    );
-    try {
-      // Compose all translated figures/charts/table-images in parallel (4 workers) before embedding into the PDF
-      await warmFigureCache(state.activeDoc, 4);
-      const translatedFigures = {};
-      for (const b of state.activeDoc.blocks || []) {
-        if (!figureNeedsComposition(b)) continue;
-        const composed = figImgCache.get(figureCacheKey(b));
-        if (composed && typeof composed === 'string' && composed.startsWith('data:image/')) {
-          translatedFigures[b.id] = composed;
-        }
-      }
-      const out = await api.exportInPlacePdf(state.activeDoc, {
-        bilingual: isBilingual,
-        fontStyle: state.pdfFontOverride || null,
-        translatedFigures
-      });
-      const url = URL.createObjectURL(out.blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = out.filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 4000);
-      showToast(
-        `Đã tải xuống ${out.filename} (${out.blocksPlaced} khối khớp tọa độ gốc · ${out.engine})`,
-        4500
-      );
-    } catch (err) {
-      showToast(`Lỗi xuất PDF in-place: ${err.message}`, 5500);
-    }
+    await exportTranslatedPdf(format === 'pdf-bilingual-inplace');
     return;
   }
 
@@ -4215,14 +4307,7 @@ async function handleExport(format) {
 
   try {
     const file = await api.exportDocument(state.activeDoc, format);
-    if (file.encoding === 'base64' && typeof file.content === 'string') {
-      const bin = atob(file.content);
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      triggerDownload(file.filename, bytes, file.mime);
-    } else {
-      triggerDownload(file.filename, file.content, file.mime);
-    }
+    triggerDownload(file.filename, file.content, file.mime);
     showToast(`Đã xuất file ${file.filename}`);
   } catch (err) {
     showToast(`Lỗi xuất file: ${err.message}`);
@@ -4419,6 +4504,7 @@ function bindEvents() {
       } catch { /* private mode */ }
       applyCustomFontCss();
       renderWorkspacePanes();
+      schedulePdfPrewarm();
       showToast(
         family
           ? `Phông chữ: ${family} (dùng cho bản xem, bản in và file Word)`
@@ -4519,6 +4605,10 @@ function bindEvents() {
     if (pdfInplaceItem) pdfInplaceItem.hidden = !isPdf;
     if (pdfBiInplaceItem) pdfBiInplaceItem.hidden = !isPdf;
     els.exportDropdown.classList.toggle('open');
+    if (isPdf) {
+      updatePdfMenuHint();
+      schedulePdfPrewarm(0);
+    }
   });
   document.addEventListener('click', () => els.exportDropdown.classList.remove('open'));
   els.exportMenu.querySelectorAll('[data-export]').forEach((btn) => {
@@ -4716,8 +4806,14 @@ function populateAcademicDomains() {
 }
 
 function refreshQualityAuditBadge() {
-  if (!state.activeDoc || !els.openAuditBtn) return;
-  const audit = runQualityAudit(state.activeDoc, state.glossary);
+  if (!els.openAuditBtn) return;
+  const audit = state.activeDoc ? runQualityAudit(state.activeDoc, state.glossary) : null;
+  // nothing open, or nothing checkable yet: no score to show
+  if (!audit || !audit.totalChecks) {
+    els.openAuditBtn.classList.remove('has-warn', 'has-error');
+    els.auditBadgeText.textContent = 'Kiểm tra';
+    return audit;
+  }
   const errors = audit.issues.filter((i) => i.severity === 'error').length;
   const warns = audit.issues.filter((i) => i.severity === 'warn').length;
 
@@ -6054,7 +6150,8 @@ function bindFourPillarEvents() {
             }
           );
 
-          const saved = await api.saveDocument({
+          const draft = {
+            id: newDocumentId(),
             title,
             folderId: state.activeFolderId || 'all',
             sourceType,
@@ -6064,7 +6161,22 @@ function bindFourPillarEvents() {
             domain: els.domainSelect.value,
             tone: els.toneSelect.value,
             blocks: translated
-          });
+          };
+          let saved;
+          try {
+            saved = await api.saveDocument(draft);
+          } catch (saveErr) {
+            if (!isStorageError(saveErr)) throw saveErr;
+            // the translation is done: keep it downloadable even though the cloud did not take it
+            item.doc = draft;
+            item.pct = 100;
+            item.status = 'done';
+            item.label = 'Xong · chưa lưu được vào lịch sử (hãy tải ZIP)';
+            renderBatchQueue();
+            showToast(saveErr.message, 10000);
+            if (saveErr.code === 'STORAGE_FULL') break;
+            continue;
+          }
           state.documents.unshift(saved);
           item.doc = saved;
           item.pct = 100;

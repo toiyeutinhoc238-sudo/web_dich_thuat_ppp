@@ -25,6 +25,9 @@ jobs:
       - name: Setup Pages
         uses: actions/configure-pages@v5
 
+      - name: Copy the PDF export fonts into the site
+        run: mkdir -p public/assets/fonts && cp lib/fonts/*.ttf public/assets/fonts/
+
       - name: Upload static frontend artifact
         uses: actions/upload-pages-artifact@v3
         with:
