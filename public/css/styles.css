@@ -4279,6 +4279,18 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
   background: #dc2626;
   color: #ffffff;
 }
+/* the job is over: nothing spins, and the button only closes the bar */
+.live-translate-bar.is-done .spinner-inline {
+  display: none;
+}
+.live-translate-bar.is-done .btn-cancel-translate {
+  border-color: rgba(100, 116, 139, 0.35);
+  background: transparent;
+  color: inherit;
+}
+.live-translate-bar.is-done .btn-cancel-translate:hover {
+  background: rgba(100, 116, 139, 0.12);
+}
 .live-progress-track {
   width: 100%;
   height: 6px;

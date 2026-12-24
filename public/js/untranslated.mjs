@@ -54,6 +54,24 @@ function hasEnglishSentence(text) {
   return false;
 }
 
+// the marks of languages written in their own letters: text without any of them is not waiting for a translation
+const OWN_LETTERS = {
+  vi: /[ăâđêôơưàảãáạằẳẵắặầẩẫấậèẻẽéẹềểễếệìỉĩíịòỏõóọồổỗốộờởỡớợùủũúụừửữứựỳỷỹýỵ]/i,
+  zh: /\p{Script=Han}/u,
+  ja: /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u,
+  ko: /\p{Script=Hangul}/u,
+  ru: /\p{Script=Cyrillic}/u,
+  uk: /\p{Script=Cyrillic}/u,
+  th: /\p{Script=Thai}/u,
+  ar: /\p{Script=Arabic}/u,
+  hi: /\p{Script=Devanagari}/u
+};
+
+export function hasNoSourceLetters(text, sourceLang) {
+  const own = OWN_LETTERS[String(sourceLang || '').split('-')[0]];
+  return Boolean(own) && !own.test(String(text || '').normalize('NFC'));
+}
+
 export function isClientBlockUnderTranslated(b, options) {
   if (isClientSkippedBlock(b)) return false;
   const targetLang = options?.targetLang || 'vi';
@@ -82,7 +100,8 @@ export function isClientBlockUnderTranslated(b, options) {
       .trim();
 
   if (norm(src).length >= 4 && norm(val) === norm(src)) {
-    if (isNameLine(src)) return false;
+    // "Science and Technology" under a Vietnamese author's name is already in the other language
+    if (isNameLine(src) || hasNoSourceLetters(src, sourceLang)) return false;
     const proseWords = norm(src)
       .replace(/\b(?:hsk|tam|gbl|lms|html|pdf|doi|issn|isbn|ai|ml|nlp|api|url)\b/gi, '')
       .match(/[a-z\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]{3,}/gi);

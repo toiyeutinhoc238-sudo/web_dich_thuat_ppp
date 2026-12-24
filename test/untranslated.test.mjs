@@ -44,3 +44,17 @@ test('addresses and citation groups are not sent at all', () => {
     assert.equal(flagged(source, source), false, source);
   }
 });
+
+test('English lines inside a Vietnamese paper are done, not untranslated', () => {
+  const VI_TO_EN = { sourceLang: 'vi', targetLang: 'en' };
+  const both = (source, translated) => {
+    const client = isClientBlockUnderTranslated({ type: 'paragraph', source, translated }, VI_TO_EN);
+    assert.equal(client, isBlockUnderTranslated({ type: 'paragraph', source, translated }, translated, VI_TO_EN), source);
+    return client;
+  };
+  for (const line of ['Science and Technology', 'of Technology', 't t a “Support Vector Machines”']) assert.equal(both(line, line), false, line);
+  const sentence = 'Việc phân nhóm các cụm từ tiếng Việt đóng một vai trò hết sức quan trọng.';
+  assert.equal(both(sentence, sentence), true);
+  // the other direction is unchanged: English left in an English-to-Vietnamese job is still reported
+  assert.equal(flagged('Science and Technology', 'Science and Technology'), true);
+});

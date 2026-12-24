@@ -4463,6 +4463,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       type = 'info-bar';
     } else if (isPageOne && foundPage1Title && b.y < pageH * 0.36 && /^——/.test(clean)) {
       type = 'heading';
+    } else if (isPageOne && /^(Summary|Tóm\s*tắt|Từ\s*khóa|Giới\s*thiệu|Đặt\s*vấn\s*đề|Resumen|Resumo|Résumé|Zusammenfassung)\s*[:：.]?$/i.test(clean)) {
+      type = 'heading'; // a bare section word under the authors, often bold: not one of them
     } else if (
       isPageOne &&
       foundPage1Title &&

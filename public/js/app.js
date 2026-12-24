@@ -49,6 +49,7 @@ import { safeFileStem } from './text-export.mjs';
 import { lookupTmBlocks, storeTmBlocks, exportGlossaryCsv, parseGlossaryImport } from './translation-memory.js';
 import { deviceTranslatorSupported, deviceAvailability, primeDeviceTranslator, translateBlocksOnDevice } from './device-translator.js';
 import { isClientSkippedBlock, isClientBlockUnderTranslated } from './untranslated.mjs';
+import { translateStandardHeading } from './heading-terms.mjs';
 import { createZipBlob } from './batch-zip.js';
 import { attachWindowedPdfImageManager } from './pdf-lazy-canvas.js';
 
@@ -401,9 +402,15 @@ function setLoaderProgress(pct, subtitle = null, { allowReset = false } = {}) {
   if (subtitle && els.loaderSubtitle) els.loaderSubtitle.textContent = subtitle;
 }
 
-function setLiveTranslateProgress(pct, text = '', visible = true) {
+let liveBarTimer = null;
+
+/** `done`: the job is over, so no spinner and the button only closes the bar. */
+function setLiveTranslateProgress(pct, text = '', visible = true, done = false) {
   if (!els.liveTranslateBar) return;
+  clearTimeout(liveBarTimer); // a newer update is never hidden by an older job's timer
   els.liveTranslateBar.classList.toggle('hidden', !visible);
+  els.liveTranslateBar.classList.toggle('is-done', done);
+  if (els.cancelTranslateBtn) els.cancelTranslateBtn.textContent = done ? 'Đóng' : 'Dừng dịch';
   const clamped = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
   if (els.liveTranslatePct) els.liveTranslatePct.textContent = `${clamped}%`;
   if (els.liveTranslateFill) els.liveTranslateFill.style.width = `${clamped}%`;
@@ -3106,25 +3113,28 @@ async function refreshOutdatedPdfExtraction(doc) {
 /** Prose blocks that still have no translation (blocks the user edited are theirs). */
 const missedBlocks = (blocks, options) => blocks.filter((b) => !b.edited && isClientBlockUnderTranslated(b, options));
 
+/** The bar says how the job ended, then leaves by itself. */
+function finishLiveProgress(text, ms = 2500) {
+  setLiveTranslateProgress(100, text, true, true);
+  liveBarTimer = setTimeout(() => setLiveTranslateProgress(0, '', false), ms);
+}
+
 /** Say what was actually done instead of a fixed "100%": what is still missing, and what only a free engine produced. */
 function reportTranslationOutcome(blocks, options, done = 'Đã dịch xong tài liệu & lưu Bộ nhớ dịch (TM)') {
   schedulePdfPrewarm();
   const prose = blocks.filter((b) => !isClientSkippedBlock(b));
   const missed = missedBlocks(prose, options).length;
   if (missed) {
-    setLiveTranslateProgress(100, `Đã dịch ${prose.length - missed}/${prose.length} đoạn — còn ${missed} đoạn chưa dịch được.`, true);
+    finishLiveProgress(`Đã dịch ${prose.length - missed}/${prose.length} đoạn — còn ${missed} đoạn chưa dịch được.`, 10000);
     const msg = `Còn ${missed}/${prose.length} đoạn chưa dịch được.`;
     if (deviceTranslatorSupported()) showActionToast(msg, 'Dịch nốt trên máy (miễn phí)', fillMissedOnDevice, 15000);
     else showToast(`${msg} Hãy bấm "Dịch tài liệu" lại sau ít phút.`, 8000);
     return;
   }
-  setLiveTranslateProgress(100, `Đã dịch đủ ${prose.length}/${prose.length} đoạn & bảo toàn định dạng!`, true);
+  finishLiveProgress(`Đã dịch đủ ${prose.length}/${prose.length} đoạn & bảo toàn định dạng!`);
   const spare = prose.filter((b) => b.translatedBy && !b.kept).length;
   if (spare) showToast(`Đã dịch đủ; ${spare} đoạn do bộ dịch miễn phí làm nên kém mượt hơn AI. Khi có lại lượt AI, bấm "Dịch tài liệu" để nâng chất lượng.`, 9000);
   else showToast(done);
-  setTimeout(() => {
-    if (state.translateAbortController === null) setLiveTranslateProgress(0, '', false);
-  }, 2500);
 }
 
 /** Start the browser translator's one-time download during a click (only a user gesture may start it). */
@@ -3222,6 +3232,9 @@ async function translateActiveDocument(forceRetranslateFromSource = true) {
   state.activeDoc.sourceLang = els.sourceLangSelect.value;
   state.activeDoc.targetLang = els.targetLangSelect.value;
   state.activeDoc.domain = els.domainSelect.value;
+  state.activeDoc.blocks = state.activeDoc.blocks.map((b) =>
+    b.type === 'authors' && translateStandardHeading(b.source, state.activeDoc.sourceLang, state.activeDoc.targetLang) !== null ? { ...b, type: 'heading', level: 2 } : b
+  );
   state.activeDoc.tone = els.toneSelect.value;
 
   // 'Translate again' on a text the AI already translated in full asks for a new translation; otherwise the shared memory may answer
@@ -3289,14 +3302,11 @@ async function translateActiveDocument(forceRetranslateFromSource = true) {
     renderWorkspacePanes();
 
     if (ctl.signal.aborted) {
-      setLiveTranslateProgress(100, 'Đã dừng dịch theo yêu cầu — các phần đã dịch xong vẫn được lưu lại.', true);
+      finishLiveProgress('Đã dừng dịch theo yêu cầu — các phần đã dịch xong vẫn được lưu lại.');
       showToast('Đã dừng dịch — giữ nguyên các phần đã hoàn thành');
     } else {
       reportTranslationOutcome(translatedBlocks, { sourceLang: els.sourceLangSelect.value, targetLang: els.targetLangSelect.value });
     }
-    setTimeout(() => {
-      if (state.translateAbortController === null) setLiveTranslateProgress(0, '', false);
-    }, 1800);
   } catch (err) {
     setLiveTranslateProgress(0, '', false);
     if (err?.status === 429 && err?.code === 'DAILY_LIMIT') {
@@ -5657,7 +5667,9 @@ function showInlineCitationTooltip(pillEl) {
 function bindFourPillarEvents() {
   // 0. Live Cancel Button & Consolidated AI Tools Menu
   els.cancelTranslateBtn?.addEventListener('click', () => {
-    if (state.translateAbortController) {
+    if (els.liveTranslateBar.classList.contains('is-done')) {
+      setLiveTranslateProgress(0, '', false);
+    } else if (state.translateAbortController) {
       state.translateAbortController.abort();
       setLiveTranslateProgress(
         parseInt(els.liveTranslatePct?.textContent || '0', 10) || 0,
