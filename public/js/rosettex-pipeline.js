@@ -599,10 +599,13 @@ export function runQualityAudit(doc, glossary = []) {
       const srcCounts = countNumbers(srcPlain), trgCounts = countNumbers(trgPlain);
       for (const [k, v] of srcCounts) if (k.length >= 3 && v.n > (trgCounts.get(k)?.n || 0) && !missingNums.includes(v.first)) missingNums.push(v.first);
       // identifiers made of letters and digits ("11B2", "CD34", "PM2.5") stay as written, or at least keep their number ("K34" -> "Cohort 34")
-      for (const id of new Set(srcPlain.match(/(?<![\p{L}\p{N}])(?:\p{L}{1,6}\d+[\p{L}\d]*|\d+\p{L}{1,3}\d+[\p{L}\d]*)(?![\p{L}\p{N}])/gu) || [])) {
-        if (id.length < 3 || trgPlain.includes(id)) continue;
+      // (outside addresses and links, which are checked on their own: "17b2x@uni.edu" does not keep the code "17B2")
+      const noLinks = (t) => t.replace(/https?:\/\/\S+|[\w.+-]+@[\w.-]+\.\w+/g, ' ');
+      const trgWords = noLinks(trgPlain);
+      for (const id of new Set(noLinks(srcPlain).match(/(?<![\p{L}\p{N}])(?:\p{L}{1,6}\d+[\p{L}\d]*|\d+\p{L}{1,3}\d+[\p{L}\d]*)(?![\p{L}\p{N}])/gu) || [])) {
+        if (id.length < 3 || trgWords.includes(id)) continue;
         if (/^\d/.test(id)) { // "11B2": a class / code name, never translated
-          if (!trgPlain.toLowerCase().includes(id.toLowerCase()) && !missingNums.includes(id)) missingNums.push(id);
+          if (!trgWords.toLowerCase().includes(id.toLowerCase()) && !missingNums.includes(id)) missingNums.push(id);
           continue;
         }
         const digits = id.match(/\d{2,}/g) || [];

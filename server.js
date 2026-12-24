@@ -68,6 +68,7 @@ const DAILY_TRANSLATION_LIMIT = Number(process.env.DAILY_TRANSLATION_LIMIT) || 5
 const OCR_DAILY_LIMIT_PER_USER = Number(process.env.OCR_DAILY_LIMIT_PER_USER) || 60;
 const { exportMarkdown, exportBilingualMarkdown, exportDocxPackage, safeFileStem } = require('./lib/exporter');
 const { generateInPlaceTranslatedPdf } = require('./lib/pdf-inplace');
+const { steps: defenseSteps } = require('./lib/defense');
 const { createLimiter } = require('./lib/heavy-slot');
 // MuPDF + pdf-lib jobs are memory hungry: one at a time (4 waiting) keeps a 512 MB instance alive when several people export together
 const heavyJobs = createLimiter(1, 4);
@@ -210,6 +211,7 @@ function boundedGlossary(list) {
 /** Daily allowances of the other AI features. Each takes one unit; sends the 429 itself and returns false when used up. */
 const ALLOWANCES = {
   assist: { max: LIMITS.assistPerDay, what: 'lượt hỏi đáp và tóm tắt AI', note: '' },
+  defense: { max: LIMITS.defensePerDay, what: 'lượt phản biện và vấn đáp AI', note: '' },
   explain: { max: LIMITS.explainPerDay, what: 'lượt giải thích thuật ngữ bằng AI', note: ' Từ điển và Wikipedia vẫn dùng được.' }
 };
 async function takeAllowance(res, field, userId, email) {
@@ -967,6 +969,20 @@ async function handleApi(req, res, pathname) {
     if (!(await takeAllowance(res, 'assist', userId, user?.email))) return;
     const out = await answerPaperQuestion(clip(body.question, 2000), body.passages || [], { title: clip(body.docMeta?.title, 300) });
     return sendJson(res, 200, out);
+  }
+
+  // POST /api/defense/questions | grade | verdict -> mock defense: an AI committee reviews the paper, asks and marks
+  if (method === 'POST' && pathname.startsWith('/api/defense/')) {
+    const step = defenseSteps.get(pathname.slice('/api/defense/'.length));
+    if (step) {
+      const rl = checkRateLimit('defense', String(userId), 60, 15 * 60 * 1000);
+      if (!rl.ok) {
+        return sendJson(res, 429, { error: 'Bạn thao tác quá nhanh. Vui lòng thử lại sau ít phút.', code: 'RATE_LIMITED' }, { 'Retry-After': String(rl.retryAfterSec) });
+      }
+      const body = await readRequestBody(req, 1024 * 1024);
+      if (!(await takeAllowance(res, 'defense', userId, user?.email))) return;
+      return sendJson(res, 200, await step(body));
+    }
   }
 
   // POST /api/explain-term -> Explain highlighted term

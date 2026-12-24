@@ -14,7 +14,7 @@ import {
   maskAcademicPlaceholders,
   restoreAcademicPlaceholders
 } from './rosettex-pipeline.js';
-import { checkTranslation, blockingIssues, issueNote, isRunawayTranslation, isReferenceEntry, GRAMMAR_FIDELITY, getDomainStyleNote, getSourceLangNote } from './translation-checks.mjs';
+import { checkTranslation, blockingIssues, issueNote, repairRank, pickRepairs, isRunawayTranslation, isReferenceEntry, GRAMMAR_FIDELITY, getDomainStyleNote, getSourceLangNote } from './translation-checks.mjs';
 import { isAlreadyInTargetLanguage } from './untranslated.mjs';
 import { DOMAIN_NAMES } from './domains.js';
 import { generateContent, createModelState, modelChain } from './gemini-core.mjs';
@@ -327,6 +327,7 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
         '1. Translate 100% of EVERY input item and EVERY sentence inside each item (including short headings like "Abstract", "Keywords", "1. Introduction", "References", captions, bullets, affiliations & notes).',
         '1b. Keep every abbreviation as written; never expand or explain one unless the source does.',
         '1c. Each item is translated on its own, even when it is only the end of a sentence: never complete it with, or move into it, the text of other items.',
+        '1d. A title or heading is translated completely: every noun and qualifier of the source appears in the translation ("air quality" is never just "air").',
         '2. Every token wrapped in ⟦...⟧ (such as ⟦MATH_1⟧, ⟦DMATH_2⟧, ⟦CITE_3⟧, ⟦REF_4⟧, ⟦URL_5⟧) is a protected placeholder. Keep EVERY ⟦...⟧ token 100% verbatim in the exact grammatical position.',
         '3. NEVER add new LaTeX $...$ or \\% around plain numbers, percentages, means, or sample sizes (write 88.2%, 4.35, n = 68 in plain text unless the input already had $...$).',
         '3b. Keep Unicode mathematical letters (𝑁, 𝑝, 𝑡, 𝑑, 𝑇, 𝑔 …), superscripts/subscripts (¹²³⁴⁵⁶, ₀₁₂₃₄₅₆₇₈₉, ²⁺, ³⁺, ⁻¹), chemical formulas (NiFe₂O₄, H₂O, CO₂), Greek letters and symbols (μ_B, ≤ ≥ ± × ∑ …) EXACTLY as in the source; never flatten them into plain digits or insert spaces inside formulas.',
@@ -407,10 +408,10 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
     const val = translatedMap.get(b.id);
     if (!val) continue;
     const iss = blockingIssues(checkTranslation({ source: b.source, translated: val, type: b.type }, targetLang));
-    if (iss.length) bad.push({ b, count: iss.length, note: issueNote(iss), prev: val, minor: iss.every((i) => i.kind === 'leftover') });
+    if (iss.length) bad.push({ b, count: iss.length, note: issueNote(iss), prev: val, ...repairRank(iss) });
   }
-  const redo = bad.length > 60 ? bad.filter((x) => !x.minor) : bad;
-  if (redo.length > 0 && redo.length <= 60 && !geminiRunState.quotaHit) {
+  const redo = pickRepairs(bad);
+  if (redo.length > 0 && !geminiRunState.quotaHit) {
     for (const x of redo) translatedMap.delete(x.b.id);
     await translateChunkList(redo.map((x) => ({ ...x.b, note: x.note })), 20, 6000, true);
     for (const x of redo) {

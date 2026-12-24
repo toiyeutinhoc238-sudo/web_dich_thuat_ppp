@@ -97,6 +97,33 @@ async function buildPreviousArticleTailPaper() {
   return Buffer.from(await pdf.save());
 }
 
+/** A journal page that starts with the end of the article before it: its reference list, then the next article. */
+async function buildArticleAfterReferencesPaper() {
+  const { pdf, bold, put, center } = await newPaper();
+  const p1 = pdf.addPage([W, H]);
+  for (let i = 0; i < 4; i++) put(p1, `TAILOFPREVIOUS ${sentence(480 + i, 12)}`, 72, 64 + i * 12, 10);
+  put(p1, 'References', 72, 130, 10, bold);
+  for (let i = 0; i < 8; i++) put(p1, `[${i + 1}] ${sentence(500 + i, 10)} Journal of Things, 20${10 + i}.`, 72, 150 + i * 10, 8);
+  center(p1, 'NEXTARTICLE A STUDY PRINTED RIGHT UNDER THE LIST', 270, 14, bold);
+  for (let i = 0; i < 30; i++) put(p1, `ABSTRACTLINE ${sentence(550 + i, 12)} in 2021.`, 72, 310 + i * 12, 10);
+  const p2 = pdf.addPage([W, H]);
+  for (let i = 0; i < 50; i++) put(p2, `BODYLINE ${sentence(900 + i, 12)}`, 72, 60 + i * 12, 10);
+  return Buffer.from(await pdf.save());
+}
+
+/** A reference list that runs over a page: only a running head in small type stands above the first entry there. */
+async function buildReferencesOverPagesPaper() {
+  const { pdf, bold, put } = await newPaper();
+  const p1 = pdf.addPage([W, H]);
+  for (let i = 0; i < 20; i++) put(p1, `BODYLINE ${sentence(950 + i, 12)}`, 72, 60 + i * 12, 10);
+  put(p1, 'References', 72, 320, 11, bold);
+  for (let i = 0; i < 8; i++) put(p1, `[${i + 1}] FIRSTPAGE ${sentence(970 + i, 9)} Journal of Things, 20${10 + i}.`, 72, 340 + i * 12, 10);
+  const p2 = pdf.addPage([W, H]);
+  put(p2, 'Alice Example and others, a small note above the list', 72, 64, 7);
+  for (let i = 0; i < 30; i++) put(p2, `NEXTPAGE ${sentence(1000 + i, 11)}`, 72, 84 + i * 13, 11);
+  return Buffer.from(await pdf.save());
+}
+
 /** Page 2 whose body column starts directly under the running header, in a script with short lines (CJK / Thai: few characters but a full line in width; wide letters stand in for it). */
 async function buildShortLinePaper() {
   const { pdf, put, reg } = await newPaper();
@@ -303,4 +330,21 @@ test('layout (synthetic paper): the lines of a lettered list stay apart, a hangi
   assert.match(page2[one + 1], /^2\) A computation.*ENUMSTART.*3\) Human saliency/);
   assert.match(page2[one + 2], /^4\) saliency/);
   assert.ok(page2.includes('1. Weighing All Child At Once (BOXEND)'), starts.join(' | '));
+});
+
+test('layout (synthetic paper): the article printed under another article\'s references is not read as references', { skip: skipAll, timeout: 300000 }, async () => {
+  const { report } = auditPdf(await buildArticleAfterReferencesPaper());
+  const typesOf = (mark) => [...new Set(report.list.filter((b) => b.source.includes(mark)).map((b) => b.type))];
+  assert.deepEqual(typesOf('Journal of Things'), ['reference']);
+  for (const mark of ['NEXTARTICLE', 'ABSTRACTLINE', 'BODYLINE']) {
+    const types = typesOf(mark);
+    assert.ok(types.length && !types.includes('reference'), `${mark}: ${types}`);
+  }
+});
+
+test('layout (synthetic paper): a reference list that goes on over a page stays a reference list', { skip: skipAll, timeout: 300000 }, async () => {
+  const { report } = auditPdf(await buildReferencesOverPagesPaper());
+  const typesOf = (mark) => [...new Set(report.list.filter((b) => b.source.includes(mark)).map((b) => b.type))];
+  assert.deepEqual(typesOf('FIRSTPAGE'), ['reference']);
+  assert.deepEqual(typesOf('NEXTPAGE'), ['reference']);
 });

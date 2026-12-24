@@ -7,7 +7,10 @@ const { pathToFileURL } = require('url');
 const N = Math.max(8, parseInt(process.argv[2], 10) || 1000000);
 let seed = (parseInt(process.argv[3], 10) || Date.now()) >>> 0;
 const SEED0 = seed;
-function rnd() { seed |= 0; seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }
+// sfc32, a 128-bit state: hundreds of millions of cases do not go round the cycle of a smaller generator
+let sa = 0x9e3779b9, sb = 0x243f6a88, sc = 0xb7e15162, sd = (seed ^ 0xdeadbeef) >>> 0;
+function rnd() { const t = (((sa + sb) | 0) + sd) | 0; sd = (sd + 1) | 0; sa = sb ^ (sb >>> 9); sb = (sc + (sc << 3)) | 0; sc = (((sc << 21) | (sc >>> 11)) + t) | 0; return (t >>> 0) / 4294967296; }
+for (let i = 0; i < 20; i++) rnd();
 const ri = (n) => Math.floor(rnd() * n);
 const pick = (a) => a[ri(a.length)];
 

@@ -4477,3 +4477,107 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
   gap: 8px;
   flex-wrap: wrap;
 }
+
+/* ==========================================================================
+   MOCK DEFENSE (phản biện & vấn đáp thử)
+   ========================================================================== */
+.defense-modal-card { max-width: 760px; max-height: min(92vh, 920px); display: flex; flex-direction: column; }
+.defense-body { overflow-y: auto; overscroll-behavior: contain; padding-top: 16px; }
+.defense-header-actions { display: flex; align-items: center; gap: 8px; }
+.defense-setup { display: grid; gap: 12px; }
+.defense-intro { margin: 0; font-size: 13.5px; line-height: 1.6; color: var(--text-secondary); }
+.defense-field { display: grid; gap: 5px; font-size: 12.5px; font-weight: 700; color: var(--text-secondary); }
+.defense-field select {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font: inherit;
+  font-weight: 500;
+  font-size: 13.5px;
+}
+.defense-heading { margin: 0 0 6px; font-family: var(--font-display); font-size: 15px; }
+.defense-meta { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.defense-chip {
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--bg-surface-subtle);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+}
+.defense-chip.level-1 { color: var(--success); background: var(--success-soft); }
+.defense-chip.level-2 { color: var(--warn); background: var(--warn-soft); }
+.defense-chip.level-3 { color: var(--danger); background: rgba(200, 40, 41, 0.1); }
+.defense-question { margin: 0 0 12px; font-size: 15.5px; font-weight: 600; line-height: 1.6; color: var(--text-primary); }
+.defense-answer-input {
+  width: 100%;
+  min-height: 110px;
+  resize: vertical;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.defense-answer-input:focus { outline: 2px solid var(--accent-ring); border-color: var(--accent); }
+.defense-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+.defense-quote {
+  margin: 8px 0;
+  padding: 9px 12px;
+  white-space: pre-wrap;
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-subtle);
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+.defense-mark { display: flex; align-items: baseline; gap: 10px; margin-top: 10px; }
+.defense-score { font-family: var(--font-display); font-size: 24px; font-weight: 800; }
+.defense-score.good { color: var(--success); }
+.defense-score.mid { color: var(--warn); }
+.defense-score.low { color: var(--danger); }
+.defense-card { margin-top: 10px; padding: 11px 14px; border: 1px solid var(--border); border-radius: var(--radius-md); }
+.defense-card h4 { margin: 0 0 6px; font-size: 12.5px; text-transform: uppercase; letter-spacing: 0.03em; color: var(--text-muted); }
+.defense-card summary { cursor: pointer; font-weight: 700; font-size: 13px; }
+.defense-card p, .defense-card ul { margin: 6px 0 0; font-size: 13.5px; line-height: 1.6; }
+.defense-card ul { padding-left: 18px; }
+.defense-rows li { margin-bottom: 12px; }
+.defense-follow { margin-top: 16px; padding-top: 12px; border-top: 1px dashed var(--border-strong); }
+.defense-follow > h4 { margin: 0 0 6px; font-size: 13px; color: var(--accent); }
+.defense-link {
+  display: block;
+  margin-top: 14px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.defense-note { margin: 12px 0 0; font-size: 12px; color: var(--text-muted); }
+.defense-busy { margin: 14px 0 0; font-size: 13.5px; font-weight: 600; color: var(--accent); }
+.defense-busy::before {
+  content: '';
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 8px;
+  vertical-align: -1px;
+  border: 2px solid var(--accent-soft);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: defense-spin 0.8s linear infinite;
+}
+@keyframes defense-spin { to { transform: rotate(360deg); } }
+.defense-error { margin: 12px 0 0; font-size: 13.5px; color: var(--danger); }
+@media (max-width: 640px) {
+  .defense-modal-card { max-height: 94vh; }
+  .defense-body { padding: 14px 16px 20px; }
+}

@@ -432,6 +432,13 @@ export const api = {
           () => localEngine.summarizeDocument(doc)
         ),
 
+  // mock defense; static hosting has no model, the app then asks its own classic questions
+  defense: (step, payload) =>
+    withFallback(
+      () => requestJson(`/api/defense/${step}`, { method: 'POST', body: JSON.stringify(payload) }),
+      async () => ({ unavailable: true })
+    ),
+
   chatPaper: ({ question, passages, docMeta }) =>
     withFallback(
       () => requestJson('/api/chat-paper', { method: 'POST', body: JSON.stringify({ question, passages, docMeta }) }),

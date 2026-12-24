@@ -352,6 +352,10 @@
                 <span class="item-title">Tóm tắt nhanh bài báo (AI Summary)</span>
                 <span class="item-sub">Trích xuất Mục tiêu, Phương pháp, Kết quả &amp; Hạn chế</span>
               </button>
+              <button type="button" class="dropdown-item" id="openDefenseBtn">
+                <span class="item-title">Phản biện &amp; vấn đáp thử (Hội đồng AI)</span>
+                <span class="item-sub">Nhận xét bài, hỏi từ dễ đến khó, chấm câu trả lời của bạn</span>
+              </button>
               <button type="button" class="dropdown-item" id="openGlossaryBtn">
                 <span class="item-title">Từ điển thuật ngữ (Glossary) <span class="menu-badge" id="glossaryCountBadge">0</span></span>
                 <span class="item-sub">Ghim từ giữ nguyên/dịch cố định &amp; Nhập/Xuất CSV</span>
@@ -366,9 +370,9 @@
               </button>
               <div class="dropdown-divider"></div>
               <div class="dropdown-label">Chế độ dịch nâng cao &amp; hàng loạt</div>
-              <label class="dropdown-item dropdown-toggle-item" title="Chu trình 3 bước kiểu Andrew Ng: Dịch nháp → AI phản biện thuật ngữ → Hiệu đính bản cuối">
+              <label class="dropdown-item dropdown-toggle-item" title="Chu trình 3 bước kiểu Andrew Ng: Dịch nháp → AI soát thuật ngữ → Hiệu đính bản cuối">
                 <span class="dropdown-toggle-copy">
-                  <span class="item-title">Chế độ Phản biện AI (Reflection)</span>
+                  <span class="item-title">Soát lại bản dịch bằng AI (Reflection)</span>
                   <span class="item-sub">Tự rà soát thuật ngữ &amp; nâng văn phong chuẩn tạp chí</span>
                 </span>
                 <input type="checkbox" id="reflectionToggle" class="menu-switch-input" />
@@ -999,6 +1003,29 @@
   </aside>
 
   <!-- =========================================================
+       MODAL: Mock defense (AI committee: comments, questions from easy to hard, marking)
+  ========================================================== -->
+  <div class="modal-backdrop hidden" id="defenseModal" role="dialog" aria-modal="true" aria-labelledby="defenseModalTitle">
+    <div class="modal-card defense-modal-card">
+      <div class="modal-header">
+        <div>
+          <h3 id="defenseModalTitle">Phản biện &amp; vấn đáp thử</h3>
+          <p>Hội đồng AI nhận xét bài, hỏi từ dễ đến khó và chấm câu trả lời của bạn</p>
+        </div>
+        <div class="defense-header-actions">
+          <button type="button" class="btn-outline btn-sm hidden" id="defenseNewBtn">Phiên mới</button>
+          <button type="button" class="icon-btn" id="closeDefenseModalBtn" aria-label="Đóng">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+      </div>
+      <div class="modal-body defense-body" id="defenseBody"></div>
+    </div>
+  </div>
+
+  <!-- ==========================================================
        MODAL: Citation Generator (APA / IEEE / Chicago / Vancouver / BibTeX)
   ========================================================== -->
   <div class="modal-backdrop hidden" id="citationModal" role="dialog" aria-modal="true" aria-labelledby="citationModalTitle">

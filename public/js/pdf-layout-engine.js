@@ -3942,6 +3942,14 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       inReferences = false;
     }
 
+    // ...and when the next article starts under the list (journals that print one article after another): a wide line in
+    // the body of the page, set far larger than the entries and than the usual type of the page, is its title. (A running
+    // head can be the only thing above an entry, so the entries alone are not a safe measure.)
+    if (inReferences && ln.y > pageH * 0.07 && ln.y < pageH * 0.9 && ln.width > pageW * 0.4 && ln.text.trim().length >= 20 && !REF_HEADING_RE.test(ln.text) && !/https?:|www\.|\bdoi\b|issn|\bvol(?:ume)?\.?\s*\d/i.test(ln.text) && !/^\s*(?:\[\d{1,3}\]|\d{1,3}\.)\s|\((?:19|20)\d{2}[a-z]?\)|(?:19|20)\d{2}\s*[;:]/.test(ln.text)) {
+      const entry = [...grouped].reverse().find((g) => g.isRefEntry);
+      if (ln.fontSize >= Math.max(entry?.fontSize || 0, earlyMedianFs) * 1.3) inReferences = false;
+    }
+
     // Only enter References mode on real end-of-paper References headings (NEVER on Table of Contents!)
     const canStartRefs = !isTocPage && (totalPages <= 5 || pageNum >= Math.floor(totalPages * 0.55));
     if (canStartRefs && REF_HEADING_RE.test(ln.text) && !/\.{3,}|\d{1,3}$/.test(ln.text)) {

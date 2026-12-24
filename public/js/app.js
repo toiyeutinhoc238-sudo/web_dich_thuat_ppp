@@ -37,6 +37,7 @@ import {
 } from './citation-engine.js';
 import { computeWordDiff } from './diff-engine.js';
 import { buildDocSearchIndex, searchDocIndex, retrieveRagPassages } from './paper-search-chat.js';
+import { createDefensePanel } from './defense.mjs';
 import {
   getOfflineTranslationModel,
   translateBlocksLocallyInBrowser,
@@ -158,6 +159,11 @@ const els = {
   aiToolsMenuBtn: $('aiToolsMenuBtn'),
   aiToolsActiveDot: $('aiToolsActiveDot'),
   openSummaryBtn: $('openSummaryBtn'),
+  openDefenseBtn: $('openDefenseBtn'),
+  defenseModal: $('defenseModal'),
+  defenseBody: $('defenseBody'),
+  defenseNewBtn: $('defenseNewBtn'),
+  closeDefenseModalBtn: $('closeDefenseModalBtn'),
   openGlossaryBtn: $('openGlossaryBtn'),
   glossaryCountBadge: $('glossaryCountBadge'),
   openBatchModalBtn: $('openBatchModalBtn'),
@@ -2757,7 +2763,7 @@ async function translateBlocksCore(blocks, options, onProgress = null) {
     return translateOnDeviceOnly(blocks, options, tmHits, onProgress);
   }
   showToast(
-    `Lượt dịch hôm nay: ${quota.used}/${quota.limit} (còn ${quota.remaining})${options.reflection ? ' · Phản biện AI' : ''}${tmHitCount ? ` · Bộ nhớ dịch khớp ${tmHitCount} đoạn` : ''}`,
+    `Lượt dịch hôm nay: ${quota.used}/${quota.limit} (còn ${quota.remaining})${options.reflection ? ' · Soát lại bằng AI' : ''}${tmHitCount ? ` · Bộ nhớ dịch khớp ${tmHitCount} đoạn` : ''}`,
     4000
   );
   options = { docContext: documentContext(blocks), ...options };
@@ -5704,9 +5710,33 @@ function bindFourPillarEvents() {
     syncAiToolsDot();
     showToast(
       els.reflectionToggle.checked
-        ? 'Đã bật Chế độ Phản biện AI (3 bước: Dịch nháp → Phản biện → Hiệu đính)'
-        : 'Đã tắt Chế độ Phản biện AI (chế độ dịch nhanh chuẩn)'
+        ? 'Đã bật soát lại bản dịch bằng AI (3 bước: Dịch nháp → Soát lỗi → Hiệu đính)'
+        : 'Đã tắt soát lại bản dịch bằng AI (chế độ dịch nhanh chuẩn)'
     );
+  });
+
+  // 4b. Mock defense: an AI committee reviews the paper, asks questions and marks the answers
+  const defensePanel = createDefensePanel({
+    modal: els.defenseModal,
+    body: els.defenseBody,
+    newButton: els.defenseNewBtn,
+    api,
+    escapeHtml,
+    showToast,
+    searchIndex: getActiveDocSearchIndex,
+    retrievePassages: retrieveRagPassages,
+    jumpToPage: (page) => scrollToBlockOrPage(null, page)
+  });
+  els.openDefenseBtn?.addEventListener('click', async () => {
+    els.aiToolsDropdown?.classList.remove('open');
+    if (!state.activeDoc) return showToast('Vui lòng mở một bài trước khi vào phản biện.');
+    if (!requireAuth('phản biện và vấn đáp thử với AI')) return;
+    if (!isDocumentBodyLoaded(state.activeDoc)) await ensureDocumentLoaded(state.activeDoc);
+    defensePanel.open(state.activeDoc);
+  });
+  els.closeDefenseModalBtn?.addEventListener('click', () => defensePanel.close());
+  els.defenseModal?.addEventListener('click', (e) => {
+    if (e.target === els.defenseModal) defensePanel.close();
   });
 
   els.openSummaryBtn?.addEventListener('click', () => {
@@ -5861,6 +5891,7 @@ function bindFourPillarEvents() {
       els.citationTooltip?.classList.add('hidden');
       els.citationModal?.classList.add('hidden');
       els.batchModal?.classList.add('hidden');
+      if (els.defenseModal && !els.defenseModal.classList.contains('hidden')) defensePanel.close();
       els.aiToolsDropdown?.classList.remove('open');
     }
   });

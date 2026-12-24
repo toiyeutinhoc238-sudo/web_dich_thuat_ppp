@@ -1,6 +1,8 @@
 // Post-translation checks, ported in spirit from RosetTeX checks.py (MIT).
 // Shared by the browser (gemini-client.js) and the Node server (lib/translator.js).
 import LANG_STYLE from './lang-style-data.mjs';
+import EXTRA_STYLE, { LANG_NOTES } from './lang-style-extra.mjs';
+import { SIMPLIFIED_ONLY, TRADITIONAL_ONLY } from './han-variants.mjs';
 
 const EN_STYLE =
   '(1) Write natural, precise scholarly English: concrete verbs and noun phrases instead of word-for-word calques of the source; no contractions; no colloquialisms. ' +
@@ -39,20 +41,27 @@ const VI_CLAIMS =
   '"percentage points" → "điểm phần trăm"; "no evidence of X" → "không có bằng chứng về X", never "không có X"; "not all" → "không phải tất cả"; ' +
   '"only if" → "chỉ khi"; "necessary" ("cần") is not "sufficient" ("đủ").';
 
+// RosetTeX files its Chinese rules under the script names; the app offers 'zh' and 'zh-TW'
+const STYLE_CODE = { zh: 'zh-Hans', 'zh-CN': 'zh-Hans', 'zh-TW': 'zh-Hant' };
+
 export function getLangStyleRules(lang) {
-  if (String(lang || '').split('-')[0] === 'en') return EN_STYLE;
-  const d = LANG_STYLE[lang] || LANG_STYLE[String(lang || '').split('-')[0]];
-  if (!d || !d.style.length) return '';
-  const terms = d.terms.length
-    ? ` Preferred terminology when the term appears: ${d.terms.map((t) => `${t[0]} → ${t[1]}`).join('; ')}.`
+  const base = String(lang || '').split('-')[0];
+  if (base === 'en') return EN_STYLE;
+  const code = STYLE_CODE[lang] || lang;
+  const d = [LANG_STYLE[code], EXTRA_STYLE[code], LANG_STYLE[base], EXTRA_STYLE[base]].find((x) => x?.style?.length);
+  if (!d) return '';
+  // "=" in the term list means the word stays in English
+  const terms = d.terms?.length
+    ? ` Preferred terminology when the term appears: ${d.terms.map((t) => `${t[0]} → ${t[1] === '=' ? t[0] : t[1]}`).join('; ')}.`
     : '';
-  const claims = String(lang || '').split('-')[0] === 'vi' ? ` ${VI_CLAIMS}` : '';
-  return d.style.map((s, i) => `(${i + 1}) ${s}`).join(' ') + terms + claims;
+  const claims = base === 'vi' ? ` ${VI_CLAIMS}` : '';
+  const note = LANG_NOTES[lang] || LANG_NOTES[base];
+  return d.style.map((s, i) => `(${i + 1}) ${s}`).join(' ') + terms + claims + (note ? ` ${note}` : '');
 }
 
 /** Grammar fidelity rules for every translation direction (kept short: the model already knows each language's grammar). */
 export const GRAMMAR_FIDELITY =
-  'Grammar fidelity: keep the tense/aspect, voice (active vs passive) and modality of each sentence (may/can/should/must, hedges such as "suggests", "appears to"); never drop or flip a negation (not, no, never, cannot, neither/nor); keep quantifiers and scope words exactly ("only", "all", "most", "at least", "respectively", "both"); keep comparatives and superlatives as such; resolve pronouns (it, this, these, they) to the right noun instead of guessing; keep coordinated lists in the same order; translate one source sentence into one target sentence unless it is longer than about 40 words (then split at a clause boundary, never merge two sentences into one).';
+  'Grammar fidelity: keep the tense/aspect, voice (active vs passive) and modality of each sentence (may/can/should/must, hedges such as "suggests", "appears to"); never drop or flip a negation (not, no, never, cannot, neither/nor); keep quantifiers and scope words exactly ("only", "all", "most", "at least", "respectively", "both"; "not all X did Y" means some did not, never that none did; "no significant difference" keeps the word "difference"); in titles and headings keep every concept of the source; proofread each sentence for spelling and for agreement of number, gender and case (article, adjective, noun, participle); keep comparatives and superlatives as such; resolve pronouns (it, this, these, they) to the right noun instead of guessing; keep coordinated lists in the same order; translate one source sentence into one target sentence unless it is longer than about 40 words (then split at a clause boundary, never merge two sentences into one).';
 
 /** Field conventions: how papers of each discipline cluster conventionally phrase methods / results (tense and voice). */
 const DOMAIN_CLUSTERS = [
@@ -83,6 +92,14 @@ function numberTokens(text) {
   const t = String(text || '').replace(PLACEHOLDER, ' ').replace(/\[[\d,\s–-]+\]/g, ' ');
   return (t.match(/\d+(?:[.,]\d{1,3}|\s\d{3}(?!\d))*(?:[.,]\d+)?/g) || []).map((n) => n.replace(/[.,\s]/g, ''));
 }
+
+// A month given by its number is written by its name in most languages ("tháng 3" → "March", "3/2022" → "March 2022").
+const MONTHS_BY_NUMBER = [
+  /(?<!\p{L})tháng\s+(1[0-2]|0?[1-9])(?!\d|[.,]\d)(?:\s*(?:[-–]|đến|và)\s*(?:tháng\s+)?(1[0-2]|0?[1-9])(?!\d|[.,]\d))?/giu,
+  /(?<![\d.,])(1[0-2]|0?[1-9])\/(?=(?:19|20)\d{2}(?!\d))/g,
+  /(?<![\d.,])(1[0-2]|0?[1-9])\s*(?=月)/g
+];
+const monthNumbers = (text) => MONTHS_BY_NUMBER.flatMap((re) => [...text.matchAll(re)].flatMap((m) => m.slice(1).filter(Boolean)));
 
 // languages written in their own letters: any of those left in a translation into another language is a word not translated
 const SOURCE_SCRIPTS = [
@@ -164,6 +181,108 @@ export function isRunawayTranslation(source, translated) {
   return tight(translated).length > 60 + 4 * (src.length + 3 * (src.match(CJK_CHARS) || []).length);
 }
 
+const listed = (chars) => [...new Set(chars)].slice(0, 8).join(', ');
+
+// Chinese written in the other form's characters. A character the source itself holds (a name, a quoted title) is left alone.
+function wrongHanForm(src, dst, targetLang) {
+  if (!/^zh\b/i.test(targetLang || '')) return null;
+  const traditional = /^zh-(TW|HK|Hant)\b/i.test(targetLang);
+  const other = traditional ? SIMPLIFIED_ONLY : TRADITIONAL_ONLY;
+  const found = [...dst].filter((ch) => other.has(ch) && !src.includes(ch));
+  if (!found.length) return null;
+  return {
+    kind: 'hanform',
+    level: 'error',
+    msg: `write every character in ${traditional ? 'Traditional' : 'Simplified'} Chinese: ${listed(found)} belong to the ${traditional ? 'Simplified' : 'Traditional'} form`
+  };
+}
+
+// scripts that do not glue Latin letters into the middle of a word
+const INSIDE_WORD = {
+  th: /(?<=\p{Script=Thai})[a-z]{1,2}(?=\p{Script=Thai})/gu,
+  hi: /(?<=\p{Script=Devanagari})[A-Za-z]{1,2}(?=\p{Script=Devanagari})/gu,
+  ar: /(?<=\p{Script=Arabic})[A-Za-z]{1,2}(?=\p{Script=Arabic})/gu
+};
+
+/** Characters a model sometimes drops into a word, which no correct sentence holds. */
+function garbledText(src, dst, targetLang) {
+  const tl = String(targetLang || '').split('-')[0];
+  const out = [];
+  const words = new Set(src.match(/[A-Za-z]+/g) || []);
+  // a mark that sits on nothing (after a space or a full stop), or the same mark twice on one letter
+  const orphan = /(?:^|[\s\p{P}])(?![\uFE00-\uFE0F])\p{M}|(\p{Mn})\1/u;
+  const mark = dst.match(orphan);
+  if (mark && !orphan.test(src)) out.push('a stray or doubled vowel / accent mark');
+  if (INSIDE_WORD[tl]) {
+    const inside = (dst.match(INSIDE_WORD[tl]) || []).filter((w) => !words.has(w));
+    // Hindi, Thai and Arabic: a lone capital letter the source never had ("ऑड N अनुपात")
+    const alone = (dst.match(/(?<![^\s])[A-Z](?![^\s])/g) || []).filter((w) => !words.has(w));
+    if (inside.length || alone.length) out.push(`the Latin letter(s) ${listed([...inside, ...alone])} in the middle of the text`);
+  }
+  // a scrap typed after the closing danda ("…है।ब्"); not when the source itself breaks off in mid-sentence
+  if (tl === 'hi' && /[।॥]\s*[\p{L}\p{M}]{1,3}$/u.test(dst.trim()) && /[.!?][)\]"'”’]*\s*$/.test(src) && !/[।॥]/.test(src)) out.push('a stray fragment after the last full stop');
+  if (tl === 'ru') {
+    // one or two Latin letters in a longer Russian word (often look-alikes: "логистическoй"); "tп" is a variable
+    const mixed = (dst.match(/\p{L}+/gu) || []).filter((w) => {
+      const latin = (w.match(/[A-Za-z]/g) || []).length;
+      return latin > 0 && latin <= 2 && (w.match(/\p{Script=Cyrillic}/gu) || []).length > latin && !src.includes(w);
+    });
+    if (mixed.length) out.push(`Latin letters inside Russian words: ${listed(mixed)}`);
+  }
+  return out.length ? { kind: 'garbled', level: 'error', msg: `the text is garbled (${out.join('; ')}): rewrite those words correctly` } : null;
+}
+
+// section lead-ins ("Limitations: …") with the languages that spell the word the same way
+const LEAD_INS = {
+  abstract: ['de', 'it', 'pt', 'nl'], introduction: ['fr'], background: [], objective: [], objectives: [], aim: [], aims: [], purpose: [],
+  methods: [], results: [], findings: [], discussion: ['fr'], conclusion: ['fr'], conclusions: ['fr'], limitations: ['fr'], keywords: [],
+  participants: ['fr'], implications: ['fr'], significance: [], summary: [], funding: ['nl']
+};
+
+// the label that opens a caption
+const CAPTION_LABEL = /^[\s*_#>•-]*(Figure|Table)\s*\d/;
+
+/** An English lead-in or caption label left as it was in an otherwise translated block. */
+function untranslatedLeadIn(src, dst, targetLang) {
+  const tl = String(targetLang || '').split('-')[0];
+  if (tl === 'en') return null;
+  const kept = Object.entries(LEAD_INS)
+    .filter(([word, same]) => !same.includes(tl) && new RegExp(`(?<![\\p{L}])${word}\\s*[:：]`, 'iu').test(src))
+    .filter(([word]) => new RegExp(`(?<![\\p{L}])${word}\\s*[:：]`, 'iu').test(dst))
+    .map(([word]) => word[0].toUpperCase() + word.slice(1));
+  // French writes "Figure" and "Table" too
+  const label = src.match(CAPTION_LABEL)?.[1];
+  if (label && tl !== 'fr' && dst.match(CAPTION_LABEL)?.[1] === label) kept.push(label);
+  return kept.length ? { kind: 'leadin', level: 'error', msg: `translate the lead-in title or caption label too: "${kept.join('", "')}" is still in English` } : null;
+}
+
+// "not all of them did" must not read as "none of them did": in these languages the plain "all … not" says just that
+const ALL_NOT = {
+  ko: { bad: /(?:모든|전원|전부)[^.]{0,60}(?:않|못)/, good: /아니|아닌|일부/, say: '"…한 것은 아니다" or "일부 …은(는) …하지 않았다"' },
+  ja: { bad: /(?:すべて|全て|全員|全参加者)[^。]{0,60}(?:なかった|ない|ません|ず)/, good: /わけでは|とは限|一部|ではな/, say: '"…したわけではない" or "一部の…は…しなかった"' },
+  zh: { bad: /(?<![并並非不是])(?:所有|全部|全体|全體)[^。]{0,40}(?:没有|沒有|未|不)/, good: /部分|一些|有些/, say: '"并非所有…都…" or "部分…未…"' },
+  hi: { bad: /(?:सभी|सारे)[^।]{0,80}नहीं/, good: /ऐसा नहीं|कुछ/, say: '"कुछ … ने … नहीं …"' },
+  tr: { bad: /(?:tamamı|tümü|hepsi|bütün|tüm)[^.]{0,80}?(?:ma|me)(?:mış|miş|dı|di|du|dü|yacak|yecek)/i, good: /değil|bazı|kimi/i, say: '"Bazı … …mamıştır"' },
+  fr: { bad: /\bTous\b[^.]{0,80}?\bn['’](?:ont|a)\b[^.]{0,20}?\bpas\b/i, good: /pas tous/i, say: '"Les … n\'ont pas tous …" or "Certains … n\'ont pas …"' }
+};
+
+/** Meaning and wording mistakes that real translations made: a negation that now covers everyone, a wrong everyday word. */
+function wrongWording(src, dst, targetLang) {
+  const tl = String(targetLang || '').split('-')[0];
+  const out = [];
+  const rule = ALL_NOT[tl];
+  if (rule && /\bnot (?:all|every(?:one)?)\b/i.test(src) && dst.split(/(?<=[。！？।؟])|(?<=[.!?])\s+/).some((part) => rule.bad.test(part) && !rule.good.test(part))) {
+    out.push({ kind: 'scope', level: 'error', msg: `the source says "not all … did", which your sentence can be read as "none did". Say it the other way round, as if the source said "some … did not": ${rule.say}` });
+  }
+  if (tl === 'ko' && /\bsleep/i.test(src) && /(?<!\p{L})잠(?=$|[\s,.:;)]|[은는이가을를의에과와도만])/u.test(dst)) {
+    out.push({ kind: 'term', level: 'error', msg: 'academic Korean writes 수면 (and 수면의 질) for "sleep", not the everyday word 잠' });
+  }
+  if (tl === 'ru' && /\bstudents?\b/i.test(src) && !/\bschool|pupil/i.test(src) && /ученик/i.test(dst)) {
+    out.push({ kind: 'term', level: 'error', msg: '"students" of a university are «студенты»; «ученики» means school pupils' });
+  }
+  return out;
+}
+
 /** Returns [{kind, level:'error'|'warning', msg}] */
 export function checkTranslation({ source, translated, type }, targetLang) {
   const issues = [];
@@ -175,9 +294,12 @@ export function checkTranslation({ source, translated, type }, targetLang) {
   const have = new Map();
   for (const n of numberTokens(dst)) have.set(n, (have.get(n) || 0) + 1);
   const lost = [];
+  // (the month numbers of the source may be missing where the target writes months by name)
+  const months = /^(vi|zh|ja|ko)\b/i.test(targetLang || '') ? [] : monthNumbers(src);
   for (const n of numberTokens(src)) {
     const c = have.get(n) || 0;
     if (c > 0) have.set(n, c - 1);
+    else if (months.includes(n)) months.splice(months.indexOf(n), 1);
     else lost.push(n);
   }
   if (lost.length) issues.push({ kind: 'numbers', level: 'error', msg: `these numbers from the source are missing or altered: ${[...new Set(lost)].slice(0, 6).join(', ')}` });
@@ -228,6 +350,12 @@ export function checkTranslation({ source, translated, type }, targetLang) {
       issues.push({ kind: 'leftover', level: 'error', msg: `these source-language words are still in the translation: ${left.map((w) => `"${w}"`).join(', ')}. Translate them (keep a word only if it is a name, or a quoted example that the source presents as such)` });
     }
   }
+  // 7. Characters, lead-ins and wording no finished translation holds (a reference entry is printed as it was)
+  if (!type || !/reference/i.test(type)) {
+    for (const issue of [wrongHanForm(src, dst, targetLang), garbledText(src, dst, targetLang), untranslatedLeadIn(cleanSrc, cleanDst, targetLang), ...wrongWording(cleanSrc, cleanDst, targetLang)]) {
+      if (issue) issues.push(issue);
+    }
+  }
   issues.push(...checkGrammar(src, dst, targetLang));
   return issues;
 }
@@ -268,6 +396,21 @@ function checkGrammar(src, dst, targetLang) {
   }
   return out;
 }
+
+/**
+ * The failing blocks to ask for again, when only so many can be afforded: lost numbers, lost text and the like first, then
+ * wrong characters or an untranslated lead-in, then stray source words.
+ */
+export function pickRepairs(bad, limit = 60) {
+  const rank = (x) => (x.minor ? 2 : x.cosmetic ? 1 : 0);
+  return bad.length <= limit ? bad : [...bad].sort((a, b) => rank(a) - rank(b)).slice(0, limit);
+}
+
+/** How pickRepairs ranks a failing block. */
+export const repairRank = (issues) => ({
+  minor: issues.every((i) => i.kind === 'leftover'),
+  cosmetic: issues.every((i) => ['leftover', 'hanform', 'garbled', 'leadin', 'term'].includes(i.kind))
+});
 
 export const blockingIssues = (issues) => issues.filter((i) => i.level === 'error');
 export const issueNote = (issues) => blockingIssues(issues).map((i) => i.msg).join('; ');
