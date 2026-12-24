@@ -4661,3 +4661,27 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
   line-height: 1.5;
   text-align: center;
 }
+
+/* ==========================================================================
+   WALLPAPER: a day scene in the light theme, a night scene in the dark one.
+   Text is read on panels, so they stay nearly solid and the picture shows
+   around them and faintly through them. Phones held upright get a tall crop.
+   ========================================================================== */
+:root { --sidebar-veil: rgba(236, 234, 228, 0.91); --wallpaper-scrim: rgba(243, 242, 238, 0.12); }
+[data-theme="dark"] { --sidebar-veil: rgba(14, 18, 27, 0.84); --wallpaper-scrim: rgba(10, 13, 20, 0.22); }
+body {
+  background: linear-gradient(var(--wallpaper-scrim), var(--wallpaper-scrim)), url("../assets/wallpaper-light.webp") center / cover no-repeat, var(--bg-app);
+}
+[data-theme="dark"] body {
+  background: linear-gradient(var(--wallpaper-scrim), var(--wallpaper-scrim)), url("../assets/wallpaper-dark.webp") center / cover no-repeat, var(--bg-app);
+}
+@media (orientation: portrait) and (max-width: 960px) {
+  body { background: linear-gradient(var(--wallpaper-scrim), var(--wallpaper-scrim)), url("../assets/wallpaper-light-portrait.webp") center / cover no-repeat, var(--bg-app); }
+  [data-theme="dark"] body { background: linear-gradient(var(--wallpaper-scrim), var(--wallpaper-scrim)), url("../assets/wallpaper-dark-portrait.webp") center / cover no-repeat, var(--bg-app); }
+}
+.app-shell, .main-area, .workspace { background: transparent; }
+.sidebar { background: var(--sidebar-veil); }
+.settings-toolbar, .hero-stage, .studio-tile { background: var(--bg-glass); }
+/* on small screens the sidebar lies over the page, so it has to be solid */
+@media (max-width: 960px) { .sidebar { background: var(--bg-sidebar); } }
+@media print { body { background: none !important; } }

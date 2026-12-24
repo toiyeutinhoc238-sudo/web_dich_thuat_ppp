@@ -4,6 +4,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <script>
+    // the saved theme is set before the first paint: no flash of the other theme, and only its wallpaper is fetched
+    try { if (localStorage.getItem('ppp-theme') === 'dark') document.documentElement.setAttribute('data-theme', 'dark'); } catch (e) {}
+  </script>
   <meta name="theme-color" content="#F3F2EE" media="(prefers-color-scheme: light)" />
   <meta name="theme-color" content="#0A0D14" media="(prefers-color-scheme: dark)" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
