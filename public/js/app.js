@@ -1362,12 +1362,14 @@ function buildPaperBlockInnerHtml(block, glossary = [], highlightGlossary = true
   if (block.type === 'title') {
     return `<h1 class="paper-title">${renderRichAcademicText(val, glossary, highlightGlossary)}</h1>`;
   }
+  // pieces of a side-by-side author block are centred under one another, as on the page
+  const centred = block.pdfLayout?.align === 'center' ? ' style="text-align:center"' : '';
   if (block.type === 'authors') {
-    return `<div class="paper-authors">${formatAuthorSuperscripts(val)}</div>`;
+    return `<div class="paper-authors"${centred}>${formatAuthorSuperscripts(val)}</div>`;
   }
   if (block.type === 'affiliation') {
     const isCorr = /^(Corresponding Author|Tác giả liên hệ)/i.test(String(val || '').trim());
-    return `<div class="paper-affiliation ${isCorr ? 'is-corresponding' : ''}">${formatAffiliationHtml(val, glossary, highlightGlossary)}</div>`;
+    return `<div class="paper-affiliation ${isCorr ? 'is-corresponding' : ''}"${centred}>${formatAffiliationHtml(val, glossary, highlightGlossary)}</div>`;
   }
   if (block.type === 'info-bar') {
     return `<div class="paper-info-bar">${renderRichAcademicText(val, glossary, highlightGlossary)}</div>`;

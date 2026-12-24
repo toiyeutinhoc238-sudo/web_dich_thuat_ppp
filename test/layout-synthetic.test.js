@@ -130,6 +130,24 @@ async function buildSidewaysPaper() {
   return Buffer.from(await pdf.save());
 }
 
+/** A first page with two author columns under the title: name, an institution wrapped over two lines, an e-mail. */
+async function buildAuthorGridPaper() {
+  const { pdf, bold, put, center, reg } = await newPaper();
+  const p1 = pdf.addPage([W, H]);
+  const under = (text, cx, yTop, font = reg) => put(p1, text, cx - font.widthOfTextAtSize(text, 10) / 2, yTop, 10, font);
+  center(p1, 'GRIDTITLE TWO AUTHORS SIDE BY SIDE', 80, 15, bold);
+  [['Alice Example', 'Northern Advanced Institute of', 'Science and Technology', 'alice@example.edu', 180],
+    ['Bob Sample', 'Harbour City University', 'of Technology', 'bob@example.org', 420]].forEach(([name, a, b, mail, cx]) => {
+    under(name, cx, 112, bold);
+    under(a, cx, 125);
+    under(b, cx, 137);
+    under(mail, cx, 149);
+  });
+  center(p1, 'Abstract', 184, 10, bold);
+  for (let i = 0; i < 48; i++) put(p1, sentence(1200 + i), 72, 205 + i * 12, 10);
+  return Buffer.from(await pdf.save());
+}
+
 let port = 8900 + Math.floor(Math.random() * 90);
 function auditPdf(buffer) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'layout-syn-'));
@@ -209,4 +227,17 @@ test('layout (synthetic paper): a page whose text is printed sideways is read fr
   const { page } = auditPdf(await buildSidewaysPaper());
   const p1 = page(1);
   assert.ok(p1.blkChars > p1.pdfChars * 0.8, `the sideways text should be in text blocks (${p1.blkChars} of ${p1.pdfChars} letters)`);
+});
+
+test('layout (synthetic paper): two author columns are read one after the other, wrapped institutions joined', { skip: skipAll, timeout: 300000 }, async () => {
+  const { report } = auditPdf(await buildAuthorGridPaper());
+  const head = report.list.slice(1, 7).map((b) => [b.type, b.col, b.source]);
+  assert.deepEqual(head, [
+    ['authors', 0, 'Alice Example'],
+    ['affiliation', 0, 'Northern Advanced Institute of Science and Technology'],
+    ['affiliation', 0, 'alice@example.edu'],
+    ['authors', 1, 'Bob Sample'],
+    ['affiliation', 1, 'Harbour City University of Technology'],
+    ['affiliation', 1, 'bob@example.org']
+  ]);
 });

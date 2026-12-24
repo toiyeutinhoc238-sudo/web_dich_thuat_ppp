@@ -1452,7 +1452,7 @@ function renderSingleBlockXml(block, fontName, mediaByBlock, printableTwips, pri
   if (type === 'authors') {
     return makeParagraph(
       buildAuthorRuns(val, fontName, { sizePt: pt(10), bold: true, color: '141821' }),
-      { spaceBefore: tw(20), spaceAfter: tw(50), line: ln(268) }
+      { spaceBefore: tw(20), spaceAfter: tw(50), line: ln(268), align: block.pdfLayout?.align }
     );
   }
 
@@ -1460,7 +1460,7 @@ function renderSingleBlockXml(block, fontName, mediaByBlock, printableTwips, pri
     const isCorr = /^(Corresponding Author|Tác giả liên hệ)/i.test(String(val).trim());
     return makeParagraph(
       buildAffiliationRuns(val, fontName, { sizePt: pt(inMultiCol ? 8.5 : 9.2), italic: !isCorr, color: '334155' }),
-      { spaceBefore: tw(isCorr ? 50 : 10), spaceAfter: tw(isCorr ? 80 : 24), line: ln(252) }
+      { spaceBefore: tw(isCorr ? 50 : 10), spaceAfter: tw(isCorr ? 80 : 24), line: ln(252), align: block.pdfLayout?.align }
     );
   }
 

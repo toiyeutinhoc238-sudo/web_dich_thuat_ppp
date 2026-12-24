@@ -10,6 +10,7 @@
  */
 import { regroupTableTexts } from './table-ai.js';
 import { pickArticleTitle } from './article-title.mjs';
+import { findAuthorGrid, runsOnInGrid, gridBlockType } from './author-grid.mjs';
 import { repairLegacyPdfItems, normalizeDisguisedSpaces, repairShiftedCidItems, computeGarbledScore, looksShiftGarbled, buildBlocksFromPageOcr, stitchMultipageTables, guardFragmentedMathBlocks } from './pdf-hard-shield.js';
 
 let pdfJsPromise = null;
@@ -3728,6 +3729,24 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
   }
   proseLines.sort((a, b) => a.zone - b.zone || a.y - b.y || a.x - b.x);
 
+  // Authors set side by side under the title come out of the text layer row by row: read them column by column
+  const authorGrid = isPageOne ? findAuthorGrid(proseLines, pageW, pageH) : null;
+  if (authorGrid) {
+    const members = [...authorGrid.members].sort((a, b) => a.col - b.col || a.line.y - b.line.y);
+    const inGrid = new Set(members.map((m) => m.line));
+    const at = proseLines.findIndex((l) => inGrid.has(l));
+    const top = Math.min(...members.map((m) => m.line.y));
+    members.forEach(({ line, col }, i) => {
+      line.gridCol = col;
+      line.gridHead = i === 0 || members[i - 1].col !== col;
+      line.gridCentred = authorGrid.centred;
+      line.sortY = top + i * 1e-4; // order of the blocks on the page: down one column, then the next
+    });
+    const others = proseLines.filter((l) => !inGrid.has(l));
+    others.splice(at, 0, ...members.map((m) => m.line));
+    proseLines.splice(0, proseLines.length, ...others);
+  }
+
   // Compute page body right margin (85th percentile of prose lines) to accurately detect paragraph breaks!
   const bodyRightList = proseLines
     .filter((ln) => ln.y > pageH * 0.1 && ln.y < pageH * 0.9 && ln.text.length > 25)
@@ -3973,6 +3992,9 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
           candidate = prev;
         }
       }
+    } else if (prev && (ln.gridCol !== undefined || prev.gridCol !== undefined)) {
+      // inside an author grid a line only joins the one above it in its own column, and only when that one plainly runs on
+      if (ln.gridCol === prev.gridCol && ln.y - prev.bottom <= prev.fontSize && runsOnInGrid(prev.text, ln.text)) candidate = prev;
     } else if (prev) {
       const isPage1SmallNote = isPageOne && ln.fontSize <= earlyMedianFs * 0.94;
       const prevIsPage1SmallNote = isPageOne && prev.fontSize <= earlyMedianFs * 0.94;
@@ -4454,6 +4476,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     ) {
       type = 'title';
       foundPage1Title = true;
+    } else if (b.gridCol !== undefined) {
+      type = gridBlockType(clean, b.gridHead);
     } else if (
       /^\|\s*[A-Z]{3,}/.test(clean) ||
       /^(RESEARCH ARTICLE|ABSTRACT|KEYWORDS|ARTICLE INFO(?:RMATION)?|ARTICLE HISTORY|摘\s*要|关\s*键\s*词)$/i.test(clean)
@@ -4548,8 +4572,10 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     }
 
     pageItems.push({
-      sortY: b.y,
+      sortY: b.sortY ?? b.y,
       sortZone: b.zone || 0,
+      gridCol: b.gridCol,
+      align: b.gridCentred ? 'center' : undefined,
       bandIndex: b.bandIndex ?? 0,
       colZone: b.colZone || 'full',
       colIndex: b.colIndex ?? -1,
@@ -4593,6 +4619,22 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
   }
 
   pageItems.sort((a, b) => a.sortZone - b.sortZone || a.sortY - b.sortY);
+
+  // side by side as on the original page: the author columns are a band of their own, what follows starts the next one
+  if (authorGrid && !isMultiCol) {
+    const k = authorGrid.colCount;
+    let passed = false;
+    for (const it of pageItems) {
+      if (it.gridCol !== undefined) {
+        passed = true;
+        it.bandIndex = 1;
+        it.colIndex = it.gridCol;
+        it.colZone = k === 2 ? (it.gridCol ? 'right' : 'left') : `col-${it.gridCol}`;
+        it.colCount = k;
+        it.colWidthsPct = Array.from({ length: k }, () => Math.round(1000 / k) / 10);
+      } else if (passed && it.bandIndex === 0) it.bandIndex = 2;
+    }
+  }
 
   // Side-by-side figures: read left to right, and keep each caption right after the figure it belongs to
   // (otherwise "Figure 5 | Figure 6" becomes fig6, fig5, cap5, cap6 once the page is stacked in one column).
@@ -4849,6 +4891,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       colIndex: it.colIndex ?? -1,
       colCount: it.colCount ?? 1,
       ...(it.colWidthsPct && it.colCount >= 2 ? { colWidthsPct: it.colWidthsPct } : {}),
+      ...(it.align ? { align: it.align } : {}),
       ...(it.logoBoxPct ? { logoBoxPct: it.logoBoxPct } : {})
     }
   }));

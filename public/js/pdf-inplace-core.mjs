@@ -1349,6 +1349,7 @@ async function generateInPlaceTranslatedPdf(originalPdfBytes, doc, options = {})
 
       const minSize = Math.max(5.8, idealSize * 0.58);
       const isCentered =
+        l.align === 'center' || // pieces of a side-by-side author block, centred in their own column
         blk.type === 'caption' ||
         // short lines centred on the page (article dates, DOI): stay centred
         (blk.type === 'paragraph' && l.wPct < 62 && !l.hasIndent && Math.abs(l.xPct + l.wPct * 0.5 - 50) <= 3.5) ||
