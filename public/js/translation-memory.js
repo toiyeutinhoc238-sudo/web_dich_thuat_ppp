@@ -6,6 +6,8 @@
  *   repeated headings/boilerplate across papers avoids redundant AI calls and keeps terminology 100% consistent.
  */
 
+import { isRunawayTranslation } from './translation-checks.mjs';
+
 const TM_DB_NAME = 'ppp_tm_v1';
 const TM_STORE = 'segments';
 const TM_MAX_ENTRIES = 8000;
@@ -92,7 +94,7 @@ export async function lookupTmBlocks(blocks, options = {}) {
     const key = makeTmKey(b.source, options);
     const norm = normalizeTmSource(b.source);
     const l1 = memTm.get(key);
-    if (l1 && l1.src === norm && l1.trg) {
+    if (l1 && l1.src === norm && l1.trg && !isRunawayTranslation(norm, l1.trg)) {
       hits.set(b.id, l1.trg);
     } else {
       candidates.push({ id: b.id, key, norm });
@@ -110,7 +112,7 @@ export async function lookupTmBlocks(blocks, options = {}) {
             const req = store.get(c.key);
             req.onsuccess = () => {
               const rec = req.result;
-              if (rec && rec.src === c.norm && typeof rec.trg === 'string' && rec.trg.trim()) {
+              if (rec && rec.src === c.norm && typeof rec.trg === 'string' && rec.trg.trim() && !isRunawayTranslation(c.norm, rec.trg)) {
                 hits.set(c.id, rec.trg);
                 memTm.set(c.key, { src: rec.src, trg: rec.trg });
               }
@@ -144,6 +146,7 @@ export async function storeTmBlocks(blocks, options = {}) {
     const normSrc = normalizeTmSource(b.source);
     const normTrg = b.translated.trim();
     if (normTrg === normSrc && options.sourceLang !== options.targetLang) continue;
+    if (isRunawayTranslation(normSrc, normTrg)) continue;
     const key = makeTmKey(b.source, options);
     memTm.set(key, { src: normSrc, trg: normTrg });
     rows.push({ k: key, src: normSrc, trg: normTrg, at: now });

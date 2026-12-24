@@ -14,7 +14,7 @@ import {
   maskAcademicPlaceholders,
   restoreAcademicPlaceholders
 } from './rosettex-pipeline.js';
-import { checkTranslation, blockingIssues, issueNote, GRAMMAR_FIDELITY, getDomainStyleNote, getSourceLangNote } from './translation-checks.mjs';
+import { checkTranslation, blockingIssues, issueNote, isRunawayTranslation, GRAMMAR_FIDELITY, getDomainStyleNote, getSourceLangNote } from './translation-checks.mjs';
 import { isAlreadyInTargetLanguage } from './untranslated.mjs';
 import { DOMAIN_NAMES } from './domains.js';
 import { generateContent, createModelState, modelChain } from './gemini-core.mjs';
@@ -325,6 +325,7 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
         'STRICT ISOLATION & LAYOUT RULES:',
         '1. Translate 100% of EVERY input item and EVERY sentence inside each item (including short headings like "Abstract", "Keywords", "1. Introduction", "References", captions, bullets, affiliations & notes).',
         '1b. Keep every abbreviation as written; never expand or explain one unless the source does.',
+        '1c. Each item is translated on its own, even when it is only the end of a sentence: never complete it with, or move into it, the text of other items.',
         '2. Every token wrapped in ⟦...⟧ (such as ⟦MATH_1⟧, ⟦DMATH_2⟧, ⟦CITE_3⟧, ⟦REF_4⟧, ⟦URL_5⟧) is a protected placeholder. Keep EVERY ⟦...⟧ token 100% verbatim in the exact grammatical position.',
         '3. NEVER add new LaTeX $...$ or \\% around plain numbers, percentages, means, or sample sizes (write 88.2%, 4.35, n = 68 in plain text unless the input already had $...$).',
         '3b. Keep Unicode mathematical letters (𝑁, 𝑝, 𝑡, 𝑑, 𝑇, 𝑔 …), superscripts/subscripts (¹²³⁴⁵⁶, ₀₁₂₃₄₅₆₇₈₉, ²⁺, ³⁺, ⁻¹), chemical formulas (NiFe₂O₄, H₂O, CO₂), Greek letters and symbols (μ_B, ≤ ≥ ± × ∑ …) EXACTLY as in the source; never flatten them into plain digits or insert spaces inside formulas.',
@@ -375,6 +376,8 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
           if (origBlk.pdfLayout?.isAllCaps) {
             restored = restored.toUpperCase();
           }
+          // other items written into a short one: treated as not returned, so it is asked for again
+          if (isRunawayTranslation(origBlk.source, restored)) continue;
           translatedMap.set(origBlk.id, restored);
         }
       }
@@ -420,9 +423,11 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
     if (isSkipped(b)) {
       return { ...b, translated: b.source, edited: false };
     }
+    // nothing new for this block: what it held before, unless that is one of those runaway answers (a user's own text stays)
+    const previous = b.translated && (b.edited || !isRunawayTranslation(b.source, b.translated)) ? b.translated : b.source;
     return {
       ...b,
-      translated: translatedMap.has(b.id) ? translatedMap.get(b.id) : (b.translated || b.source),
+      translated: translatedMap.has(b.id) ? translatedMap.get(b.id) : previous,
       edited: false
     };
   });

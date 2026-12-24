@@ -5039,7 +5039,7 @@ function friendlyPdfError(err) {
   throw err;
 }
 
-export const EXTRACT_VERSION = 61;
+export const EXTRACT_VERSION = 62;
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();

@@ -3,6 +3,8 @@
  * finishing step and the completion report. Every false alarm here costs a paid request, so names, web addresses, citation
  * groups and kept terms must not count.
  */
+import { isRunawayTranslation } from './translation-checks.mjs';
+
 export function isClientSkippedBlock(b, targetLang = '') {
   if (!b) return true;
   if (targetLang && isAlreadyInTargetLanguage(b.source, targetLang)) return true;
@@ -106,6 +108,8 @@ export function isClientBlockUnderTranslated(b, options) {
   const src = String(b.source || '').replace(/\s+/g, ' ').trim();
   const val = String(b.translated || '').replace(/\s+/g, ' ').trim();
   if (!val) return true;
+  // other paragraphs written into a short block: that block is still to be translated
+  if (!b.edited && isRunawayTranslation(src, val)) return true;
   // a journal name, reference or address a free engine was told to leave as printed
   if (b.kept && b.translatedBy && val === src) return false;
 

@@ -219,3 +219,16 @@ test('a damaged header is repaired through MuPDF instead of refused', async () =
   const out = await generateInPlaceTranslatedPdf(broken, docOf(layouts, ['Header repaired and translated.']));
   assert.equal(out.blocksPlaced, 1);
 });
+
+test('an answer many times longer than its block is not drawn over the page: the original stays', async () => {
+  const { bytes, layouts } = await makePdf(2);
+  const doc = docOf(layouts, ['The research method presented in this section aims to describe the procedure.']);
+  // a box the size of one short word
+  doc.blocks[1] = { ...doc.blocks[1], source: 'tôi”]', translated: 'Describes a verb phrase and much more text besides. '.repeat(40), pdfLayout: { ...layouts[1], wPct: 4, hPct: 1.6 } };
+  const out = await generateInPlaceTranslatedPdf(bytes, doc);
+  assert.equal(out.blocksPlaced, 1);
+  const [pg] = await readPdf(out.bytes);
+  assert.doesNotMatch(pg.text, /much more text/);
+  assert.match(pg.text, /research method presented/);
+  assert.match(pg.text, /Phương pháp nghiên cứu/, 'the second block keeps its own glyphs');
+});

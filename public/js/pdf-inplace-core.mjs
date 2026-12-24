@@ -2,8 +2,8 @@
  * PPP Translate — True In-Place Vector PDF Translation Engine
  *
  * One engine for two hosts: the browser (public/js/pdf-export-worker.js, so an export runs on the reader's own computer and
- * the file is there almost at once) and the Node server (lib/pdf-inplace.js, the fallback). Neither import nor require is
- * used here: each host calls configureEngine() with its own copies of pdf-lib, fontkit, MuPDF, the fonts and the hyphenator.
+ * the file is there almost at once) and the Node server (lib/pdf-inplace.js, the fallback). No library is imported or
+ * required here: each host calls configureEngine() with its own copies of pdf-lib, fontkit, MuPDF, the fonts and the hyphenator.
  *
  * Combines:
  *   1. ArtifexSoftware/mupdf.js (MuPDF WASM): Selective text-only redaction
@@ -16,6 +16,8 @@
  *      font-size & line-height fitting -> 1 original page = EXACTLY 1 translated page, 0mm shift!
  *   3. Optional Dual Bilingual Vector PDF: Original Page (Left) | Translated Page (Right).
  */
+
+import { isRunawayTranslation } from './translation-checks.mjs';
 
 let PDFDocument, rgb, PDFHexString, PDFName, beginText, endText, setFontAndSize, setTextMatrix, showText, pushGraphicsState, popGraphicsState, setFillingColor, concatTransformationMatrix;
 let fontkit;
@@ -270,6 +272,11 @@ function isTranslatableInPlace(block) {
   const src = typeof block.source === 'string' ? block.source.trim() : '';
   const trg = typeof block.translated === 'string' ? block.translated.trim() : '';
   if (!trg || trg === src) return false;
+  // a saved document may hold an answer many times longer than its source (a model wrote other paragraphs into a fragment):
+  // when its box could not hold it even in 6 pt type it would run over the page, so the original stays. What the user typed
+  // is theirs to place. (The page is taken as A4: only the order of magnitude matters.)
+  const room = ((Number(l.wPct) / 100) * 595 * (Number(l.hPct) / 100) * 842) / 18;
+  if (!block.edited && trg.length > room && isRunawayTranslation(src, trg)) return false;
   return true;
 }
 

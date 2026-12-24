@@ -120,6 +120,20 @@ export function leftoverSourceWords(source, translated, targetLang) {
   return [...found].slice(0, 6);
 }
 
+const CJK_CHARS = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu;
+
+/**
+ * A translation many times longer than its source: the model wrote other items into a short one (a fragment such as
+ * "of mine"), or made text up. Such an answer is never kept: on the page it runs far out of its box, over everything else.
+ */
+export function isRunawayTranslation(source, translated) {
+  if (typeof source !== 'string' || typeof translated !== 'string') return false;
+  const tight = (s) => s.replace(/\s+/g, ' ').trim();
+  const src = tight(source);
+  // a CJK character is worth about a word, so it counts four times
+  return tight(translated).length > 60 + 4 * (src.length + 3 * (src.match(CJK_CHARS) || []).length);
+}
+
 /** Returns [{kind, level:'error'|'warning', msg}] */
 export function checkTranslation({ source, translated, type }, targetLang) {
   const issues = [];
@@ -159,7 +173,9 @@ export function checkTranslation({ source, translated, type }, targetLang) {
   const d = LANG_STYLE[targetLang] || LANG_STYLE[String(targetLang || '').split('-')[0]];
   const cleanSrc = src.replace(PLACEHOLDER, ' ').trim();
   const cleanDst = dst.replace(PLACEHOLDER, ' ').trim();
-  if (d?.ratio && cleanSrc.length >= 60 && (!type || /paragraph|bullet|abstract/i.test(type))) {
+  if (isRunawayTranslation(cleanSrc, cleanDst)) {
+    issues.push({ kind: 'length', level: 'error', msg: 'translation is far longer than the source: translate only this item, never the text of other items' });
+  } else if (d?.ratio && cleanSrc.length >= 60 && (!type || /paragraph|bullet|abstract/i.test(type))) {
     const r = cleanDst.length / cleanSrc.length;
     if (r < d.ratio[0] * 0.6) issues.push({ kind: 'length', level: 'error', msg: `translation is far too short (ratio ${r.toFixed(2)}); do not omit any sentence` });
     else if (r > d.ratio[1] * 1.8) issues.push({ kind: 'length', level: 'error', msg: `translation is far too long (ratio ${r.toFixed(2)}); do not add commentary` });
