@@ -91,11 +91,15 @@ export function protectText(text, terms = []) {
 /** Put the held pieces back; `missing` lists those the engine dropped. */
 export function restoreText(translated, values) {
   const used = new Set();
-  const text = String(translated || '').replace(/§\s*(\d+)\s*§/g, (m, n) => {
+  const text = String(translated || '').replace(/(?:(?<!\p{L})(\p{L}+)(\s+))?§\s*(\d+)\s*§/gu, (m, word, gap, n) => {
     const v = values[Number(n)];
     if (v === undefined) return m;
     used.add(Number(n));
-    return v;
+    if (!word) return v;
+    // the engine wrote the term's first word itself: "nhóm §0§" for "nhóm đối chứng". Only these words: one such
+    // as "tích" also ends compounds ("phân tích tích phân" is right)
+    if (!/^(nhóm|các)$/i.test(word) || !v.toLowerCase().startsWith(`${word.toLowerCase()} `)) return word + gap + v;
+    return /^\p{Lu}/u.test(word) ? v[0].toUpperCase() + v.slice(1) : v;
   });
   return { text, missing: values.filter((_, i) => !used.has(i)) };
 }

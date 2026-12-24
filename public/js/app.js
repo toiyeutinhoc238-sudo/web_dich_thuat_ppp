@@ -2625,6 +2625,18 @@ async function translateBlocksProgressively(blocks, options, onProgress = null) 
   return expand(res);
 }
 
+/** What the whole paper is about, sent with every request: a chunk from the middle is otherwise translated blind. */
+function documentContext(blocks) {
+  const text = (b) => (typeof b?.source === 'string' ? b.source.replace(/\*+/g, '').replace(/\s+/g, ' ').trim() : '');
+  // the journal's name and labels such as "Original Article" are typed as titles too: the article's own title is the longest of the first ones
+  const title = (blocks.slice(0, 20).filter((b) => b.type === 'title').map(text).filter((s) => s.split(' ').length >= 4).sort((a, b) => b.length - a.length)[0] || '').slice(0, 200);
+  const at = blocks.findIndex((b) => /^(abstract|summary|tóm tắt|résumé|resumen|resumo|摘要)/i.test(text(b)));
+  // without that word: the first long paragraph that is not the list of authors (raised numbers) or their affiliations
+  const near = at >= 0 ? blocks.slice(at, at + 4) : blocks.slice(0, 40).filter((b) => b.type === 'paragraph' && !/[¹²³⁴-⁹]/.test(text(b)));
+  const abstract = (near.map(text).find((s) => s.length >= 200) || '').slice(0, 700);
+  return title || abstract ? { title, abstract } : undefined;
+}
+
 async function canTranslateOnDevice(blocks, { sourceLang, targetLang }) {
   if (!deviceTranslatorSupported() || sourceLang === targetLang) return false;
   const sl = sourceLang && sourceLang !== 'auto' ? sourceLang : detectLanguageFromBlocks(blocks) || (targetLang === 'vi' ? 'en' : 'vi');
@@ -2695,6 +2707,7 @@ async function translateBlocksCore(blocks, options, onProgress = null) {
     `Lượt dịch hôm nay: ${quota.used}/${quota.limit} (còn ${quota.remaining})${options.reflection ? ' · Phản biện AI' : ''}${tmHitCount ? ` · Bộ nhớ dịch khớp ${tmHitCount} đoạn` : ''}`,
     4000
   );
+  options = { docContext: documentContext(blocks), ...options };
   // big requests: the free Gemini tier counts requests, not words, so a paper should cost a handful of them
   const MAX_BLOCKS_PER_REQ = 40;
   const MAX_CHARS_PER_REQ = 12000;

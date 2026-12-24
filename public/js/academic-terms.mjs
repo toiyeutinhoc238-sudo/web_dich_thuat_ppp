@@ -17,6 +17,10 @@ export const EN_VI_TERM_FIXES = [
   ['benchmark dataset', 'bộ dữ liệu chuẩn'],
   ['benchmark datasets', 'bộ dữ liệu chuẩn'],
   ['cross-validation', 'kiểm định chéo'],
+  ['5-fold cross-validation', 'kiểm định chéo 5 lần'], // came out as "gấp 5 lần" once the term was held back
+  ['10-fold cross-validation', 'kiểm định chéo 10 lần'],
+  ['five-fold cross-validation', 'kiểm định chéo 5 lần'],
+  ['ten-fold cross-validation', 'kiểm định chéo 10 lần'],
   ['odds ratio', 'tỷ số chênh'],
   ['hazard ratio', 'tỷ số nguy cơ'],
   ['systematic review', 'tổng quan hệ thống'],
@@ -52,6 +56,20 @@ export const EN_VI_TERM_FIXES = [
   ['each item', 'mỗi mục'],
   ['further research is warranted', 'cần có thêm nghiên cứu'],
   ['further studies are warranted', 'cần có thêm các nghiên cứu'],
+  ['economies of scale', 'lợi thế kinh tế theo quy mô'], // came out as "nền kinh tế theo quy mô"
+  ['barrel vault', 'vòm trụ'], // came out as "hầm thùng"
+  ['barrel vaults', 'vòm trụ'],
+  ['extrados', 'lưng vòm'], // left in English, or "ngoại tuyến"
+  ['intrados', 'bụng vòm'],
+  ['saliency map', 'bản đồ độ nổi bật'],
+  ['saliency maps', 'bản đồ độ nổi bật'],
+  ['saliency', 'độ nổi bật'], // came out as "độ mặn" (saltiness)
+  ['patch matching', 'so khớp mảnh ảnh'], // came out as "bản vá" (a software patch)
+  ['discriminative power', 'khả năng phân biệt'], // came out as "phân biệt đối xử"
+  ['nonweight bearing', 'không chịu trọng lượng'],
+  ['non-weight bearing', 'không chịu trọng lượng'],
+  ['non-weight-bearing', 'không chịu trọng lượng'],
+  ['distal femoral physis', 'sụn tiếp hợp đầu dưới xương đùi'], // came out as "vật lý"; "physis" alone lands after its modifiers
   ['train and test splits', 'tập huấn luyện và tập kiểm tra'], // came out as "các phân chia đào tạo và thử nghiệm"
   ['training and test sets', 'tập huấn luyện và tập kiểm tra'],
   ['training and testing sets', 'tập huấn luyện và tập kiểm tra'],

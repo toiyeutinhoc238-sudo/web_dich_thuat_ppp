@@ -41,3 +41,14 @@ test('metric names are put right without touching the word order', () => {
   assert.equal(metricWords('Độ chính xác đạt 95%.', 'Accuracy and precision reached 95%.', 'precision, recall'), 'Độ chính xác đạt 95%.');
   assert.equal(metricWords('Công ty thu hồi sản phẩm.', 'The company issued a recall.'), 'Công ty thu hồi sản phẩm.');
 });
+
+test('"we state", "we attribute", "our mathematical method" are the authors’ too', () => {
+  assert.equal(
+    authorsWe('Ở đây, chúng ta quy sự khác biệt này cho sự khuếch tán.', 'Here, we attribute this discrepancy to diffusion.'),
+    'Ở đây, chúng tôi quy sự khác biệt này cho sự khuếch tán.'
+  );
+  assert.equal(
+    authorsWe('Trong § 2, chúng ta nêu bài toán và phương pháp của chúng ta.', 'In § 2, we state the problem and our mathematical method.'),
+    'Trong § 2, chúng tôi nêu bài toán và phương pháp của chúng tôi.'
+  );
+});

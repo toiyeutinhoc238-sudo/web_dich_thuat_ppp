@@ -463,7 +463,7 @@ export const localEngine = {
     throw new Error('Để tải trực tiếp từ liên kết arXiv (không bị chặn CORS trình duyệt), hãy chạy bản Server Render hoặc tải file PDF/.tex rồi kéo thả vào đây.');
   },
 
-  async translateBlocks({ blocks = [], sourceLang = 'auto', targetLang = 'vi', domain = 'cs-ai', tone = 'formal', glossary = [], forceRetranslateFromSource = false }) {
+  async translateBlocks({ blocks = [], sourceLang = 'auto', targetLang = 'vi', domain = 'cs-ai', tone = 'formal', glossary = [], forceRetranslateFromSource = false, docContext = null }) {
     requireLocalAuth();
     if (hasConfiguredApiKey()) {
       const geminiBlocks = await translateBlocksWithGemini(blocks, {
@@ -471,7 +471,8 @@ export const localEngine = {
         targetLang,
         domain,
         tone,
-        glossary
+        glossary,
+        docContext
       });
       return { blocks: geminiBlocks, engine: 'gemini-live-api' };
     }

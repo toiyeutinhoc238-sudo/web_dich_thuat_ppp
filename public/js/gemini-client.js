@@ -226,7 +226,7 @@ export async function extractNamesWithGemini(blocks, { sourceLang = 'auto', targ
   }
 }
 
-export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', targetLang = 'vi', domain = 'cs-ai', tone = 'formal', glossary = [] }) {
+export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', targetLang = 'vi', domain = 'cs-ai', tone = 'formal', glossary = [], docContext = null }) {
   const isPureId = (s) => /^(ISSN:|DOI:|Journal Homepage:|https?:\/\/|www\.|E-?mail:)/i.test(String(s || '').trim());
   const isSkipped = (b) =>
     b.type === 'math' ||
@@ -310,6 +310,7 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
         `Source language: ${LANG_NAMES[sourceLang] || sourceLang}.`,
         `Target language: ${LANG_NAMES[targetLang] || targetLang}.`,
         `Academic field: ${DOMAIN_NAMES[domain] || domain}.`,
+        docContext ? `The paper these blocks come from (context only, never output it): "${docContext.title}". ${docContext.abstract}` : '',
         `Style & Tone: ${TONE_INSTRUCTIONS[tone] || TONE_INSTRUCTIONS.formal}`,
         `Language-specific academic style guide: ${styleGuide}`,
         getDomainStyleNote(domain) ? `Field conventions: ${getDomainStyleNote(domain)}` : '',
@@ -321,6 +322,7 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
         '',
         'STRICT ISOLATION & LAYOUT RULES:',
         '1. Translate 100% of EVERY input item and EVERY sentence inside each item (including short headings like "Abstract", "Keywords", "1. Introduction", "References", captions, bullets, affiliations & notes).',
+        '1b. Keep every abbreviation as written; never expand or explain one unless the source does.',
         '2. Every token wrapped in ⟦...⟧ (such as ⟦MATH_1⟧, ⟦DMATH_2⟧, ⟦CITE_3⟧, ⟦REF_4⟧, ⟦URL_5⟧) is a protected placeholder. Keep EVERY ⟦...⟧ token 100% verbatim in the exact grammatical position.',
         '3. NEVER add new LaTeX $...$ or \\% around plain numbers, percentages, means, or sample sizes (write 88.2%, 4.35, n = 68 in plain text unless the input already had $...$).',
         '3b. Keep Unicode mathematical letters (𝑁, 𝑝, 𝑡, 𝑑, 𝑇, 𝑔 …), superscripts/subscripts (¹²³⁴⁵⁶, ₀₁₂₃₄₅₆₇₈₉, ²⁺, ³⁺, ⁻¹), chemical formulas (NiFe₂O₄, H₂O, CO₂), Greek letters and symbols (μ_B, ≤ ≥ ± × ∑ …) EXACTLY as in the source; never flatten them into plain digits or insert spaces inside formulas.',

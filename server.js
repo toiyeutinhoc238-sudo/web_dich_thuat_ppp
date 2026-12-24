@@ -632,7 +632,10 @@ async function handleApi(req, res, pathname) {
       tone: body.tone || 'formal',
       glossary,
       reflection: Boolean(body.reflection),
-      forceRetranslateFromSource: Boolean(body.forceRetranslateFromSource)
+      forceRetranslateFromSource: Boolean(body.forceRetranslateFromSource),
+      docContext: body.docContext && typeof body.docContext === 'object'
+        ? { title: String(body.docContext.title || '').slice(0, 200), abstract: String(body.docContext.abstract || '').slice(0, 700) }
+        : undefined
     });
     return sendJson(res, 200, result);
   }
