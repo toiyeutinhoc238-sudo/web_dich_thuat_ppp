@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 // Batch layout audit of a folder of PDFs with ONE Chrome (needs puppeteer-core + Chrome, like audit-layout.js).
 //
-//   node scripts/audit-corpus.js <pdfDir> <outDir> [--jobs=3] [--timeout=300] [--only=regex] [--compare=<previousOutDir>] [--root=<public dir>] [--chrome=path]
+//   node scripts/audit-corpus.js <pdfDir> <outDir> [--jobs=3] [--timeout=300] [--only=regex] [--compare=<previousOutDir>] [--root=<public dir>] [--chrome=path] [--shuffle] [--retry] [--follow=<minutes>]
 //
 // For every PDF it runs the real extraction (pdf-layout-engine.js in headless Chrome) and writes <outDir>/<name>.json, then
-// prints one line per PDF and a summary. A run can be resumed (finished PDFs are skipped) and compared with an earlier run
+// prints one line per PDF and a summary. --shuffle reads the PDFs in a mixed but repeatable order, so that the papers done
+// so far are a fair sample of a very large folder. --follow keeps taking the PDFs that are added while it runs, until none
+// has arrived for that many minutes. --retry reads again the PDFs whose saved result is an error. A run can be resumed (finished PDFs are skipped) and compared with an earlier run
 // (--compare reads the per-paper JSON of both folders, so papers that timed out in a parallel run can be re-run alone and copied in).
 // What it measures per paper:
 //   miss      share of the PDF's letters that are in no block (running headers / page numbers count, so it is never 0)
@@ -27,6 +29,9 @@ const [PDF_DIR, OUT_DIR] = pos.map((p) => path.resolve(p));
 const JOBS = +flag('jobs', 3), TIMEOUT = +flag('timeout', 300) * 1000, ONLY = flag('only', '') ? new RegExp(flag('only', ''), 'i') : null, COMPARE = flag('compare', '');
 const CHROME = flag('chrome', process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe');
 const MAX_PAGES = 150; // the app refuses longer PDFs
+const SHUFFLE = argv.includes('--shuffle'), RETRY = argv.includes('--retry'), FOLLOW = +flag('follow', 0);
+// what is kept in memory for the summary: everything of a paper stays in its own JSON file
+const compact = (r) => ({ ...r, suspects: undefined, rescuedBlocks: undefined, pages: undefined, lostEx: undefined, overlapEx: undefined, invEx: undefined });
 const ROOT = path.resolve(flag('root', path.join(__dirname, '..', 'public'))); // --root=<other copy of public/> audits another version (A/B)
 const MIME = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.json': 'application/json', '.wasm': 'application/wasm' };
 
@@ -36,7 +41,7 @@ async function auditInPage(maxPages) {
   const eng = await import('/js/pdf-layout-engine.js');
   const file = document.getElementById('tf').files[0];
   const lib = await eng.ensurePdfJs();
-  const pdf = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+  const pdf = await lib.getDocument({ isEvalSupported:false, data: new Uint8Array(await file.arrayBuffer()) }).promise;
   if (pdf.numPages > maxPages) return { skipped: 'pages>' + maxPages, numPages: pdf.numPages };
   let doc;
   try { doc = await eng.extractPdfWithVisualLayout(file); } catch (e) { return { error: String((e && e.message) || e).slice(0, 300), numPages: pdf.numPages }; }
@@ -120,7 +125,9 @@ function analyse(raw) {
 // ---------- driver ----------
 (async () => {
   fs.mkdirSync(OUT_DIR, { recursive: true });
-  const files = fs.readdirSync(PDF_DIR).filter((f) => /\.pdf$/i.test(f) && (!ONLY || ONLY.test(f))).sort();
+  const list = () => fs.readdirSync(PDF_DIR).filter((f) => /\.pdf$/i.test(f) && (!ONLY || ONLY.test(f))).sort();
+  const mixed = (names) => { if (!SHUFFLE) return names; const mix = new Map(names.map((f) => [f, require('crypto').createHash('md5').update(f).digest('hex')])); return names.sort((a, b) => (mix.get(a) < mix.get(b) ? -1 : 1)); };
+  const files = mixed(list());
   const srv = http.createServer((q, r) => { const p = decodeURIComponent(q.url.split('?')[0]); const f = path.join(ROOT, p === '/' ? '/index.html' : p); if (!f.startsWith(ROOT)) { r.writeHead(403); return r.end(); } fs.readFile(f, (e, d) => { if (e) { r.writeHead(404); r.end(); } else { r.writeHead(200, { 'Content-Type': MIME[path.extname(f)] || 'application/octet-stream' }); r.end(d); } }); });
   await new Promise((res) => srv.listen(0, '127.0.0.1', res)); const port = srv.address().port;
   // Chrome can die on a hostile PDF or when memory runs out: relaunch it and retry the file instead of aborting a run of hundreds of files
@@ -135,16 +142,19 @@ function analyse(raw) {
   const results = new Map(); let next = 0, done = 0; const t00 = Date.now();
   async function one(name) {
     const out = path.join(OUT_DIR, name.replace(/\.pdf$/i, '') + '.json');
-    if (fs.existsSync(out)) { try { return JSON.parse(fs.readFileSync(out, 'utf8')); } catch { /* redo */ } }
+    if (fs.existsSync(out)) { try { const saved = JSON.parse(fs.readFileSync(out, 'utf8')); if (!(RETRY && saved.error)) return saved; } catch { /* redo */ } }
     const t0 = Date.now(); let res; let pg = null; const errs = [];
     for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       pg = await (await getBrowser()).newPage();
       pg.on('pageerror', (e) => errs.push(String(e.message).slice(0, 160)));
+      // a tab that is behind another one gets no animation frames, and pdf.js waits for them when it draws
+      await pg.evaluateOnNewDocument(() => { window.requestAnimationFrame = (cb) => setTimeout(() => cb(performance.now()), 0); });
       await pg.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'domcontentloaded' });
       await pg.evaluate(() => { const i = document.createElement('input'); i.type = 'file'; i.id = 'tf'; document.body.appendChild(i); });
       await (await pg.$('#tf')).uploadFile(path.join(PDF_DIR, name));
-      const raw = await Promise.race([pg.evaluate(auditInPage, MAX_PAGES), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), TIMEOUT))]);
+      let timer;
+      const raw = await Promise.race([pg.evaluate(auditInPage, MAX_PAGES), new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('timeout')), TIMEOUT); })]).finally(() => clearTimeout(timer));
       res = analyse(raw);
       break;
     } catch (e) {
@@ -161,12 +171,22 @@ function analyse(raw) {
     fs.writeFileSync(out, JSON.stringify(res));
     return res;
   }
-  async function worker() { while (next < files.length) { const name = files[next++]; const r = await one(name); results.set(name, r); done++; process.stdout.write(`\r${done}/${files.length}  ${((Date.now() - t00) / 60000).toFixed(1)} min   `); } }
-  await Promise.all(Array.from({ length: JOBS }, worker));
+  async function worker() { while (next < files.length) { const name = files[next++]; const r = await one(name); results.set(name, compact(r)); done++; process.stdout.write(`\r${done}/${files.length}  ${((Date.now() - t00) / 60000).toFixed(1)} min   `); } }
+  for (;;) {
+    await Promise.all(Array.from({ length: JOBS }, worker));
+    let fresh = [];
+    for (let waited = 0; !fresh.length && waited < FOLLOW; waited++) {
+      await new Promise((r) => setTimeout(r, 60000));
+      const known = new Set(files);
+      fresh = list().filter((f) => !known.has(f) && Date.now() - fs.statSync(path.join(PDF_DIR, f)).mtimeMs > 5000);
+    }
+    if (!fresh.length) break;
+    files.push(...mixed(fresh));
+  }
   try { await browser.close(); } catch { /* ignore */ } srv.close();
   if (relaunches) console.log(`\n(Chrome was relaunched ${relaunches} time(s) during the run)`);
   const rows = files.map((f) => results.get(f));
-  fs.writeFileSync(path.join(OUT_DIR, '_summary.json'), JSON.stringify(rows.map((r) => ({ ...r, suspects: undefined, rescuedBlocks: undefined, pages: undefined, lostEx: undefined, overlapEx: undefined, invEx: undefined }))));
+  fs.writeFileSync(path.join(OUT_DIR, '_summary.json'), JSON.stringify(rows));
   const ok = rows.filter((r) => r && !r.error && !r.skipped && r.scannedPages < r.numPages * 0.8); // scanned PDFs (no text layer) are reported separately
   const scanned = rows.filter((r) => r && !r.error && !r.skipped && r.scannedPages >= r.numPages * 0.8);
   const sum = (k) => ok.reduce((n, r) => n + (r[k] || 0), 0);
