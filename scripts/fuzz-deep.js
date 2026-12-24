@@ -155,7 +155,9 @@ function defenseDoc() {
     'cite-repair / restoreLeakedPlaceholders: total on garbage, no marker left': () => {
       const s = garbage(80) + (chance(0.5) ? citeGroup() : ''), t = garbage(80) + pick(['⟦CITE_1⟧', '⟦ URL_2 ⟧', '⟦x⟧', '⟦', '⟧', '']) + garbage(30);
       const a = cr.repairMissingCitations(s, t), b = cr.restoreLeakedPlaceholders(s, t);
-      if (typeof a !== 'string' || typeof b !== 'string' || /⟦[^⟧\n]{0,30}⟧/.test(b)) return [s, t, a, b];
+      // only tokens the source itself holds (the markers of a Word paragraph) may stay
+      const own = new Set((s.match(/⟦[^⟧\n]{0,30}⟧/g) || []).map((x) => x.replace(/\s+/g, '')));
+      if (typeof a !== 'string' || typeof b !== 'string' || (b.match(/⟦[^⟧\n]{0,30}⟧/g) || []).some((x) => !own.has(x.replace(/\s+/g, '')))) return [s, t, a, b];
       const blk = cr.repairBlockCitations({ type: 'paragraph', source: s, translated: t }); if (!blk || typeof blk.translated !== 'string') return ['block', blk];
     },
     // --- PPP Check ---

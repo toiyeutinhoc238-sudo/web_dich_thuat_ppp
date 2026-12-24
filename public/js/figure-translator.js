@@ -662,7 +662,7 @@ export async function composeTranslatedFigure(imageUrl, figTexts, fontFamily = '
 
   if (tableMode) {
     drawTableLabels(ctx, prepared, items, W, fontFamily, opts.fitStats || null);
-    return canvas.toDataURL('image/png');
+    return takeImage(canvas);
   }
 
   // Pass 2: draw translations with same weight/style/colour/rotation, fitted to the original box
@@ -740,5 +740,12 @@ export async function composeTranslatedFigure(imageUrl, figTexts, fontFamily = '
       }
     }
   }
-  return canvas.toDataURL('image/png');
+  return takeImage(canvas);
+}
+
+/** The finished PNG; the canvas is freed right after (iOS caps the memory of all canvases together). */
+function takeImage(canvas) {
+  const url = canvas.toDataURL('image/png');
+  canvas.width = canvas.height = 0;
+  return url;
 }

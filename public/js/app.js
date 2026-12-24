@@ -11,6 +11,7 @@ import { detectLanguageFromBlocks } from './lang-detect.js';
 import { extractDocxFile } from './doc-extractor.js';
 import { parseLatexPaper } from './latex-source.mjs';
 import { parseDocxForTranslation, buildTranslatedDocx } from './docx-inplace.js';
+import { isLowMemoryDevice, inAppBrowserName } from './device-profile.mjs';
 import { extractPdfWithVisualLayout, renderOriginalPdfVisualsFromBuffer, EXTRACT_VERSION } from './pdf-layout-engine.js';
 import { LANGUAGES_19, runQualityAudit } from './rosettex-pipeline.js';
 import { pickArticleTitle } from './article-title.mjs';
@@ -616,7 +617,7 @@ function getTargetFigureUrl(block, originalUrl) {
   return figImgCache.get(figureCacheKey(block)) || originalUrl;
 }
 
-async function warmFigureCache(doc, concurrency = 4) {
+async function warmFigureCache(doc, concurrency = isLowMemoryDevice() ? 1 : 4) {
   if (!doc || !Array.isArray(doc.blocks)) return false;
   const stack = getDocFontStack(doc) || undefined;
   const jobs = [];
@@ -906,6 +907,19 @@ async function ensureDocumentLoaded(doc) {
 }
 
 const pdfLoads = new Map(); // docId -> promise of the load in progress
+const pdfSaved = new Set(); // documents whose original PDF was stored in this session
+
+/** Page pictures of papers no longer on screen are let go where the stored PDF can bring them back (one paper stays on a small device). */
+function trimPdfVisuals() {
+  const keep = isLowMemoryDevice() ? 1 : 3;
+  for (const id of [...state.pdfVisualCache.keys()]) { // oldest first
+    if (state.pdfVisualCache.size <= keep) break;
+    if (id === state.activeDoc?.id) continue;
+    if (!pdfSaved.has(id) && !state.documents.find((d) => d.id === id)?.sourceMeta?.hasOriginalPdf) continue;
+    state.pdfVisualCache.delete(id);
+    state.pdfAssetCache.delete(String(id));
+  }
+}
 
 function ensureOriginalPdfLoaded(doc) {
   if (!doc?.id || !isPdfDoc(doc) || !isDocumentBodyLoaded(doc)) return Promise.resolve();
@@ -1662,6 +1676,8 @@ function makeOriginalStrip(url, kind) {
     ? 'margin:calc(-1 * var(--pad-t, 40px)) calc(-1 * var(--pad-x, 48px)) 14px;padding:0;line-height:0;'
     : 'margin:auto calc(-1 * var(--pad-x, 48px)) calc(-1 * var(--pad-b, 54px));padding:16px 0 0;line-height:0;';
   const img = document.createElement('img');
+  img.loading = 'lazy';
+  img.decoding = 'async';
   img.src = url;
   img.alt = '';
   img.style.cssText = 'width:100%;display:block;';
@@ -3505,7 +3521,7 @@ async function handleFileUpload(file) {
 
         if (parsed.sourceMeta?.inplaceDocx) {
           for (const b of translatedBlocks) {
-            if (/⟦F\d+⟧/.test(`${b.source}${b.translated}`)) {
+            if (/⟦[FN]\d+⟧/.test(`${b.source}${b.translated}`)) {
               b.dxSource = b.source;
               b.dxTranslated = b.translated;
               b.source = stripDocxMarks(b.source);
@@ -3536,7 +3552,8 @@ async function handleFileUpload(file) {
       state.pdfViewMode = 'visual';
       if (extractedPdfBytes) {
         // Persist original PDF binary to IndexedDB + MongoDB Atlas so Left Pane ALWAYS shows original PDF!
-        api.uploadDocumentPdf(state.activeDoc.id, extractedPdfBytes, { cloud: storedInCloud }).catch(() => {});
+        const savedId = state.activeDoc.id;
+        api.uploadDocumentPdf(savedId, extractedPdfBytes, { cloud: storedInCloud }).then((r) => { if (r?.saved !== false) { pdfSaved.add(savedId); trimPdfVisuals(); } }).catch(() => {});
       }
     }
     if (originalDocxBytes && state.activeDoc?.id) {
@@ -3771,7 +3788,8 @@ async function handleParseAndTranslatePaste() {
 /* ==========================================================================
    EXPORT ENGINE (PDF Layout-Preserved, DOCX, Markdown, Bilingual)
    ========================================================================== */
-const stripDocxMarks = (t) => String(t || '').replace(/⟦F\d+⟧/g, '');
+// ⟦F1⟧ formatting and ⟦N1⟧ footnote / picture placeholders travel with the text but are not shown
+const stripDocxMarks = (t) => String(t || '').replace(/⟦[FN]\d+⟧/g, '');
 
 function triggerDownload(filename, content, mime) {
   const blob = content instanceof Blob ? content : new Blob([content], { type: mime });
@@ -4169,7 +4187,7 @@ const pdfExporter = createPdfExporter({
 
 async function composeFiguresForExport(doc) {
   await ensureOriginalPdfLoaded(doc); // the figure pictures are cut from the original pages
-  await warmFigureCache(doc, 4);
+  await warmFigureCache(doc);
   const translatedFigures = {};
   for (const b of doc.blocks || []) {
     if (!figureNeedsComposition(b)) continue;
@@ -4189,7 +4207,7 @@ function schedulePdfPrewarm(delayMs = 1500) {
   pdfPrewarmTimer = setTimeout(() => {
     const doc = state.activeDoc;
     if (!canExportTranslatedPdf(doc) || state.translateAbortController) return;
-    if (navigator.connection?.saveData || (navigator.deviceMemory || 8) <= 2) return;
+    if (navigator.connection?.saveData || isLowMemoryDevice()) return;
     pdfExporter.prepare(doc, { fontStyle: state.pdfFontOverride }).then(updatePdfMenuHint);
   }, delayMs);
 }
@@ -4355,6 +4373,7 @@ function selectDocument(doc) {
   state.speechReader?.stop();
   els.citationTooltip?.classList.add('hidden');
   state.activeDoc = doc;
+  trimPdfVisuals();
   state.editingBlockId = null;
   state.showDiff = false;
   state.aiBlockOriginals.clear();
@@ -4390,6 +4409,14 @@ function renderAll() {
    ========================================================================== */
 function bindEvents() {
   // Sidebar toggle (desktop collapse + mobile drawer)
+  // short screens fold the settings bar away; starting a translation closes it again so the document has the room
+  const setToolbarOpen = (open) => {
+    document.querySelector('.main-area')?.classList.toggle('toolbar-open', open);
+    $('toolbarToggleBtn')?.setAttribute('aria-expanded', String(open));
+  };
+  $('toolbarToggleBtn')?.addEventListener('click', () => setToolbarOpen(!document.querySelector('.main-area')?.classList.contains('toolbar-open')));
+  $('translateBtn')?.addEventListener('click', () => setToolbarOpen(false));
+
   els.toggleSidebarBtn.addEventListener('click', () => {
     if (window.innerWidth <= 960) {
       els.appShell.classList.toggle('sidebar-mobile-open');
@@ -6292,6 +6319,24 @@ function bindFourPillarEvents() {
   }
 }
 
+/** Google refuses its sign-in button inside the browsers built into chat apps: say so next to the button, with the way out. */
+function addInAppBrowserNotice() {
+  const app = inAppBrowserName();
+  if (!app) return;
+  for (const slot of [els.authGateGoogleSlot, $('googleSignInSlot')]) {
+    if (!slot) continue;
+    const note = document.createElement('div');
+    note.className = 'inapp-note';
+    note.setAttribute('role', 'note');
+    note.innerHTML = `<span>Bạn đang mở trang trong <strong>${escapeHtml(app)}</strong>: Google chặn đăng nhập ở đây. Bấm <strong>⋯</strong> (hoặc nút chia sẻ) rồi chọn <strong>Mở bằng trình duyệt</strong> (Chrome, Safari).</span><button type="button" class="btn-outline">Sao chép liên kết</button>`;
+    note.querySelector('button').addEventListener('click', () => {
+      const copied = navigator.clipboard?.writeText(location.href) || Promise.reject(new Error('no clipboard'));
+      copied.then(() => showToast('Đã sao chép liên kết, hãy dán vào Chrome hoặc Safari')).catch(() => showToast(location.href, 12000));
+    });
+    (slot.closest('.auth-gate-signin-box') || slot).before(note); // above the box that centres the button
+  }
+}
+
 async function init() {
   populate19Languages();
   populateAcademicDomains();
@@ -6303,6 +6348,7 @@ async function init() {
   setupSyncScroll();
   setupSplitResizer();
   setupSelectionTermLookup();
+  addInAppBrowserNotice();
 
   try {
     await reloadWorkspaceState();

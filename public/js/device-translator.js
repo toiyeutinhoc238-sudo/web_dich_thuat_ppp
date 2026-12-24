@@ -63,6 +63,7 @@ const KEEP = new RegExp(
   [
     String.raw`\$\$[\s\S]+?\$\$|\$[^$\n]+?\$`,
     String.raw`⟦[^⟧]*⟧`,
+    String.raw`(?:(?<![\p{L}\p{M}\p{N}])[\p{L}\p{M}\p{N}]{1,4})?[_^]\{[^{}\s]{1,4}\}`,
     String.raw`https?:\/\/[^\s)\]<>]+|[\w.+-]+@[\w-]+\.[\w.-]+|\b10\.\d{4,9}\/[^\s)\]<>]+`,
     String.raw`\[\s*\d+(?:\s*[,;–-]\s*\d+)*\s*\]`,
     String.raw`\((?:\p{Lu}[\p{L}'’.-]*(?:\s+(?:and|&|và)\s+\p{Lu}[\p{L}'’.-]*|\s+et\s+al\.)?,?\s+(?:19|20)\d{2}[a-z]?(?:\s*;\s*)?)+\)`,

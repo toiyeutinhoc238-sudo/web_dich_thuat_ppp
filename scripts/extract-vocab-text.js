@@ -12,7 +12,7 @@ const srv=http.createServer((q,r)=>{let p=decodeURIComponent(q.url.split('?')[0]
   const r=await pg.evaluate(async(name)=>{
    const eng=await import('/js/pdf-layout-engine.js');const lib=await eng.ensurePdfJs();
    try{
-    const pdf=await lib.getDocument({url:'/__pdf/'+encodeURIComponent(name)}).promise;
+    const pdf=await lib.getDocument({isEvalSupported:false,url:'/__pdf/'+encodeURIComponent(name)}).promise;
     const pages=[];const lim=Math.min(pdf.numPages,400);
     for(let p=1;p<=lim;p++){const pgx=await pdf.getPage(p);const tc=await pgx.getTextContent();
       // rebuild lines by y

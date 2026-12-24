@@ -57,7 +57,8 @@ function run(text, { sty = null, nor = false, sizeHp = 22 } = {}) {
 
 const NARY = new Set(['∑', '∏', '∐', '∫', '∬', '∭', '∮', '∯', '∰', '⋃', '⋂', '⋁', '⋀', '⨁', '⨂', '⨀', '⨄']);
 const STOP_OPERAND = new Set(['=', '≤', '≥', '<', '>', '≈', '∼', '≃', '≡', '≠', '→', '⇒', '⇔', '↦', ',', ';', '∈', '∉', '⊂', '⊆', '+', '−', '-', '±', '∓', '≪', '≫', '∝']);
-const ACCENT_CHARS = { '^': '̂', '\u02c6': '̂', '~': '̃', '\u02dc': '̃', '¯': '̅', '‾': '̅', '→': '⃗', '\u20d7': '⃗', '˙': '̇', '¨': '̈', '`': '̀', '´': '́', 'ˇ': '̌', '˘': '̆', '∘': '̊', '˚': '̊', '\u2192': '⃗' };
+// \bar, \acute, \grave come from KaTeX as modifier letters (U+02C9, U+02CA, U+02CB)
+const ACCENT_CHARS = { '^': '̂', '\u02c6': '̂', '~': '̃', '\u02dc': '̃', '¯': '̅', '‾': '̅', '\u02c9': '̅', '→': '⃗', '\u20d7': '⃗', '←': '\u20d6', '↔': '\u20e1', '˙': '̇', '¨': '̈', '`': '̀', '\u02cb': '̀', '´': '́', '\u02ca': '́', 'ˇ': '̌', '˘': '̆', '∘': '̊', '˚': '̊', '\u2192': '⃗' };
 const OPEN_FENCE = new Set(['(', '[', '{', '|', '‖', '⌊', '⌈', '⟨', '⟦', '〈']);
 
 const kids = (n) => Array.from(n.children || []);
@@ -156,12 +157,23 @@ function mrowToOmml(n, cx) {
 
 function tableToOmml(n, cx) {
   const rows = kids(n).filter((r) => name(r) === 'mtr' || name(r) === 'mlabeledtr');
-  const aligned = /right\s+left|left\s+right/.test(n.getAttribute('columnalign') || '') || /(^|\s)center\s+left/.test(n.getAttribute('columnalign') || '');
   const cells = rows.map((r) => kids(r).filter((c) => name(c) === 'mtd').map((c) => seq(kids(c), cx)));
-  if (aligned || cells.every((r) => r.length <= 2) && n.getAttribute('columnalign') && /left/.test(n.getAttribute('columnalign'))) {
-    return `<m:eqArr><m:eqArrPr><m:maxDist m:val="1"/></m:eqArrPr>${cells.map((r) => wrapE(r.join(''))).join('')}</m:eqArr>`;
+  const justify = (n.getAttribute('columnalign') || '').trim().split(/\s+/);
+  let props = '';
+  if (justify.some((j) => j === 'left' || j === 'right')) {
+    // cases, aligned, arrays: Word ignores the "&" marks of an equation array, but it does justify the columns of a matrix
+    const width = Math.max(1, ...cells.map((r) => r.length));
+    const jc = Array.from({ length: width }, (_, i) => justify[Math.min(i, justify.length - 1)]);
+    const paired = width >= 2 && jc.every((j, i) => j === (i % 2 ? 'left' : 'right'));
+    for (const r of cells) {
+      // the pairs of aligned sit tight at the relation: a space before it, a wider one between two pairs
+      if (paired) for (let i = 1; i < r.length; i++) r[i] = run(i % 2 ? '\u2005' : '\u2003', cx) + r[i];
+      while (r.length < width) r.push('');
+    }
+    const columns = jc.map((j) => `<m:mc><m:mcPr><m:count m:val="1"/><m:mcJc m:val="${j}"/></m:mcPr></m:mc>`).join('');
+    props = `<m:mPr>${paired ? '<m:cGpRule m:val="3"/><m:cGp m:val="0"/>' : ''}<m:mcs>${columns}</m:mcs></m:mPr>`;
   }
-  return `<m:m>${cells.map((r) => `<m:mr>${r.map(wrapE).join('')}</m:mr>`).join('')}</m:m>`;
+  return `<m:m>${props}${cells.map((r) => `<m:mr>${r.map(wrapE).join('')}</m:mr>`).join('')}</m:m>`;
 }
 
 function one(n, cx) {
@@ -171,10 +183,21 @@ function one(n, cx) {
     case 'math':
     case 'mstyle':
     case 'mpadded':
-    case 'menclose':
     case 'merror':
     case 'mtd':
       return seq(k, cx);
+    case 'menclose': {
+      // \cancel, \bcancel, \xcancel, \sout, \boxed: a struck or framed expression keeps its mark
+      const notation = n.getAttribute('notation') || '';
+      const strikes = [['horizontalstrike', 'strikeH'], ['updiagonalstrike', 'strikeBLTR'], ['downdiagonalstrike', 'strikeTLBR']]
+        .filter(([key]) => notation.includes(key))
+        .map(([, tag]) => `<m:${tag} m:val="1"/>`)
+        .join('');
+      const framed = /\bbox\b/.test(notation);
+      if (!strikes && !framed) return seq(k, cx);
+      const hidden = framed ? '' : ['hideTop', 'hideBot', 'hideLeft', 'hideRight'].map((tag) => `<m:${tag} m:val="1"/>`).join('');
+      return `<m:borderBox><m:borderBoxPr>${hidden}${strikes}</m:borderBoxPr>${wrapE(seq(k, cx))}</m:borderBox>`;
+    }
     case 'semantics':
       return k.length ? one(k[0], cx) : '';
     case 'annotation':
@@ -190,7 +213,8 @@ function one(n, cx) {
     case 'mo':
     case 'mtext':
     case 'ms':
-      return leafRun(n, cx);
+      // KaTeX puts \overset and \underset inside an <mi> or <mo>: what is inside keeps its structure
+      return k.length ? seq(k, cx) : leafRun(n, cx);
     case 'mspace': {
       const w = parseFloat(n.getAttribute('width') || '0');
       return w > 0.1 ? run(w > 0.8 ? '  ' : ' ', { sizeHp: cx.sizeHp }) : '';
@@ -217,6 +241,11 @@ function one(n, cx) {
       const base = k[0];
       const lowN = nm === 'mover' ? null : k[1];
       const upN = nm === 'munder' ? null : nm === 'mover' ? k[1] : k[2];
+      // \overline and \underline: Word's bar spans the whole expression
+      const rule = nm === 'mover' ? upN : nm === 'munder' ? lowN : null;
+      if (rule && name(rule) === 'mo' && text(rule).trim() === '‾' && rule.getAttribute('stretchy') === 'true') {
+        return `<m:bar><m:barPr><m:pos m:val="${nm === 'mover' ? 'top' : 'bot'}"/></m:barPr>${wrapE(one(base, cx))}</m:bar>`;
+      }
       // accents: hat, tilde, bar, vec, dot over a single symbol
       if (nm === 'mover' && name(upN) === 'mo' && ACCENT_CHARS[text(upN).trim()] !== undefined && upN.getAttribute('accent') !== 'false') {
         return `<m:acc><m:accPr><m:chr m:val="${esc(ACCENT_CHARS[text(upN).trim()])}"/></m:accPr>${wrapE(one(base, cx))}</m:acc>`;
@@ -239,13 +268,15 @@ function one(n, cx) {
 
 /**
  * @param {string} tex  LaTeX of the equation (no $ delimiters)
- * @param {{ tag?: string, sizePt?: number }} opts  tag = equation number text such as "(3)"
- * @returns {string|null} a `<m:oMathPara>` element for a Word paragraph, or null when it cannot be converted
+ * @param {{ tag?: string, sizePt?: number, display?: boolean }} opts  tag = equation number text such as "(3)";
+ *   display false = a formula inside a line of text
+ * @returns {string|null} a `<m:oMathPara>` element for a Word paragraph (`<m:oMath>` when display is false),
+ *   or null when it cannot be converted
  */
-export function texToOmmlPara(tex, { tag = '', sizePt = 11 } = {}) {
+export function texToOmmlPara(tex, { tag = '', sizePt = 11, display = true } = {}) {
   try {
     if (typeof window === 'undefined' || !window.katex || typeof DOMParser === 'undefined') return null;
-    const html = window.katex.renderToString(String(tex), { output: 'mathml', displayMode: true, throwOnError: true, strict: 'ignore', macros: { ...KATEX_MACROS } });
+    const html = window.katex.renderToString(String(tex), { output: 'mathml', displayMode: display, throwOnError: true, strict: 'ignore', macros: { ...KATEX_MACROS } });
     const doc = new DOMParser().parseFromString(html, 'text/html');
     const mathEl = doc.querySelector('math');
     if (!mathEl) return null;
@@ -253,7 +284,8 @@ export function texToOmmlPara(tex, { tag = '', sizePt = 11 } = {}) {
     let body = one(mathEl, cx);
     if (!body.trim()) return null;
     if (tag) body += run(`    ${tag}`, { nor: true, sizeHp: cx.sizeHp });
-    return `<m:oMathPara><m:oMath>${body}</m:oMath></m:oMathPara>`;
+    const math = `<m:oMath>${body}</m:oMath>`;
+    return display ? `<m:oMathPara>${math}</m:oMathPara>` : math;
   } catch {
     return null;
   }

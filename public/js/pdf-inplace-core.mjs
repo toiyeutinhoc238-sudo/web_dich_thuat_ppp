@@ -19,7 +19,7 @@
 
 import { isRunawayTranslation } from './translation-checks.mjs';
 
-let PDFDocument, rgb, PDFHexString, PDFName, beginText, endText, setFontAndSize, setTextMatrix, showText, pushGraphicsState, popGraphicsState, setFillingColor, concatTransformationMatrix;
+let PDFDocument, rgb, PDFHexString, PDFName, beginText, endText, setFontAndSize, setTextMatrix, showText, pushGraphicsState, popGraphicsState, setFillingColor, concatTransformationMatrix, rectangle, clip, endPath;
 let fontkit;
 let deps = null;
 const fontBytesCache = new Map();
@@ -30,7 +30,7 @@ let mupdfPromise = null;
  */
 export function configureEngine(d) {
   deps = d;
-  ({ PDFDocument, rgb, PDFHexString, PDFName, beginText, endText, setFontAndSize, setTextMatrix, showText, pushGraphicsState, popGraphicsState, setFillingColor, concatTransformationMatrix } = d.pdfLib);
+  ({ PDFDocument, rgb, PDFHexString, PDFName, beginText, endText, setFontAndSize, setTextMatrix, showText, pushGraphicsState, popGraphicsState, setFillingColor, concatTransformationMatrix, rectangle, clip, endPath } = d.pdfLib);
   fontkit = d.fontkit;
 }
 
@@ -172,6 +172,8 @@ const SCRIPT_DEFS = [
   { name: 'Devanagari', re: /[\u0900-\u097F]/ },
   { name: 'Thai', re: /[\u0E00-\u0E7F]/, thai: true }
 ];
+// operators, arrows, primes and combining marks that the text faces may lack: a small maths font fills them in
+const MATH_SYMBOL_RE = /[\u0300-\u036F\u2016\u2032-\u2037\u20D0-\u20FF\u2100-\u214F\u2190-\u23FF\u25A0-\u25FF\u27C0-\u27FF\u2900-\u2AFF]/;
 const ARABIC_LETTER = /[\u0620-\u064A\u066E-\u06D3\u06FA-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/;
 const MIRROR = { '(': ')', ')': '(', '[': ']', ']': '[', '{': '}', '}': '{', '<': '>', '>': '<', '«': '»', '»': '«' };
 const charSets = new WeakMap();
@@ -192,7 +194,7 @@ const unitDir = (u) => (u.font.rtl && ARABIC_LETTER.test(u.text) ? 'rtl' : /[\p{
 function wordNeedsFaces(w, f, faces) {
   if (!faces) return false;
   if (faces.anyRe.test(w)) return true;
-  if (faces.uni) for (const ch of w) if (!hasCp(f, ch.codePointAt(0))) return true;
+  if (faces.uni || faces.math) for (const ch of w) if (!hasCp(f, ch.codePointAt(0))) return true;
   return false;
 }
 /** A whitespace-free word as units: runs of one font each (Arabic / Devanagari / Thai face, fallback face, or the base font), Thai cut into words. */
@@ -205,12 +207,13 @@ function unitsForWord(w, style, f, faces) {
     let face = null;
     for (const sc of faces.scripts) if (sc.re.test(ch)) { face = bold ? sc.bold : sc.regular; break; }
     const prev = runs[runs.length - 1];
-    if (!face && prev && /[\p{M}\u200C\u200D]/u.test(ch)) face = prev.font; // marks stay with their base letter
+    // marks stay with their base letter, unless only the maths font has them (the arrow over a vector)
+    if (!face && prev && /[\p{M}\u200C\u200D]/u.test(ch) && !(faces.math && /\p{M}/u.test(ch) && !hasCp(prev.font, cp) && hasCp(faces.math, cp))) face = prev.font;
     if (!face) {
-      if (hasCp(f, cp) || cp < 0x20 || !faces.uni) face = f;
+      if (hasCp(f, cp) || cp < 0x20 || (!faces.uni && !faces.math)) face = f;
       else {
-        const u = bold ? faces.uni.bold : style === 'italic' ? faces.uni.italic : faces.uni.regular;
-        face = hasCp(u, cp) ? u : f;
+        const u = faces.uni && (bold ? faces.uni.bold : style === 'italic' ? faces.uni.italic : faces.uni.regular);
+        face = u && hasCp(u, cp) ? u : faces.math && hasCp(faces.math, cp) ? faces.math : f;
       }
       if (hasRtl && MIRROR[ch]) ch = MIRROR[ch]; // brackets are mirrored when drawn inside right-to-left text
     }
@@ -245,6 +248,19 @@ function visualOrder(words) {
     } else i++;
   }
   return idx;
+}
+// F_RGB written in maths letters, D_{R} for a letter with no Unicode script form (how the reader marks scripts, see
+// pdf-layout-engine.js): set as real scripts
+const MATH_SCRIPT_RE = /((?<=[\u{1D400}-\u{1D7FF}\u210E\u2032])[_^][\u{1D400}-\u{1D7FF}\u210E]{2,}|[_^]\{[^{}\s]{1,4}\})/u;
+function scriptFace(font, sup) {
+  const scale = 0.7;
+  const rise = sup ? 0.36 : -0.14;
+  return {
+    shaped: true, // drawn by its own draw(), like the Arabic faces
+    hasGlyph: (cp) => hasCp(font, cp),
+    widthOfTextAtSize: (text, size) => font.widthOfTextAtSize(text, size * scale),
+    draw: (page, text, x, y, size, color) => drawWord(page, { text, font }, x, y + size * rise, size * scale, color)
+  };
 }
 function drawWord(page, word, x, y, size, color) {
   if (word.font.shaped) { word.font.draw(page, word.text, x, y, size, color); return; }
@@ -452,6 +468,7 @@ function sanitizeForFont(text, font) {
     .replace(/\u2010|\u2011|\u2012/g, '-')
     // Unicode mathematical letters (𝑁 𝑝 𝑡 …) are not in the text fonts and would print as blanks: use their plain letters
     .replace(/[\u{1D400}-\u{1D7FF}]/gu, (c) => c.normalize('NFKC'))
+    .normalize('NFC') // y + combining hat: one letter, which the font draws with the hat in place
     .replace(/\uFB01/g, 'fi')
     .replace(/\uFB02/g, 'fl');
 
@@ -598,9 +615,21 @@ function parseStyledParagraphs(rawText, baseStyle, fonts) {
     emphasisRe.lastIndex = 0;
 
     let prevRaw = '';
-    const pushSegmentWords = (segText, style) => {
-      const f = pickFont(style);
-      const clean = sanitizeForFont(segText, f);
+    const pushSegmentWords = (segText, style, script) => {
+      if (!script) {
+        const parts = segText.split(MATH_SCRIPT_RE); // text, script, text, …
+        if (parts.length > 1) {
+          parts.forEach((part, i) => {
+            if (!part) return;
+            if (i % 2) pushSegmentWords(part.slice(1).replace(/^\{|\}$/g, ''), style, part[0] === '^' ? 'sup' : 'sub');
+            else pushSegmentWords(part, style);
+          });
+          return;
+        }
+      }
+      const base = pickFont(style);
+      const clean = sanitizeForFont(segText, base);
+      const f = script ? scriptFace(base, script === 'sup') : base;
       // "(*Gallahue*, 2012)": a style change inside a word-less gap must not open a space between the parts
       const touchesPrev = words.length > 0 && /\S$/.test(prevRaw) && /^\S/.test(segText);
       prevRaw = segText;
@@ -1239,9 +1268,10 @@ async function generateInPlaceTranslatedPdf(originalPdfBytes, doc, options = {})
   const embeddedFigures = new Map(embeddedFigEntries.filter(Boolean));
 
   // Scripts the base fonts cannot draw: look at what the translation really contains and embed only the faces it needs
-  const faces = { scripts: [], uni: null, anyRe: /(?!)/ };
+  const faces = { scripts: [], uni: null, math: null, anyRe: /(?!)/ };
   {
-    const text = JSON.stringify(doc?.blocks || [], (k, v) => (k === 'source' || k === 'pdfLayout' || k === 'tableGrid' ? undefined : v)).slice(0, 800000);
+    // (pictures are data URLs: megabytes of letters that would push the text out of the sample)
+    const text = JSON.stringify(doc?.blocks || [], (k, v) => (['source', 'pdfLayout', 'tableGrid', 'imageUrl', 'logoUrl', 'mathHint'].includes(k) ? undefined : v)).slice(0, 800000);
     const res = [];
     for (const def of SCRIPT_DEFS) {
       if (!def.re.test(text)) continue;
@@ -1260,6 +1290,11 @@ async function generateInPlaceTranslatedPdf(originalPdfBytes, doc, options = {})
         const [regular, bold, italic] = await Promise.all(['Regular', 'Bold', 'Italic'].map(async (wt) => pdfDoc.embedFont(await loadFontBytes(`Tinos-${wt}.ttf`), { subset: false })));
         faces.uni = { regular, bold, italic };
       }
+    }
+    // ∈, ∇, ⊗ or a vector arrow in running text would otherwise print as empty boxes
+    const own = new Set(fontRegular.getCharacterSet());
+    if ([...new Set(text)].some((ch) => MATH_SYMBOL_RE.test(ch) && !own.has(ch.codePointAt(0)))) {
+      faces.math = await pdfDoc.embedFont(await loadFontBytes('NotoSansMath-Subset.ttf'), { subset: false });
     }
     if (res.length) faces.anyRe = new RegExp(`[${res.join('')}]`);
   }
@@ -1419,6 +1454,47 @@ async function generateInPlaceTranslatedPdf(originalPdfBytes, doc, options = {})
     }
     return { rot: 0, box: rawBox, pageW: rawBox.width, pageH: rawBox.height, ctm: null };
   };
+
+  // Removing a paragraph's glyphs also removes any glyph whose font box reaches into it, and Cambria Math (the equations Word
+  // writes) has boxes many lines tall: the equations above and below vanished. Each equation area is painted again from the
+  // untouched original page (vector content, clipped to the area).
+  const equationAreas = [];
+  for (let i = 0; usedMuPdf && i < pages.length; i++) {
+    const list = (protectedByPage.get(i + 1) || []).filter((b) => b.isMathImage);
+    if (list.length && redactByPage.has(i + 1)) equationAreas.push({ index: i, list });
+  }
+  if (equationAreas.length) {
+    try {
+      const original = await PDFDocument.load(originalPdfBytes, { ignoreEncryption: true });
+      const sources = equationAreas.map((a) => original.getPage(a.index));
+      const boxes = sources.map((p) => {
+        const m = p.getMediaBox();
+        return { left: m.x, bottom: m.y, right: m.x + m.width, top: m.y + m.height };
+      });
+      const copies = await pdfDoc.embedPages(sources, boxes);
+      equationAreas.forEach(({ index, list }, k) => {
+        const page = pages[index];
+        const geo = getVisualPageGeo(page, extraViewRotation(index + 1));
+        for (const blk of list) {
+          const l = blk.pdfLayout;
+          const x0 = geo.box.x + (l.xPct / 100) * geo.pageW;
+          const x1 = x0 + (l.wPct / 100) * geo.pageW;
+          const y1 = geo.box.y + geo.pageH - (l.yPct / 100) * geo.pageH;
+          const y0 = y1 - (l.hPct / 100) * geo.pageH;
+          // a turned page: the area is given in the upright view, the content is painted in the page's own frame
+          const at = ([u, v]) => (geo.ctm ? [geo.ctm[0] * u + geo.ctm[2] * v + geo.ctm[4], geo.ctm[1] * u + geo.ctm[3] * v + geo.ctm[5]] : [u, v]);
+          const [a, b] = [at([x0, y0]), at([x1, y1])];
+          const [rx, ry, rw, rh] = [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1])];
+          page.drawRectangle({ x: rx, y: ry, width: rw, height: rh, color: rgb(1, 1, 1) }); // whatever survived would print twice
+          page.pushOperators(pushGraphicsState(), rectangle(rx, ry, rw, rh), clip(), endPath());
+          page.drawPage(copies[k], { x: boxes[k].left, y: boxes[k].bottom });
+          page.pushOperators(popGraphicsState());
+        }
+      });
+    } catch (err) {
+      console.warn('[pdf-inplace] equations could not be repainted:', err?.message || err);
+    }
+  }
 
   const plans = new Map();
   const hyphenator = options.hyphenate === false ? null : await makeHyphenator(doc?.targetLang);

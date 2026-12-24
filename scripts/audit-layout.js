@@ -18,7 +18,7 @@ const srv=http.createServer((q,r)=>{let p=decodeURIComponent(q.url.split('?')[0]
   const file=document.getElementById('tf').files[0];
   const doc=await eng.extractPdfWithVisualLayout(file);
   const lib=await eng.ensurePdfJs();
-  const pdf=await lib.getDocument({data:new Uint8Array(await file.arrayBuffer())}).promise;
+  const pdf=await lib.getDocument({isEvalSupported:false,data:new Uint8Array(await file.arrayBuffer())}).promise;
   const norm=s=>String(s||'').normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
   const blockText=b=>typeof b.source==='string'?b.source:JSON.stringify(b.source||'');
   const pages=[];

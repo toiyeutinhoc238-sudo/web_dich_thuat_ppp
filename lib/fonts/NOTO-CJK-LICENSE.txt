@@ -12,3 +12,7 @@ with scripts/build-sans-fonts.js. (Earlier versions of these files were Be Vietn
 
 Tinos-{Regular,Bold,Italic}.ttf
 Tinos (c) Google / Steve Matteson, Apache License 2.0.
+
+NotoSansMath-Subset.ttf
+Noto Sans Math (c) The Noto Project Authors, https://github.com/notofonts/math, SIL Open Font License 1.1 (https://openfontlicense.org). Cut down to
+mathematical symbols with scripts/build-math-font.js; combining marks moved over the preceding letter (a modified version, renamed).

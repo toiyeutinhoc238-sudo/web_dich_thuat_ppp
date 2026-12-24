@@ -166,15 +166,22 @@ export function repairMissingCitations(source, translated) {
 export function restoreLeakedPlaceholders(source, translated) {
   const trg = String(translated || '');
   if (!/⟦/.test(trg)) return trg;
-  const { map } = maskAcademicPlaceholders(String(source || ''));
+  const src = String(source || '');
+  const { map } = maskAcademicPlaceholders(src);
   const byToken = new Map(map.map((m) => [m.token, m.value]));
+  // tokens the source itself holds (the ⟦F1⟧ formatting and ⟦N1⟧ footnote markers of a Word paragraph) belong to the text: kept
+  const own = new Set((src.match(/⟦[^⟧\n]{0,30}⟧/g) || []).map((t) => t.replace(/\s+/g, '')));
+  const keep = (all) => own.has(all.replace(/\s+/g, ''));
   let out = trg.replace(/⟦\s*([A-Z]+)\s*_\s*(\d+)\s*⟧/g, (all, kind, n) => {
     const key = `⟦${kind}_${n}⟧`;
-    return byToken.has(key) ? byToken.get(key) : '';
+    if (byToken.has(key)) return byToken.get(key);
+    return keep(all) ? all : '';
   });
-  out = out.replace(/⟦[^⟧\n]{0,30}⟧/g, ''); // any other bracketed leftover
+  out = out.replace(/⟦[^⟧\n]{0,30}⟧/g, (all) => (keep(all) ? all : '')); // any other bracketed leftover
+  if (out === trg) return trg;
   out = out.replace(/[ \t]{2,}/g, ' ').replace(/\s+([.,;:!?])/g, '$1').trim();
-  return /⟦[^⟧\n]{0,30}⟧/.test(out) ? restoreLeakedPlaceholders(source, out) : out; // tidying can join two halves into a new pair
+  const leftover = (out.match(/⟦[^⟧\n]{0,30}⟧/g) || []).some((t) => !keep(t));
+  return leftover ? restoreLeakedPlaceholders(source, out) : out; // tidying can join two halves into a new pair
 }
 
 /** Block types whose text is running prose (reference rows keep their own [n] tag, tables/figures have none). */

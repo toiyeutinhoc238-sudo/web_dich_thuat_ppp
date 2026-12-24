@@ -144,7 +144,9 @@ function rasterizeToPngDataUrl(srcUrl) {
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(img, 0, 0);
-      resolve(canvas.toDataURL('image/png'));
+      const url = canvas.toDataURL('image/png');
+      canvas.width = canvas.height = 0;
+      resolve(url);
     };
     img.onerror = reject;
     img.src = srcUrl;
@@ -703,6 +705,26 @@ function makeMathRuns(tex, fontName, baseOpts = {}, delim = '$') {
   return runs.join('');
 }
 
+// Structure that text runs flatten into something else (a\frac{2}{b} would read "a2/b", a matrix would show its "&")
+const NEEDS_EQUATION_RE = /\\(?:[dt]?frac|sqrt|begin|binom|sum|prod|o?int|lim|overline|underline|widehat|widetilde|hat|bar|vec|tilde)(?![A-Za-z])/;
+
+/** A formula inside a line: text runs, or a real Word equation when runs would change what it says */
+function makeInlineFormula(tex, fontName, baseOpts, delim) {
+  const omml = NEEDS_EQUATION_RE.test(tex) ? texToOmmlPara(tex, { sizePt: baseOpts.sizePt, display: false }) : null;
+  return omml || makeMathRuns(tex, fontName, baseOpts, delim);
+}
+
+/** A formula block holding one `$$…$$` (what the Word reader writes) as a Word equation, its printed number kept */
+function makeFormulaBlock(value, fontName, baseOpts) {
+  const whole = /^\s*\$\$([^$]+)\$\$\s*$/.exec(String(value));
+  if (whole) {
+    const num = /\\qquad\s*(\([^()\\]{1,12}\))\s*$/.exec(whole[1]);
+    const omml = texToOmmlPara(num ? whole[1].slice(0, num.index) : whole[1], { tag: num ? num[1] : '', sizePt: baseOpts.sizePt });
+    if (omml) return omml;
+  }
+  return makeMathRuns(value, fontName, baseOpts);
+}
+
 /**
  * Parse academic text with:
  *   - Inline LaTeX math ($...$) -> crisp Word math runs (zero raw $ signs)
@@ -713,16 +735,25 @@ function buildRichAcademicRuns(rawText, fontName, baseOpts = {}, highlightCitati
   const text = String(rawText ?? '');
   if (!text) return '';
 
-  const tokenRe = /(\$\$[^$]+?\$\$|\$(?=\S)[^$\n]*?\S\$(?!\d)|\*\*\*(?=\S)[^*\n]*?\S\*\*\*|\*\*(?=\S)[^*\n]*?\S\*\*|(?<![*\w])\*(?=[^\s*])[^*\n]*?[^\s*]\*(?![*\w])|[\u2070\u00B9\u00B2\u00B3\u2074-\u207E\u207F\u2071]+|[\u2080-\u208E\u2090-\u209C\u1D62-\u1D65]+|\[\d+(?:[\s,–-]+\d+)*\])/g;
+  const tokenRe = /(\$\$[^$]+?\$\$|\$(?=\S)[^$\n]*?\S\$(?!\d)|\*\*\*(?=\S)[^*\n]*?\S\*\*\*|\*\*(?=\S)[^*\n]*?\S\*\*|(?<![*\w])\*(?=[^\s*])[^*\n]*?[^\s*]\*(?![*\w])|[\u2070\u00B9\u00B2\u00B3\u2074-\u207E\u207F\u2071]+|[\u2080-\u208E\u2090-\u209C\u1D62-\u1D65]+|(?<=\uD835[\uDC00-\uDFFF]|[\u210E\u2032])[_^](?:\uD835[\uDC00-\uDFFF]|\u210E){2,}|\[\d+(?:[\s,–-]+\d+)*\])/g;
   const UNI_SUP = { '\u2070': '0', '\u00B9': '1', '\u00B2': '2', '\u00B3': '3', '\u2074': '4', '\u2075': '5', '\u2076': '6', '\u2077': '7', '\u2078': '8', '\u2079': '9', '\u207A': '+', '\u207B': '−', '\u207C': '=', '\u207D': '(', '\u207E': ')', '\u207F': 'n', '\u2071': 'i' };
   const UNI_SUB = { '\u2080': '0', '\u2081': '1', '\u2082': '2', '\u2083': '3', '\u2084': '4', '\u2085': '5', '\u2086': '6', '\u2087': '7', '\u2088': '8', '\u2089': '9', '\u208A': '+', '\u208B': '−', '\u208C': '=', '\u208D': '(', '\u208E': ')', '\u2090': 'a', '\u2091': 'e', '\u2092': 'o', '\u2093': 'x', '\u2095': 'h', '\u2096': 'k', '\u2097': 'l', '\u2098': 'm', '\u2099': 'n', '\u209A': 'p', '\u209B': 's', '\u209C': 't', '\u1D62': 'i', '\u1D63': 'r', '\u1D64': 'u', '\u1D65': 'v' };
   const out = [];
   let last = 0;
   let m;
+  // D_{R}, T_{c}: a script the PDF reader could not write as a Unicode character
+  const styled = (s, opts) =>
+    s.split(/([_^]\{[^{}\s]{1,4}\})/)
+      .map((part, i) => {
+        if (!part) return '';
+        if (i % 2) return makeTextRun(part.slice(2, -1), fontName, { ...opts, vertAlign: part[0] === '^' ? 'superscript' : 'subscript' });
+        return makeTextRun(part, fontName, opts);
+      })
+      .join('');
 
   while ((m = tokenRe.exec(text)) !== null) {
     if (m.index > last) {
-      out.push(makeTextRun(text.slice(last, m.index), fontName, baseOpts));
+      out.push(styled(text.slice(last, m.index), baseOpts));
     }
     const tok = m[0];
     if (tok.startsWith('$') && tok.endsWith('$')) {
@@ -733,19 +764,22 @@ function buildRichAcademicRuns(rawText, fontName, baseOpts = {}, highlightCitati
       const hasMarker = /[\\^_{}=<>+*/]/.test(inner);
       const isProse = (!hasMarker && /[A-Za-zÀ-ỹ]{2,}/.test(bare)) || /(?:^|[\s(])[A-Za-zÀ-ỹ]{3,}\s+[A-Za-zÀ-ỹ]{3,}(?:[\s).,]|$)/.test(bare);
       if (isProse) out.push(makeTextRun(tok, fontName, baseOpts));
-      else out.push(makeMathRuns(inner, fontName, baseOpts, display ? '$$' : '$'));
+      else out.push(makeInlineFormula(inner, fontName, baseOpts, display ? '$$' : '$'));
     } else if (tok.startsWith('***') && tok.endsWith('***')) {
-      out.push(makeTextRun(tok.slice(3, -3), fontName, { ...baseOpts, bold: true, italic: true }));
+      out.push(styled(tok.slice(3, -3), { ...baseOpts, bold: true, italic: true }));
     } else if (tok.startsWith('**') && tok.endsWith('**')) {
-      out.push(makeTextRun(tok.slice(2, -2), fontName, { ...baseOpts, bold: true }));
+      out.push(styled(tok.slice(2, -2), { ...baseOpts, bold: true }));
     } else if (tok.startsWith('*') && tok.endsWith('*')) {
-      out.push(makeTextRun(tok.slice(1, -1), fontName, { ...baseOpts, italic: true }));
+      out.push(styled(tok.slice(1, -1), { ...baseOpts, italic: true }));
     } else if (/^[\u2070\u00B9\u00B2\u00B3\u2074-\u207E\u207F\u2071]+$/.test(tok)) {
       const dec = [...tok].map((c) => UNI_SUP[c] || c).join('');
       out.push(makeTextRun(dec, fontName, { ...baseOpts, vertAlign: 'superscript' }));
     } else if (/^[\u2080-\u208E\u2090-\u209C\u1D62-\u1D65]+$/.test(tok)) {
       const dec = [...tok].map((c) => UNI_SUB[c] || c).join('');
       out.push(makeTextRun(dec, fontName, { ...baseOpts, vertAlign: 'subscript' }));
+    } else if (/^[_^]\uD835|^[_^]\u210E/.test(tok)) {
+      // a written-out subscript word from the PDF reader (F_RGB)
+      out.push(makeTextRun(tok.slice(1), fontName, { ...baseOpts, vertAlign: tok[0] === '^' ? 'superscript' : 'subscript' }));
     } else if (tok.startsWith('[') && tok.endsWith(']') && highlightCitations) {
       out.push(makeTextRun(tok, fontName, { ...baseOpts, bold: true, color: '1D3E8A' }));
     } else {
@@ -755,7 +789,7 @@ function buildRichAcademicRuns(rawText, fontName, baseOpts = {}, highlightCitati
   }
 
   if (last < text.length) {
-    out.push(makeTextRun(text.slice(last), fontName, baseOpts));
+    out.push(styled(text.slice(last), baseOpts));
   }
   return out.join('');
 }
@@ -1410,7 +1444,7 @@ function renderSingleBlockXml(block, fontName, mediaByBlock, printableTwips, pri
   }
 
   if (type === 'math') {
-    const runs = makeMathRuns(val, fontName, { sizePt: pt(bodySize), color: '0F172A' });
+    const runs = makeFormulaBlock(val, fontName, { sizePt: pt(bodySize), color: '0F172A' });
     return makeParagraph(runs, {
       align: 'center',
       shading: 'F8FAFC',
@@ -1863,7 +1897,7 @@ function renderBilingualBodyXml(doc, fontName, mediaByBlock, page) {
         return `${nestedTbl}${makeParagraph('', { spaceBefore: 0, spaceAfter: 0 })}`;
       }
       if (type === 'math') {
-        return makeParagraph(makeMathRuns(sideVal, fontName, { sizePt: 10, color: '0F172A' }), {
+        return makeParagraph(makeFormulaBlock(sideVal, fontName, { sizePt: 10, color: '0F172A' }), {
           align: 'center',
           shading: 'F8FAFC',
           spaceBefore: 20,

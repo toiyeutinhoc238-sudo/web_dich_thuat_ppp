@@ -4581,3 +4581,83 @@ button, a, .history-item, .folder-item, .studio-tile, .dropzone {
   .defense-modal-card { max-height: 94vh; }
   .defense-body { padding: 14px 16px 20px; }
 }
+
+/* ==========================================================================
+   SHORT SCREENS (a phone held sideways, a small landscape window): the bars above the document fold away
+   ========================================================================== */
+.toolbar-toggle { display: none; }
+@media (max-height: 500px) and (min-width: 560px), (max-height: 600px) and (max-width: 400px) {
+  .toolbar-toggle { display: inline-flex; }
+  .settings-toolbar { display: none !important; }
+  .main-area.toolbar-open .settings-toolbar { display: flex !important; }
+}
+/* very narrow phones: the title keeps some room (the serif / sans switch stays on wider screens) */
+@media (max-width: 380px) {
+  #toggleFontBtn { display: none; }
+}
+/* 320px phones: no room left for a title box (a few pixels wide); the title is on the page itself */
+@media (max-width: 340px) {
+  .doc-title-input { display: none; }
+}
+@media (max-height: 500px) and (min-width: 560px) {
+  .top-header { min-height: 44px; padding: 4px 10px; }
+  .seg-btn span { display: none; }
+  .seg-btn { min-width: 36px; justify-content: center; }
+  .mobile-pane-tabs { padding: 3px 10px; }
+  .pane-tab { padding: 4px 10px; min-height: 30px; }
+  .workspace { padding: 6px; gap: 6px; }
+  .pane-header { flex-wrap: nowrap; padding: 3px 8px; gap: 6px; overflow-x: auto; }
+  .pane-title, .pane-dot, .word-counter, .hint-pill { display: none; }
+  .pane-title-group, .pane-target .pane-title-group { flex: 0 0 auto; min-width: 0; }
+  .pane-tools { flex-wrap: nowrap; }
+  .pane-body.pdf-visual-mode { padding: 8px 8px 28px; }
+  /* home: the upload buttons are on the first screen */
+  .studio-welcome { padding-top: 6px; }
+  .hero-stage { grid-template-columns: 1fr; padding: 12px 16px; gap: 10px; }
+  .hero-eyebrow, .hero-subtitle, .hero-3d-frame { display: none; }
+  .hero-title { font-size: 19px; margin-bottom: 8px; }
+  .hero-cta-row { flex-direction: row; flex-wrap: wrap; gap: 8px; }
+  .hero-cta-row button { width: auto; }
+}
+
+/* Laptop widths with the sidebar open: two tidy rows (languages + translate, then the options) instead of three */
+@media (min-width: 1181px) and (max-width: 1520px) {
+  .toolbar-divider { display: none; }
+  .lang-group { order: 1; }
+  .action-group { order: 2; margin-left: auto; }
+  .academic-group { order: 3; width: 100%; }
+}
+
+/* Touch screens: every control is at least a comfortable fingertip tall */
+@media (pointer: coarse) {
+  .control-pill { padding-top: 0; padding-bottom: 0; }
+  .control-pill .inline-select { min-height: 36px; width: 100%; }
+  .swap-btn { width: 36px; height: 36px; }
+  .seg-btn { min-height: 34px; }
+  .btn-audit, #aiToolsMenuBtn, #openChatDrawerBtn { min-height: 36px; min-width: 36px; }
+  #closeActiveDocBtn, #addFolderBtn, #logoutBtn, .history-delete { min-width: 34px; min-height: 34px; }
+  #historySearchInput, .doc-title-input { min-height: 34px; }
+  .view-mode-btn, #pdfVisualModeBtn, #pdfTextModeBtn { min-height: 32px; }
+  .pane-tab { min-height: 36px; }
+  .font-size-stepper button { height: 32px; }
+}
+@media (pointer: coarse) and (max-width: 720px) {
+  .lang-group { grid-template-columns: minmax(0, 1fr) 36px minmax(0, 1fr); }
+}
+
+/* Sign-in help inside the built-in browser of a chat app */
+.inapp-note {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  border: 1px solid #b45309;
+  border-radius: var(--radius-sm);
+  background: #fff7ed;
+  color: #7c2d12;
+  font-size: 12.5px;
+  line-height: 1.5;
+  text-align: center;
+}

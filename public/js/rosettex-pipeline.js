@@ -249,10 +249,12 @@ function escapeLatexText(text, isTex) {
   const esc = (x) => x.replace(/[\\&%#_{}~^$]/g, (c) => MAP[c]); // one pass: the replacements contain braces/backslashes themselves
   let out = '';
   let last = 0;
-  const re = /\$\$[\s\S]+?\$\$|\$(?=\S)[^$\n]*?\S\$(?!\d)/g; // pandoc rule: no space inside the dollars, no digit right after the closing one
+  // formulas (pandoc rule: no space inside the dollars, no digit right after the closing one) and the script marks
+  // D_{R}, x^{T} of the PDF reader, which become math
+  const re = /\$\$[\s\S]+?\$\$|\$(?=\S)[^$\n]*?\S\$(?!\d)|[_^]\{[^{}\s]{1,4}\}/g;
   let m;
   while ((m = re.exec(t))) {
-    out += esc(t.slice(last, m.index)) + m[0];
+    out += esc(t.slice(last, m.index)) + (m[0].startsWith('$') ? m[0] : `$${m[0]}$`);
     last = re.lastIndex;
   }
   return out + esc(t.slice(last));

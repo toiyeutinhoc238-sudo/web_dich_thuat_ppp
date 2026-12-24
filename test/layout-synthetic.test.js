@@ -220,6 +220,80 @@ async function buildLetterListPaper() {
   return Buffer.from(await pdf.save());
 }
 
+// maths italic letters (what a maths font holds)
+const mathItalic = (word) => [...word].map((c) => (c === 'h' ? '\u210E' : /[a-z]/.test(c) ? String.fromCodePoint(0x1d44e + c.charCodeAt(0) - 97) : /[A-Z]/.test(c) ? String.fromCodePoint(0x1d434 + c.charCodeAt(0) - 65) : c)).join('');
+
+/** A page whose paragraph holds written-out maths scripts (F_RGB, as Word sets them) and whose numbered equation sits tight between two text lines. */
+async function buildMathPaper() {
+  const pdf = await PDFDocument.create();
+  pdf.registerFontkit(require('@pdf-lib/fontkit'));
+  const face = (file) => pdf.embedFont(fs.readFileSync(path.join(ROOT, 'lib/fonts', file)), { subset: false });
+  const text = await face('Tinos-Regular.ttf');
+  const maths = await face('Arimo-Regular.ttf'); // stands in for a maths font: its letters are read as maths italic below
+  const page = pdf.addPage([W, H]);
+  const RIGHT = 523;
+  const full = (start, i) => {
+    let line = sentence(i, 9);
+    while (text.widthOfTextAtSize(`${start}${line} ${WORDS[line.length % WORDS.length]}`, 11) < RIGHT - 72 - 3) line += ` ${WORDS[line.length % WORDS.length]}`;
+    while (text.widthOfTextAtSize(`${start}${line}.`, 11) < RIGHT - 72) line += '.';
+    return start + line;
+  };
+  let y = 80;
+  const put = (str, x, font = text, size = 11, drop = 0) => {
+    page.drawText(str, { x, y: H - y - 9 - drop, size, font });
+    return x + font.widthOfTextAtSize(str, size);
+  };
+  const body = (i, start = '') => {
+    put(full(start, i), 72);
+    y += 13;
+  };
+  for (let i = 0; i < 18; i++) body(i);
+  // "... are F_RGB, F_skeletons of the branches": each script is small, lower and tucked under its base letter
+  let x = put('The two feature vectors of the branches are ', 72);
+  for (const word of ['RGB', 'skeletons']) {
+    x = put('F', x, maths);
+    x = put(word, x - 1.2, maths, 7.7, 2.4);
+    x = put(', ', x);
+  }
+  put('as the next formula shows:', x);
+  y += 13;
+  // capital scripts with no Unicode form: both the letter and its place must survive (D_R is neither "DR" nor "Dᵣ")
+  x = put('The diffusivity D', 72);
+  x = put('R', x - 0.6, text, 7.7, 2.4);
+  x = put(' and the momentum p', x);
+  x = put('T', x - 0.6, text, 7.7, 2.4);
+  put(' were measured in every run of the experiment.', x);
+  y += 13;
+  // a numbered equation on one line, the text above and below as close as the other lines
+  put('M = F x F', 250, maths);
+  put('(2)', RIGHT - text.widthOfTextAtSize('(2)', 11));
+  y += 13;
+  for (let i = 40; i < 62; i++) body(i);
+  const { parseToUnicode, writeToUnicode } = await import('../public/js/math-tounicode.mjs');
+  const { PDFName, PDFDict, decodePDFRawStream } = require('pdf-lib');
+  const saved = await PDFDocument.load(await pdf.save());
+  for (const [, font] of saved.context.enumerateIndirectObjects()) {
+    if (!(font instanceof PDFDict) || String(font.get(PDFName.of('Subtype'))) !== '/Type0' || !/Arimo/.test(String(font.get(PDFName.of('BaseFont'))))) continue;
+    const ref = font.get(PDFName.of('ToUnicode'));
+    const map = parseToUnicode(new TextDecoder('latin1').decode(decodePDFRawStream(saved.context.lookup(ref)).decode()));
+    for (const [code, t] of map) if (/^[A-Za-z]$/.test(t)) map.set(code, mathItalic(t));
+    saved.context.assign(ref, saved.context.flateStream(writeToUnicode(map)));
+  }
+  return Buffer.from(await saved.save());
+}
+
+/** A centred title whose first line spans the page while the next ones start further in: one title, not a title and a line of authors. */
+async function buildSplitTitlePaper() {
+  const { pdf, bold, put, center, reg } = await newPaper();
+  const p1 = pdf.addPage([W, H]);
+  center(p1, 'Determining the orientation, distributions, and concentration of glass', 70, 17, bold);
+  center(p1, 'fibers in polymer matrix using X-ray computed tomography and', 90, 17, bold);
+  center(p1, 'optical coherence tomography images', 110, 17, bold);
+  center(p1, 'M. Aigner, D. Salaberger, T. Koplmayr', 140, 10, reg);
+  for (let i = 0; i < 48; i++) put(p1, sentence(500 + i, 17), 51, 180 + i * 12, 10);
+  return Buffer.from(await pdf.save());
+}
+
 let port = 8900 + Math.floor(Math.random() * 90);
 function auditPdf(buffer) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'layout-syn-'));
@@ -347,4 +421,21 @@ test('layout (synthetic paper): a reference list that goes on over a page stays 
   const typesOf = (mark) => [...new Set(report.list.filter((b) => b.source.includes(mark)).map((b) => b.type))];
   assert.deepEqual(typesOf('FIRSTPAGE'), ['reference']);
   assert.deepEqual(typesOf('NEXTPAGE'), ['reference']);
+});
+
+test('layout (synthetic paper): written-out maths scripts stay with their letters, a tight numbered equation is kept as a picture', { skip: skipAll, timeout: 300000 }, async () => {
+  const { report } = auditPdf(await buildMathPaper());
+  const texts = report.list.filter((b) => b.type !== 'figure').map((b) => b.source);
+  const all = report.list.map((b) => b.source).join(' | ');
+  assert.ok(texts.some((t) => t.includes(`${mathItalic('F')}_${mathItalic('RGB')}, ${mathItalic('F')}_${mathItalic('skeletons')}`)), all);
+  assert.ok(texts.some((t) => t.includes('diffusivity D_{R} and the momentum p_{T}')), all);
+  assert.ok(!texts.some((t) => t.includes('(2)')), `the equation number must be part of a picture: ${all}`);
+  assert.equal(report.figures.length, 1, JSON.stringify(report.figures));
+});
+
+test('layout (synthetic paper): a centred title cut after its first line is joined again', { skip: skipAll, timeout: 300000 }, async () => {
+  const { report } = auditPdf(await buildSplitTitlePaper());
+  const holding = report.list.filter((b) => /Determining the orientation|fibers in polymer|coherence tomography images/.test(b.source));
+  assert.deepEqual(holding.map((b) => b.type), ['title'], JSON.stringify(holding, null, 1));
+  assert.match(holding[0].source, /glass fibers in polymer matrix using X-ray computed tomography and optical coherence tomography images/);
 });

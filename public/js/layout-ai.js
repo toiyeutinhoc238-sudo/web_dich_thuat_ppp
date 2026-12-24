@@ -7,6 +7,7 @@
  * Costs: first use downloads the model once (kept in the Cache API afterwards). On a GPU (WebGPU) a page takes about 1 s;
  * on CPU only (WASM) about 7-15 s, so "auto" mode turns the AI on only when WebGPU is available; "on" forces it, "off" disables it.
  */
+import { isLowMemoryDevice } from './device-profile.mjs';
 const ORT_VERSION = '1.20.1';
 export const ORT_BASE = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${ORT_VERSION}/dist/`;
 const MODEL_URLS = [
@@ -128,7 +129,8 @@ function iou(a, b) {
 export async function createLayoutProvider({ mode = getLayoutAiMode(), onStatus = null } = {}) {
   if (mode === 'off') return null;
   const gpu = await hasWebGpu();
-  if (mode === 'auto' && !gpu) return null; // CPU-only: too slow to run silently; the user can force "on"
+  // CPU-only is too slow to run silently, and on a small device the model and its buffers cost the tab; "on" forces it
+  if (mode === 'auto' && (!gpu || isLowMemoryDevice())) return null;
   try {
     if (onStatus) onStatus('Đang khởi động bộ phân tích bố cục AI...');
     const ort = await loadOrt();
@@ -167,6 +169,7 @@ export async function createLayoutProvider({ mode = getLayoutAiMode(), onStatus 
       lx.fillRect(0, 0, pw, ph);
       lx.drawImage(canvas, 0, 0, nw, nh);
       const d = lx.getImageData(0, 0, pw, ph).data;
+      lc.width = lc.height = 0;
       const n = pw * ph;
       const f = new Float32Array(3 * n);
       for (let i = 0; i < n; i++) {

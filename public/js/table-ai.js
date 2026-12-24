@@ -10,6 +10,7 @@
  * Cost: first use downloads the model once (Cache API afterwards); about 0.5-1 s per table on the CPU (WASM). Setting the layout AI
  * selector to "off" also turns this off.
  */
+import { isLowMemoryDevice } from './device-profile.mjs';
 import { loadOrt, ORT_BASE, getLayoutAiMode } from './layout-ai.js';
 
 const MODEL_URLS = [
@@ -101,7 +102,7 @@ export function decodeTableStructure(probs, loc, scale) {
  *   a per-table analyser (cell boxes relative to the rect's top-left corner), or null when off / unavailable
  */
 export async function createTableProvider({ mode = getLayoutAiMode(), onStatus = null } = {}) {
-  if (mode === 'off') return null;
+  if (mode === 'off' || (mode === 'auto' && isLowMemoryDevice())) return null;
   let sessPromise = null;
   const getSession = () => {
     if (!sessPromise) {
@@ -139,6 +140,7 @@ export async function createTableProvider({ mode = getLayoutAiMode(), onStatus =
     g.fillRect(0, 0, rw, rh);
     g.drawImage(canvas, rect.x, rect.y, cw, ch, 0, 0, rw, rh);
     const d = g.getImageData(0, 0, rw, rh).data;
+    c.width = c.height = 0;
     const plane = SIZE * SIZE;
     const f = new Float32Array(3 * plane); // zero = the padding the model was trained with (bottom / right)
     for (let y = 0; y < rh; y++) {

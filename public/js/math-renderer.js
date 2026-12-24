@@ -227,6 +227,13 @@ export function renderRichAcademicText(rawText, glossary = [], highlightGlossary
   // Escape HTML on plain text portion
   working = escapeHtml(working);
 
+  // 1b2. Scripts from the PDF reader: F_RGB written in maths letters, D_{R} / T_{c} for letters with no Unicode script form
+  working = working.replace(/(?<=[\u{1D400}-\u{1D7FF}\u210E\u2032])([_^])([\u{1D400}-\u{1D7FF}\u210E]{2,})|(?<!\\)([_^])\{([^{}\s<>&@]{1,4})\}/gu, (_, m1, w1, m2, w2) => {
+    const idx = tokens.length;
+    tokens.push((m1 || m2) === '^' ? `<sup>${w1 || w2}</sup>` : `<sub>${w1 || w2}</sub>`);
+    return `@@RICH_TOK_${idx}@@`;
+  });
+
   // 1c. Web addresses and DOIs in the text stay clickable (the text is already HTML-escaped, so only http(s) can reach href)
   const linkTok = (url, label) => {
     const idx = tokens.length;

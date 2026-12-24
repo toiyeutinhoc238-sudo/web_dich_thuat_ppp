@@ -330,7 +330,7 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
         '1d. A title or heading is translated completely: every noun and qualifier of the source appears in the translation ("air quality" is never just "air").',
         '2. Every token wrapped in ⟦...⟧ (such as ⟦MATH_1⟧, ⟦DMATH_2⟧, ⟦CITE_3⟧, ⟦REF_4⟧, ⟦URL_5⟧) is a protected placeholder. Keep EVERY ⟦...⟧ token 100% verbatim in the exact grammatical position.',
         '3. NEVER add new LaTeX $...$ or \\% around plain numbers, percentages, means, or sample sizes (write 88.2%, 4.35, n = 68 in plain text unless the input already had $...$).',
-        '3b. Keep Unicode mathematical letters (𝑁, 𝑝, 𝑡, 𝑑, 𝑇, 𝑔 …), superscripts/subscripts (¹²³⁴⁵⁶, ₀₁₂₃₄₅₆₇₈₉, ²⁺, ³⁺, ⁻¹), chemical formulas (NiFe₂O₄, H₂O, CO₂), Greek letters and symbols (μ_B, ≤ ≥ ± × ∑ …) EXACTLY as in the source; never flatten them into plain digits or insert spaces inside formulas.',
+        '3b. Keep Unicode mathematical letters (𝑁, 𝑝, 𝑡, 𝑑, 𝑇, 𝑔 …), superscripts/subscripts (¹²³⁴⁵⁶, ₀₁₂₃₄₅₆₇₈₉, ²⁺, ³⁺, ⁻¹), chemical formulas (NiFe₂O₄, H₂O, CO₂), Greek letters and symbols (μ_B, ≤ ≥ ± × ∑ …) and script marks such as D_{R} or x^{T} EXACTLY as in the source; never flatten them into plain digits or insert spaces inside formulas.',
         '3c. Preserve inline typography markers EXACTLY on the corresponding translated words/phrases: keep **bold** as **...**, *italic* as *...*, and ***bold italic*** as ***...***. Never strip bold/italic markers and never add them where the source had none.',
         '4. Strictly obey the user Glossary below:',
         glossaryRulesFor(rawChunk) || '(No glossary entries for this passage)',

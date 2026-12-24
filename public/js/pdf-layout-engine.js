@@ -9,6 +9,7 @@
  *   * Exact spatial bounding boxes preserved on every block for Left <-> Right hover cross-highlighting!
  */
 import { regroupTableTexts } from './table-ai.js';
+import { doubledMathCount, repairMathTextMap } from './math-tounicode.mjs';
 import { pickArticleTitle } from './article-title.mjs';
 import { findAuthorGrid, runsOnInGrid, gridBlockType } from './author-grid.mjs';
 import { repairLegacyPdfItems, normalizeDisguisedSpaces, repairShiftedCidItems, computeGarbledScore, looksShiftGarbled, buildBlocksFromPageOcr, stitchMultipageTables, guardFragmentedMathBlocks } from './pdf-hard-shield.js';
@@ -168,6 +169,13 @@ function collectFigureTexts(allLines, origin, imgW, imgH, pagePixels = null, pag
   });
 }
 
+/** The picture of an off-screen canvas; the canvas is freed right after (iOS caps the memory of all canvases together). */
+function takeImage(canvas, type, quality) {
+  const url = canvas.toDataURL(type, quality);
+  canvas.width = canvas.height = 0;
+  return url;
+}
+
 function cropCanvasRegion(sourceCanvas, x, y, w, h, pad = 4, asJpeg = false) {
   const sx = Math.max(0, Math.floor(x - pad));
   const sy = Math.max(0, Math.floor(y - pad));
@@ -183,8 +191,8 @@ function cropCanvasRegion(sourceCanvas, x, y, w, h, pad = 4, asJpeg = false) {
   ctx.fillRect(0, 0, sw, sh);
   ctx.drawImage(sourceCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
   // Large (hi-res) figures: high-quality JPEG keeps stored documents small; small crops stay lossless PNG
-  if (asJpeg) return off.toDataURL('image/jpeg', 0.85);
-  return sw * sh > 1300000 ? off.toDataURL('image/jpeg', 0.92) : off.toDataURL('image/png');
+  if (asJpeg) return takeImage(off, 'image/jpeg', 0.85);
+  return sw * sh > 1300000 ? takeImage(off, 'image/jpeg', 0.92) : takeImage(off, 'image/png');
 }
 
 /* Figures are re-rendered straight from the PDF so their width reaches ~1080p (1920px): charts/diagrams stay crisp zoomed, printed, exported */
@@ -210,7 +218,7 @@ async function renderFigureHiRes(page, baseScale, baseCanvasW, baseCanvasH, fx, 
   const ctx = cv.getContext('2d');
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, cv.width, cv.height);
-  await page.render({ canvasContext: ctx, viewport: vp }).promise;
+  await page.render({ intent: 'print', canvasContext: ctx, viewport: vp }).promise;
   const url = cropCanvasRegion(cv, 0, 0, cv.width, cv.height, 0);
   const ratio = cv.width / ow;
   cv.width = cv.height = 0;
@@ -480,7 +488,7 @@ const SUB_MAP = Object.fromEntries(
   Object.entries({ '0': '\u2080', '1': '\u2081', '2': '\u2082', '3': '\u2083', '4': '\u2084', '5': '\u2085', '6': '\u2086', '7': '\u2087', '8': '\u2088', '9': '\u2089', '+': '\u208A', '\u2212': '\u208B', '-': '\u208B', '=': '\u208C', '(': '\u208D', ')': '\u208E', a: '\u2090', e: '\u2091', h: '\u2095', i: '\u1D62', j: '\u2C7C', k: '\u2096', l: '\u2097', m: '\u2098', n: '\u2099', o: '\u2092', p: '\u209A', r: '\u1D63', s: '\u209B', t: '\u209C', u: '\u1D64', v: '\u1D65', x: '\u2093', '\u03B2': '\u1D66', '\u03B3': '\u1D67', '\u03C1': '\u1D68', '\u03C6': '\u1D69', '\u03C7': '\u1D6A', ' ': ' ' })
 );
 const SUP_MAP = Object.fromEntries(
-  Object.entries({ '0': '\u2070', '1': '\u00B9', '2': '\u00B2', '3': '\u00B3', '4': '\u2074', '5': '\u2075', '6': '\u2076', '7': '\u2077', '8': '\u2078', '9': '\u2079', '+': '\u207A', '\u2212': '\u207B', '-': '\u207B', '=': '\u207C', '(': '\u207D', ')': '\u207E', ',': ',', a: '\u1D43', b: '\u1D47', c: '\u1D9C', d: '\u1D48', e: '\u1D49', f: '\u1DA0', g: '\u1D4D', h: '\u02B0', i: '\u2071', j: '\u02B2', k: '\u1D4F', l: '\u02E1', m: '\u1D50', n: '\u207F', o: '\u1D52', p: '\u1D56', r: '\u02B3', s: '\u02E2', t: '\u1D57', u: '\u1D58', v: '\u1D5B', w: '\u02B7', x: '\u02E3', y: '\u02B8', z: '\u1DBB', ' ': ' ' })
+  Object.entries({ '0': '\u2070', '1': '\u00B9', '2': '\u00B2', '3': '\u00B3', '4': '\u2074', '5': '\u2075', '6': '\u2076', '7': '\u2077', '8': '\u2078', '9': '\u2079', '+': '\u207A', '\u2212': '\u207B', '-': '\u207B', '=': '\u207C', '(': '\u207D', ')': '\u207E', ',': ',', a: '\u1D43', b: '\u1D47', c: '\u1D9C', d: '\u1D48', e: '\u1D49', f: '\u1DA0', g: '\u1D4D', h: '\u02B0', i: '\u2071', j: '\u02B2', k: '\u1D4F', l: '\u02E1', m: '\u1D50', n: '\u207F', o: '\u1D52', p: '\u1D56', r: '\u02B3', s: '\u02E2', t: '\u1D57', u: '\u1D58', v: '\u1D5B', w: '\u02B7', x: '\u02E3', y: '\u02B8', z: '\u1DBB', ' ': ' ', A: '\u1D2C', B: '\u1D2E', D: '\u1D30', E: '\u1D31', G: '\u1D33', H: '\u1D34', I: '\u1D35', J: '\u1D36', K: '\u1D37', L: '\u1D38', M: '\u1D39', N: '\u1D3A', O: '\u1D3C', P: '\u1D3E', R: '\u1D3F', T: '\u1D40', U: '\u1D41', V: '\u2C7D', W: '\u1D42' })
 );
 /** Inline sub/superscript text (e.g. the k in s_k) as Unicode sub/superscript characters; unchanged when a character has no such form. */
 function toScriptText(str, role) {
@@ -488,12 +496,72 @@ function toScriptText(str, role) {
   const base = String(str).normalize('NFKC');
   let out = '';
   for (const ch of base) {
-    const m = map[ch] || map[ch.toLowerCase()];
+    const m = map[ch];
     if (!m) return str;
     out += m;
   }
   return out;
 }
+
+/**
+ * A sub/superscript letter with no Unicode script form (D_R must not turn into "DR") ends up as _{R} / ^{T}. While the page
+ * is analysed it is held as ONE letter, so that every width and length rule reads the same text as without the mark.
+ */
+const HELD_BASE = 0xa500; // Vai syllables: letters of one UTF-16 unit that no paper here is written in
+const heldCodes = new Map();
+const heldMarks = []; // placeholder number -> [sign, letter]
+function holdMark(sign, ch) {
+  let n = heldCodes.get(sign + ch);
+  if (n === undefined) {
+    if (heldMarks.length >= 0x140) return ch;
+    n = heldMarks.push([sign, ch]) - 1;
+    heldCodes.set(sign + ch, n);
+  }
+  return String.fromCharCode(HELD_BASE + n);
+}
+function toScriptMark(str, role) {
+  const conv = toScriptText(str, role);
+  if (conv !== str) return conv;
+  const map = role === 'sub' ? SUB_MAP : SUP_MAP;
+  const run = str.trim();
+  const letters = run.normalize('NFKC');
+  if (!/^\p{L}{1,4}$/u.test(letters) || ![...letters].every((c) => map[c.toLowerCase()])) return str;
+  const held = [...run].map((c) => holdMark(role === 'sub' ? '_' : '^', c)).join('');
+  return `${held}${/\s$/.test(str) ? ' ' : ''}`;
+}
+/** Held letters -> _{..} / ^{..}; neighbours of the same kind share one mark. */
+function spellMarks(text) {
+  return text.replace(/[\ua500-\ua63f]+/g, (run) => {
+    let out = '';
+    let open = '';
+    for (const ch of run) {
+      const held = heldMarks[ch.charCodeAt(0) - HELD_BASE];
+      const sign = held ? held[0] : '';
+      if (sign !== open) {
+        if (open) out += '}';
+        if (sign) out += `${sign}{`;
+        open = sign;
+      }
+      out += held ? held[1] : ch;
+    }
+    return open ? `${out}}` : out;
+  });
+}
+/** spellMarks over every string held by the blocks and pages, in place (canvases and binary data are left alone). */
+function spellAllMarks(value) {
+  if (typeof value === 'string') return spellMarks(value);
+  if (Array.isArray(value)) for (let i = 0; i < value.length; i++) value[i] = spellAllMarks(value[i]);
+  else if (value && Object.getPrototypeOf(value) === Object.prototype) for (const k of Object.keys(value)) value[k] = spellAllMarks(value[k]);
+  return value;
+}
+
+// a stretched vector arrow arrives as several copies, sometimes ahead of its letters: one arrow, after them
+function tidyArrows(text) {
+  return text.replace(/([\u20D0-\u20F0])\1+/g, '$1').replace(/(^|\s)([\u20D0-\u20F0])\s?(\p{L}{1,4})/gu, '$1$3$2');
+}
+
+// letters of a maths font (F, RGB, alpha as U+1D400...): two UTF-16 units each, so their length is counted in characters
+const MATH_RUN_RE = /^[\u{1D400}-\u{1D7FF}\u210E]+$/u;
 
 /**
  * Finds thin horizontal rules (table borders / booktabs lines) between y0 and y1.
@@ -1960,7 +2028,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     for (const [k, v] of w) if (v > best) { best = v; bk = k; }
     return bk;
   })();
-  const isScriptItem = (it) => bodyFs > 0 && it.fontSize <= bodyFs * 0.84 && it.fontSize >= bodyFs * 0.4 && it.str.trim().length > 0 && it.str.trim().length <= 4 && !it.isBulletGlyph;
+  const isScriptItem = (it) => bodyFs > 0 && it.fontSize <= bodyFs * 0.84 && it.fontSize >= bodyFs * 0.4 && it.str.trim().length > 0 && !it.isBulletGlyph &&
+    (it.str.trim().length <= 4 || (MATH_RUN_RE.test(it.str.trim()) && [...it.str.trim()].length <= 24));
   const sorted = [...rawItems].sort((a, b) => {
     const aSpecial = (SUP_TOKEN_RE.test(a.str.trim()) && a.fontSize < 13.5) || a.isBulletGlyph || isScriptItem(a) ? 1 : 0;
     const bSpecial = (SUP_TOKEN_RE.test(b.str.trim()) && b.fontSize < 13.5) || b.isBulletGlyph || isScriptItem(b) ? 1 : 0;
@@ -1997,7 +2066,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
           const cy = (item.y + item.bottom) / 2;
           if (cy >= ln.y - lnFs * 0.35 && cy <= ln.bottom + lnFs * 0.35) {
             const base = ln.items.find(
-              (it) => (it.fontSize >= item.fontSize * 1.15 || (it.fontSize <= lnFs * 0.86 && it.fontSize >= item.fontSize * 0.85)) && item.x - it.right >= -2 && item.x - it.right <= Math.max(2.5, lnFs * 0.5) && Math.abs(it.y - item.y) <= lnFs * 0.9
+              (it) => (it.fontSize >= item.fontSize * 1.15 || (it.fontSize <= lnFs * 0.86 && it.fontSize >= item.fontSize * 0.85)) && item.x - it.right >= -(MATH_RUN_RE.test(item.str.trim()) ? Math.max(2, it.fontSize * 0.25) : 2) && item.x - it.right <= Math.max(2.5, lnFs * 0.5) && Math.abs(it.y - item.y) <= lnFs * 0.9
             );
             if (base) {
               matchedLine = ln;
@@ -2079,11 +2148,16 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       matchedLine.right = Math.max(matchedLine.right, item.right);
       matchedLine.bottom = Math.max(matchedLine.bottom, item.bottom);
       if (!isTinySup && !item.isBulletGlyph) {
+        // a written-out maths script (F_RGB, F_skeletons) does not count towards the line's type size: it would pull the
+        // average down until the next script on the same line no longer looked smaller than the line and split off
+        const smallMath = matchedLine.totalChars > 0 && MATH_RUN_RE.test(item.str.trim()) && item.fontSize <= (matchedLine.fontSizeSum / matchedLine.totalChars) * 0.84;
         matchedLine.y = Math.min(matchedLine.y, item.y);
-        matchedLine.fontSizeSum += item.fontSize * item.str.length;
-        matchedLine.boldChars += item.isBold ? item.str.length : 0;
-        matchedLine.italicChars += item.isItalic ? item.str.length : 0;
-        matchedLine.totalChars += item.str.length;
+        if (!smallMath) {
+          matchedLine.fontSizeSum += item.fontSize * item.str.length;
+          matchedLine.boldChars += item.isBold ? item.str.length : 0;
+          matchedLine.italicChars += item.isItalic ? item.str.length : 0;
+          matchedLine.totalChars += item.str.length;
+        }
       }
     } else {
       lines.push({
@@ -2115,6 +2189,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     const a = lines[i];
     if (!a) continue;
     let mergedInterleaved = false;
+    let mergedAny = false;
     for (let j = i + 1; j < lines.length; j++) {
       const b = lines[j];
       if (!b) continue;
@@ -2142,6 +2217,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
           continue;
         }
         if (interleaved) mergedInterleaved = true;
+        mergedAny = true;
         a.items.push(...b.items);
         a.x = Math.min(a.x, b.x);
         a.y = Math.min(a.y, b.y);
@@ -2156,7 +2232,9 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       }
     }
     // the merged line now spans more: look at the lines before it again (pieces that only touch the whole)
-    if (mergedInterleaved && interleaveRedo++ < 200) i--;
+    // (a piece that abuts the longer line, such as the second half of a raised "128×128", belongs to it as well)
+    const abuts = mergedAny && lines.some((b, k) => b && k > i && Math.abs(a.y - b.y) <= Math.max(4.8, Math.min(a.fontSize, b.fontSize) * 0.54) && Math.max(a.x, b.x) - Math.min(a.right, b.right) <= 1.5);
+    if ((mergedInterleaved || abuts) && interleaveRedo++ < 200) i--;
   }
   const compactLines = lines.filter(Boolean);
   lines.length = 0;
@@ -2167,6 +2245,13 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     ln.items.sort((a, b) => a.x - b.x);
     {
       const fsMain = Math.max(...ln.items.map((it) => it.fontSize || 0));
+      for (let k = 1; k < ln.items.length; k++) {
+        const p = ln.items[k - 1];
+        const q = ln.items[k];
+        if (p.fontSize > fsMain * 0.86 || Math.abs(p.fontSize - q.fontSize) > 0.5 || Math.abs(p.y - q.y) > 1.6 || q.x - p.right > 1 || /\s$/.test(p.str) || !MATH_RUN_RE.test(p.str.trim()) || !MATH_RUN_RE.test(q.str.trim())) continue;
+        ln.items.splice(k - 1, 2, { ...p, str: p.str + q.str, right: q.right, width: q.right - p.x, bottom: Math.max(p.bottom, q.bottom) });
+        k--;
+      }
       const mains = ln.items.filter((it) => it.fontSize >= fsMain * 0.9 && it.str.trim());
       if (mains.length && ln.items.length > 1) {
         const cs = mains.map((it) => (it.y + it.bottom) / 2).sort((a, b) => a - b);
@@ -2179,8 +2264,11 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
           const cy = (it.y + it.bottom) / 2;
           const role = cy > cyMain + fsMain * 0.12 ? 'sub' : cy < cyMain - fsMain * 0.16 ? 'sup' : null;
           if (!role) return it;
-          const conv = toScriptText(it.str, role);
-          return conv === it.str ? { ...it, _scriptRole: role } : { ...it, str: conv, _scriptRole: role };
+          // a written-out maths word (F_RGB, F_skeletons, x^max) is marked with _ or ^, so it does not read as more letters of the base
+          // (the Unicode small letters exist for only part of the alphabet and sit unevenly)
+          const run = it.str.trim();
+          if (MATH_RUN_RE.test(run) && [...run].length >= 2) return { ...it, str: (role === 'sub' ? '_' : '^') + run + (/\s$/.test(it.str) ? ' ' : ''), _scriptRole: role };
+          return { ...it, str: toScriptMark(it.str, role), _scriptRole: role };
         });
       }
     }
@@ -2234,11 +2322,11 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       }
       prevIt = it;
     }
-    ln.text = built.replace(/\s+/g, ' ').replace(/\s+,/g, ',').trim();
+    ln.text = tidyArrows(built.replace(/\s+/g, ' ').replace(/\s+,/g, ',').trim());
     ln.richText = styledRuns
       .map((r) => {
         const cleanSeg = r.text.replace(/\s+/g, ' ');
-        if (r.style === 'n' || !/[A-Za-zÀ-ỹ0-9\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]/.test(cleanSeg)) {
+        if (r.style === 'n' || !/[A-Za-zÀ-ỹ0-9\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF\ua500-\ua63f]/.test(cleanSeg)) {
           return cleanSeg;
         }
         const mLead = cleanSeg.match(/^(\s*)/)[1];
@@ -2252,6 +2340,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       .replace(/\s+/g, ' ')
       .replace(/\s+,/g, ',')
       .trim();
+    ln.richText = tidyArrows(ln.richText);
     ln.fontSize = ln.fontSizeSum / Math.max(1, ln.totalChars);
     ln.width = Math.max(4, ln.right - ln.x);
     ln.height = Math.max(ln.fontSize * 1.15, ln.bottom - ln.y);
@@ -2694,6 +2783,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       if (colW < pageW * 0.25) continue;
       const band = lines.filter((l) => {
         if (l === host) return true;
+        if (l.y > pageH * 0.88 && /^\d{1,4}$/.test(l.text.trim())) return false; // the page number under an equation that ends the page
         const cy = l.y + l.height / 2;
         if (Math.abs(cy - (num.y + num.height / 2)) > fs * 9) return false;
         if (l.x < colLeft - 6 || l.right > num.right + 6) return false;
@@ -2725,7 +2815,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       }
       region.w = region.right - region.x;
       region.h = region.bottom - region.y;
-      if (region.h < fs * 1.4 || region.h > pageH * 0.3) continue;
+      // (1.2 lines: a one-line equation set tight between two text lines is clipped to little more than its own height)
+      if (region.h < fs * 1.2 || region.h > pageH * 0.3) continue;
       if (bodyFigureRegions.some((r) => Math.min(r.bottom, region.bottom) - Math.max(r.y, region.y) > 6 && Math.min(r.right, region.right) - Math.max(r.x, region.x) > 20)) continue;
       const eqNo = (/\((\d{1,3}[a-z]?)\)/.exec(num.text) || [])[1];
       const mathHint = grp
@@ -4510,6 +4601,32 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         return all.length >= 5 ? all[Math.floor(all.length / 2)] : bodyFontSizes.length ? bodyFontSizes[Math.floor(bodyFontSizes.length / 2)] : Math.max(12, viewport.scale * 10);
       })();
 
+  // A centred title can come apart after its first line (that line spans the page, the next ones start further in). The rest keeps the
+  // same large bold type at line distance around the same middle: it is still the title, not the line of authors.
+  for (let i = 0; isPageOne && i + 1 < mergedMetaGrouped.length; ) {
+    const a = mergedMetaGrouped[i];
+    const c = mergedMetaGrouped[i + 1];
+    const gap = c.y - (a.y + a.height);
+    const oneTitle = a.y < pageH * 0.36 && a.isBold && c.isBold && a.colIndex === c.colIndex && a.fontSize >= medianBodySize * 1.14 &&
+      Math.abs(c.fontSize - a.fontSize) <= a.fontSize * 0.02 && gap > -a.fontSize * 0.4 && gap < a.fontSize * 0.45 &&
+      Math.abs(a.x + a.width / 2 - (c.x + c.width / 2)) <= a.fontSize * 1.5 &&
+      // and the sentence runs on (a bilingual paper prints a second title right below: that one starts afresh)
+      (/^\p{Ll}/u.test(c.text) || /(?:[,:\-]|\s(?:of|and|the|for|in|on|to|with|by|from|a|an|de|la|et|und|der|die))$/i.test(a.text));
+    if (!oneTitle) {
+      i++;
+      continue;
+    }
+    // a word broken at the line end joins up; a compound keeps its hyphen
+    a.text = /[a-z]-$/.test(a.text) && /^[a-z]/.test(c.text) ? a.text.slice(0, -1) + c.text : a.text.endsWith('-') ? a.text + c.text : `${a.text} ${c.text}`;
+    const right = Math.max(a.x + a.width, c.x + c.width);
+    a.height = c.y + c.height - a.y;
+    a.x = Math.min(a.x, c.x);
+    a.width = right - a.x;
+    a.right = right;
+    a.lineCount = (a.lineCount || 1) + (c.lineCount || 1);
+    mergedMetaGrouped.splice(i + 1, 1);
+  }
+
   // Text blocks (Titles, Tags, Authors, Affiliations, Headings, Paragraphs, Bullets, Captions, References)
   let foundPage1Title = false;
   // Author/correspondence footnotes at the foot of a page ("* Corresponding author, E-mail, Phone, https://doi.org/...") are the paper's own furniture: kept as printed
@@ -4801,7 +4918,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       const tail = pageItems[t];
       if (tail.type !== 'paragraph' || typeof tail.source !== 'string' || !tail.bbox) continue;
       const tx = tail.source.trim();
-      if (tx.length > 8 || !/^[A-Za-z]{1,5}(?: [a-z]{1,4})?$/.test(tx)) continue;
+      if (tx.length > 8 || !/^[A-Za-z\ua500-\ua63f]{1,5}(?: [a-z\ua500-\ua63f]{1,4})?$/.test(tx)) continue; // (with held script letters)
       let head = null;
       for (const h of pageItems) {
         if (h === tail || h.type !== 'paragraph' || typeof h.source !== 'string' || !h.bbox) continue;
@@ -5063,7 +5180,26 @@ function friendlyPdfError(err) {
   throw err;
 }
 
-export const EXTRACT_VERSION = 62;
+export const EXTRACT_VERSION = 63;
+
+/** The PDF with its Cambria Math text maps rebuilt when the text shows the broken-map signature (Word export), otherwise null. */
+async function repairedMathBytes(pdf, arrayBuffer) {
+  let doubled = 0;
+  for (let p = 1; p <= Math.min(pdf.numPages, MAX_PDF_PAGES) && doubled < 2; p++) {
+    const content = await (await pdf.getPage(p)).getTextContent();
+    doubled += doubledMathCount(content.items.map((it) => it.str).join(''));
+  }
+  if (doubled < 2) return null;
+  await loadScript('https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js');
+  return repairMathTextMap(new Uint8Array(arrayBuffer.slice(0)), window.PDFLib);
+}
+
+// A page's canvas and decoded pictures are given back as soon as it has been read: a long PDF otherwise holds on to
+// about a gigabyte, more than a phone or a 4 GB computer lets one tab have.
+function releasePage(page, canvas) {
+  canvas.width = canvas.height = 0;
+  try { page.cleanup(); } catch { /* still drawing: destroy() frees it */ }
+}
 
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
   const pdfjs = await ensurePdfJs();
@@ -5071,7 +5207,17 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
 
   const arrayBuffer = await file.arrayBuffer();
   // Clone bytes before passing to PDF.js worker so the original arrayBuffer remains intact for cloud/IndexedDB storage!
-  const pdf = await pdfjs.getDocument({ data: new Uint8Array(arrayBuffer.slice(0)), fontExtraProperties: true, cMapUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/cmaps/', cMapPacked: true, standardFontDataUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/standard_fonts/' }).promise.catch(friendlyPdfError);
+  const openPdf = (data) => pdfjs.getDocument({ isEvalSupported:false, data, fontExtraProperties: true, cMapUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/cmaps/', cMapPacked: true, standardFontDataUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/standard_fonts/' }).promise;
+  let pdf = await openPdf(new Uint8Array(arrayBuffer.slice(0))).catch(friendlyPdfError);
+  // Word writes a broken text map for Cambria Math: rebuild it before anything reads the text (math-tounicode.mjs)
+  const repaired = await repairedMathBytes(pdf, arrayBuffer).catch((err) => {
+    console.warn('Math font repair skipped:', err);
+    return null;
+  });
+  if (repaired) {
+    await pdf.destroy();
+    pdf = await openPdf(repaired);
+  }
   const maxPages = Math.min(pdf.numPages, MAX_PDF_PAGES);
   const RENDER_SCALE = pdf.numPages > 80 ? 1.25 : pdf.numPages > 15 ? 1.5 : 1.75;
   const fontShiftMemo = new Map(); // per document: font name -> character evidence for shifted-glyph fonts
@@ -5108,7 +5254,7 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
     canvas.height = Math.round(viewport.height);
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
 
-    await page.render({ canvasContext: ctx, viewport }).promise;
+    await page.render({ intent: 'print', canvasContext: ctx, viewport }).promise;
 
     const pagePixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
     whitenPaperBackground(pagePixels, canvas.width, canvas.height);
@@ -5284,7 +5430,10 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
     // Compose decomposed letters (a + U+0301 -> á) so Vietnamese/accented text is canonical everywhere (display, search, Word)
     for (const b of blocks) b.source = nfcDeep(typeof b.source === 'string' ? fixUrlBreaks(b.source) : b.source);
     allBlocks.push(...blocks);
+    releasePage(page, canvas);
   }
+  const pageCount = pdf.numPages;
+  await pdf.destroy();
 
   // Cross-page running header / footer detection (catches furniture the per-page rules missed)
   const furniture = detectRunningFurniture(allBlocks, pages.length);
@@ -5314,10 +5463,16 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
   const docFontStyle = serifChars > sansChars * 1.15 ? 'serif' : 'sans';
   // Dominant REAL font family of the source (e.g. Times New Roman) so the translation keeps the same typeface
   const docFontFamily = [...fontFamilyTally.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || null;
-  const title =
+  // everything that reads the text for layout has run: write the held script letters out
+  spellAllMarks(allBlocks);
+  spellAllMarks(pages);
+
+  // a plain string (document list, file names): without the script marks of the blocks
+  const title = String(
     pickArticleTitle(allBlocks) ||
     allBlocks.find((b) => b.type === 'title')?.source ||
-    (file.name || 'Academic_Paper.pdf').replace(/\.pdf$/i, '').replace(/[+_-]+/g, ' ');
+    (file.name || 'Academic_Paper.pdf').replace(/\.pdf$/i, '').replace(/[+_-]+/g, ' ')
+  ).replace(/[_^]\{([^{}\s]{1,4})\}/g, '$1');
 
   const sourceType = maxDocCols >= 3 ? 'pdf-multicol' : maxDocCols === 2 ? 'pdf-2col' : 'pdf';
   const layoutLabel = maxDocCols >= 2 ? `${maxDocCols}-column` : 'single-column';
@@ -5338,13 +5493,13 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
       stitchedTables,
       mathClustersGuarded,
       fileName: file.name,
-      pages: pdf.numPages,
+      pages: pageCount,
       renderedPages: maxPages,
       layout: layoutLabel,
       maxCols: maxDocCols,
       docFontStyle,
       docFontFamily,
-      citationId: `PDF Chuẩn Xuất Bản (${pdf.numPages} trang)`,
+      citationId: `PDF Chuẩn Xuất Bản (${pageCount} trang)`,
       hasVisualPdf: true,
       hasOriginalPdf: true,
       pagesMeta: pages.map((pg) => ({
@@ -5374,7 +5529,7 @@ export async function renderOriginalPdfVisualsFromBuffer(arrayBuffer, doc, onPro
   const pdfjs = await ensurePdfJs();
   if (!pdfjs) throw new Error('Không thể tải thư viện PDF.js.');
 
-  const pdf = await pdfjs.getDocument({ data: new Uint8Array(arrayBuffer.slice(0)), cMapUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/cmaps/', cMapPacked: true, standardFontDataUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/standard_fonts/' }).promise;
+  const pdf = await pdfjs.getDocument({ isEvalSupported:false, data: new Uint8Array(arrayBuffer.slice(0)), cMapUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/cmaps/', cMapPacked: true, standardFontDataUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/standard_fonts/' }).promise;
   const maxPages = Math.min(pdf.numPages, MAX_PDF_PAGES);
   const RENDER_SCALE = pdf.numPages > 80 ? 1.25 : pdf.numPages > 15 ? 1.5 : 1.75;
 
@@ -5403,7 +5558,7 @@ export async function renderOriginalPdfVisualsFromBuffer(arrayBuffer, doc, onPro
     canvas.width = Math.round(viewport.width);
     canvas.height = Math.round(viewport.height);
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    await page.render({ canvasContext: ctx, viewport }).promise;
+    await page.render({ intent: 'print', canvasContext: ctx, viewport }).promise;
 
     const pBlocks = blocksByPage.get(p) || [];
     for (const blk of pBlocks) {
@@ -5487,7 +5642,9 @@ export async function renderOriginalPdfVisualsFromBuffer(arrayBuffer, doc, onPro
       isTwoCol: colCount >= 2,
       colCount
     });
+    releasePage(page, canvas);
   }
+  await pdf.destroy();
 
   return { visualPages, assetsMap };
 }
@@ -5565,7 +5722,7 @@ function bandDataUrl(canvas, y0Pct, y1Pct) {
   off.width = canvas.width;
   off.height = h;
   off.getContext('2d').drawImage(canvas, 0, y0, canvas.width, h, 0, 0, canvas.width, h);
-  return off.toDataURL('image/jpeg', 0.92);
+  return takeImage(off, 'image/jpeg', 0.92);
 }
 
 async function cropFromBand(url, bandStartPct, bandSpanPct, fromPct, toPct) {
@@ -5583,7 +5740,7 @@ async function cropFromBand(url, bandStartPct, bandSpanPct, fromPct, toPct) {
   off.width = img.width;
   off.height = Math.round(sh);
   off.getContext('2d').drawImage(img, 0, sy, img.width, sh, 0, 0, img.width, off.height);
-  return off.toDataURL('image/jpeg', 0.92);
+  return takeImage(off, 'image/jpeg', 0.92);
 }
 
 /** Crops the untouched running header / footer bands of a page so they can be shown exactly as in the original. */

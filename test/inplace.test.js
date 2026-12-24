@@ -232,3 +232,31 @@ test('an answer many times longer than its block is not drawn over the page: the
   assert.match(pg.text, /research method presented/);
   assert.match(pg.text, /Phương pháp nghiên cứu/, 'the second block keeps its own glyphs');
 });
+
+test('an equation whose glyph boxes reach into the paragraph above is not erased with it; maths symbols are not empty boxes', async () => {
+  const pdf = await PDFDocument.create();
+  pdf.registerFontkit(fontkit);
+  const font = await pdf.embedFont(fs.readFileSync(path.join(ROOT, 'lib/fonts/Tinos-Regular.ttf')), { subset: false });
+  const page = pdf.addPage([PAGE_W, PAGE_H]);
+  const draw = (text, x, yTop, size) => page.drawText(text, { x, y: PAGE_H - yTop, size, font, color: rgb(0, 0, 0) });
+  for (let k = 0; k < 5; k++) draw(`${SOURCE_LINE} ${k}`, 50, 112 + k * 13, 11);
+  draw('M = F + G', 200, 206, 48); // tall glyph boxes, as in Cambria Math: they overlap the paragraph above
+  const layout = (x, y, w, h) => ({ page: 1, xPct: (x / PAGE_W) * 100, yPct: (y / PAGE_H) * 100, wPct: (w / PAGE_W) * 100, hPct: (h / PAGE_H) * 100, fsPct: (11 / PAGE_H) * 100, linePct: (13 / PAGE_H) * 100 });
+  const doc = {
+    title: 'T',
+    sourceLang: 'vi',
+    targetLang: 'en',
+    blocks: [
+      { id: 'p', type: 'paragraph', source: SOURCE_LINE, translated: 'Let x \u2208 R be the input of the method.', pdfLayout: layout(50, 101, 420, 70) },
+      { id: 'e', type: 'figure', source: '', isMathImage: true, pdfLayout: layout(196, 171, 260, 46) }
+    ]
+  };
+  const out = await generateInPlaceTranslatedPdf(Buffer.from(await pdf.save()), doc);
+  const [eqInk] = await inkPerBox(out.bytes, [doc.blocks[1].pdfLayout]);
+  assert.ok(eqInk > 1500, `the equation must still be printed (dark pixels: ${eqInk})`);
+  // an empty box still reads as ∈ in the text layer: check which font really drew it
+  const mupdf = (await import('mupdf')).default;
+  const fonts = [];
+  mupdf.Document.openDocument(Buffer.from(out.bytes), 'application/pdf').loadPage(0).toStructuredText().walk({ onChar: (c, o, font) => c === '\u2208' && fonts.push(font.getName()) });
+  assert.ok(fonts.length === 1 && /Math/.test(fonts[0]), `∈ drawn with ${fonts.join()}`);
+});

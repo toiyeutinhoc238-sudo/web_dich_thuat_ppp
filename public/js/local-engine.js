@@ -503,11 +503,19 @@ export const localEngine = {
       const worker = async () => {
         while (cursor < queue.length) {
           const item = queue[cursor++];
-          const held = subject.some((t) => item.text.toLowerCase().includes(t.source)) ? protectText(item.text, subject) : null;
+          // formulas and the ⟦…⟧ markers of a Word paragraph are never shown to the engine
+          const fixed = /\$|⟦|[_^]\{/.test(item.text);
+          const held = fixed || subject.some((t) => item.text.toLowerCase().includes(t.source)) ? protectText(item.text, subject) : null;
           let out = await translateSingleBrowserFree(held ? held.masked : item.text, sourceLang, targetLang);
           if (held && out) {
-            const back = restoreText(out, held.values);
-            out = back.missing.length ? await translateSingleBrowserFree(item.text, sourceLang, targetLang) : back.text;
+            let back = restoreText(out, held.values);
+            if (back.missing.length && fixed) {
+              // a held piece was dropped: once more without the glossary, and a formula still missing is put at the end
+              const bare = protectText(item.text, []);
+              const again = restoreText((await translateSingleBrowserFree(bare.masked, sourceLang, targetLang)) || '', bare.values);
+              if (again.text && again.missing.length < back.missing.length) back = again;
+              out = [back.text, ...back.missing].join(' ');
+            } else out = back.missing.length ? await translateSingleBrowserFree(item.text, sourceLang, targetLang) : back.text;
           }
           if (out) {
             if (targetLang === 'vi') out = polishVietnamese(out, item.block.source);
