@@ -60,13 +60,16 @@ test('the two rates are told apart in a health study only', () => {
 test('server free path: kept blocks come back as printed, are not sent out and do not count as missed', async () => {
   const res = await translateBlocks(paper, { sourceLang: 'en', targetLang: 'vi', domain: 'general' });
   const out = Object.fromEntries(res.blocks.map((b) => [b.id, b]));
-  for (const id of ['journal', 'cite', 'aff', 'ref']) {
+  for (const id of ['journal', 'cite', 'aff']) {
     const b = out[id];
     assert.equal(b.translated, b.source, id);
     assert.equal(b.kept, true, id);
     assert.equal(b.translatedBy, 'fallback', id); // not stored as the model's work
     assert.equal(isClientBlockUnderTranslated(b, { sourceLang: 'en', targetLang: 'vi' }), false, id);
   }
+  // a reference entry never reaches an engine, free or not: it is handed back like an author line
+  assert.equal(out.ref.translated, out.ref.source);
+  assert.equal(isClientBlockUnderTranslated(out.ref, { sourceLang: 'en', targetLang: 'vi' }), false);
   assert.notEqual(out.body.translated, out.body.source);
   assert.equal(out.body.kept, undefined);
   assert.match(out.body.translated, /tỷ lệ hiện mắc/i);

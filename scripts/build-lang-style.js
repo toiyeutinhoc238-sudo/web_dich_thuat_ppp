@@ -4,12 +4,14 @@ const fs = require('fs');
 const path = require('path');
 const dir = path.join(__dirname, '..', 'rosettex-main', 'src', 'rosettex', 'data', 'langs');
 const out = {};
+// our corrections to the upstream rules: "suggests" is a weaker claim than "shows"
+const FIXES = { vi: [['"suggests" as "cho thấy/gợi ý"', '"suggests" as "gợi ý"']] };
 for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.json'))) {
   const j = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
   const code = j.code || f.replace(/\.json$/, '');
   out[code] = {
     name: j.name,
-    style: (j.style || []).slice(0, 16),
+    style: (j.style || []).slice(0, 16).map((line) => (FIXES[code] || []).reduce((t, [from, to]) => t.replace(from, to), line)),
     ratio: Array.isArray(j.length_ratio) ? j.length_ratio : null,
     terms: (j.terms || []).filter((t) => t.length < 4 || t[3] !== false).map((t) => [t[0], t[1], t[2] || '']).slice(0, 40),
     lint: (j.lint || []).filter((l) => !l.kinds || l.kinds.includes('heading') || l.kinds.includes('paragraph')).map((l) => ({ re: l.re, msg: l.msg, kinds: l.kinds || null }))

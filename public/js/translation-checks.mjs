@@ -32,6 +32,13 @@ export function getSourceLangNote(sourceLang, targetLang) {
   return '';
 }
 
+// What a translation into Vietnamese most easily gets wrong in a paper: how strong a claim is. Added to the style rules.
+const VI_CLAIMS =
+  'Never make a claim stronger than the source: "suggests" → "gợi ý", "indicates" → "chỉ ra", "shows" → "cho thấy", "demonstrates" → "chứng tỏ"; ' +
+  '"associated with" / "correlated with" / "linked to" → "liên quan đến" / "tương quan với", never "gây ra" or "dẫn đến" (causal verbs only where the source has one); ' +
+  '"percentage points" → "điểm phần trăm"; "no evidence of X" → "không có bằng chứng về X", never "không có X"; "not all" → "không phải tất cả"; ' +
+  '"only if" → "chỉ khi"; "necessary" ("cần") is not "sufficient" ("đủ").';
+
 export function getLangStyleRules(lang) {
   if (String(lang || '').split('-')[0] === 'en') return EN_STYLE;
   const d = LANG_STYLE[lang] || LANG_STYLE[String(lang || '').split('-')[0]];
@@ -39,7 +46,8 @@ export function getLangStyleRules(lang) {
   const terms = d.terms.length
     ? ` Preferred terminology when the term appears: ${d.terms.map((t) => `${t[0]} → ${t[1]}`).join('; ')}.`
     : '';
-  return d.style.map((s, i) => `(${i + 1}) ${s}`).join(' ') + terms;
+  const claims = String(lang || '').split('-')[0] === 'vi' ? ` ${VI_CLAIMS}` : '';
+  return d.style.map((s, i) => `(${i + 1}) ${s}`).join(' ') + terms + claims;
 }
 
 /** Grammar fidelity rules for every translation direction (kept short: the model already knows each language's grammar). */
@@ -118,6 +126,28 @@ export function leftoverSourceWords(source, translated, targetLang) {
     for (const w of find(text)) found.add(w);
   }
   return [...found].slice(0, 6);
+}
+
+// marks of a reference list entry: a year, a DOI or web address, "et al.", volume (issue) and page numbers, authors with initials
+const BIB_MARK_RE = /(?<!\d)(?:19|20)\d{2}[a-z]?(?!\d)|\b10\.\d{4,9}\/|\b(?:doi|DOI)\b|https?:\/\/|\bwww\.|\bet al\b|\b(?:vol|pp|ed|eds)\.|\[(?:CrossRef|PubMed|Google Scholar)\]|[\d)]\s*[,:;]\s*\d+\s*[–-]\s*\d{2,}|^\p{Lu}[\p{L}'’-]+,(?:\s+\p{Lu}[\p{L}'’.-]*){1,8}\.|\d\s?\(\d+(?:\s?[–-]\s?\d+)?\)\s*[,:]|(?:\p{Lu}\.\s*){1,3}\p{Lu}\p{Ll}|\p{Lu}\p{Ll}+,\s*\p{Lu}\./u;
+// how an entry opens: "Surname, A." or two authors the Vancouver way, "Surname AB, Other CD"
+const ENTRY_START = /^(?:\[\d{1,3}\]\s*|\d{1,3}\.\s+)?\p{Lu}[\p{L}'’-]+(?:,\s*\p{Lu}\.|\s+\p{Lu}{1,3},\s*\p{Lu}[\p{L}'’-]+\s+\p{Lu}{1,3}(?!\p{L}))/u;
+// words a title rarely holds several of, sentences do
+const SENTENCE_WORDS = /(?<![\p{L}])(?:is|are|was|were|be|been|has|have|had|we|our|this|these|which|can|will|would|should)(?![\p{L}])/giu;
+
+/**
+ * An entry of the paper's reference list: kept as printed, the way academic writing does. The layout engine calls every block
+ * of that section a "reference", also what follows the list when it does not see it end (acknowledgements, a licence, the
+ * next article of a proceedings): those read like sentences, or are long with no mark of an entry, and are translated.
+ */
+export function isReferenceEntry(b) {
+  if (b?.type !== 'reference' || typeof b.source !== 'string') return false;
+  const s = b.source.replace(/\*/g, '').replace(/\s+/g, ' ').trim();
+  // a short piece, cut by a column or a page, holds no sentence to judge; authors first: an entry whatever its title says
+  if (s.length <= 120 || ENTRY_START.test(s)) return true;
+  const verbs = (s.match(SENTENCE_WORDS) || []).length;
+  if (verbs >= 3 && verbs >= s.split(' ').length * 0.03) return false;
+  return Boolean(b.refNumber) || BIB_MARK_RE.test(s);
 }
 
 const CJK_CHARS = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu;

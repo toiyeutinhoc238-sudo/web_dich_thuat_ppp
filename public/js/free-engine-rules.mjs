@@ -5,6 +5,7 @@
  * "prevalence" as "sự phổ biến". Vietnamese academic writing keeps foreign references and journal names as printed.
  */
 import { pickArticleTitle } from './article-title.mjs';
+import { isReferenceEntry } from './translation-checks.mjs';
 
 const plain = (b) => String(b?.source || '').replace(/\*+/g, '').replace(/\s+/g, ' ').trim();
 
@@ -50,7 +51,7 @@ export function keptByFreeEngine(blocks, documentBlocks = blocks) {
   for (const b of blocks || []) {
     const text = plain(b);
     if (!text) continue;
-    if (b.type === 'reference' || isBibliographicLine(text) || isAffiliation(b, text) || (article && isMasthead(b, article, position))) keep.add(b.id);
+    if (isReferenceEntry(b) || isBibliographicLine(text) || isAffiliation(b, text) || (article && isMasthead(b, article, position))) keep.add(b.id);
   }
   return keep;
 }

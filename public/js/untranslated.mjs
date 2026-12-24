@@ -3,11 +3,12 @@
  * finishing step and the completion report. Every false alarm here costs a paid request, so names, web addresses, citation
  * groups and kept terms must not count.
  */
-import { isRunawayTranslation } from './translation-checks.mjs';
+import { isRunawayTranslation, isReferenceEntry } from './translation-checks.mjs';
 
 export function isClientSkippedBlock(b, targetLang = '') {
   if (!b) return true;
   if (targetLang && isAlreadyInTargetLanguage(b.source, targetLang)) return true;
+  if (isReferenceEntry(b)) return true;
   if (
     b.type === 'math' ||
     b.type === 'figure' ||

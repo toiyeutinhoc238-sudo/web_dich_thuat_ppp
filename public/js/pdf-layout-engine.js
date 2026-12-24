@@ -4992,31 +4992,47 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
  * A paragraph that runs from the bottom of one column (or page) to the top of the next is stored as two blocks (their positions must stay
  * separate for the layout-preserving exports). Link them (`joinNext` on the first) so the translator reads them as ONE paragraph.
  */
-function linkSplitParagraphs(blocks) {
+export function linkSplitParagraphs(blocks) {
   const END_RE = /[.!?…:;。！？”"')\]]\s*$/;
+  // ends in a citation number, "… as shown before [12]": the sentence may well go on
+  const CITE_END = /\[\d{1,3}(?:\s*[,–-]\s*\d{1,3})*\]$/;
+  const TEXT = ['paragraph', 'heading', 'bullet', 'reference'];
   const skip = new Set(['affiliation', 'note-line', 'caption', 'figure', 'table']);
+  // page furniture sits above or below the text without being part of it
+  const FURNITURE = new Set(['copyright', 'pagenote', 'info-bar', 'masthead']);
+  const col = (x) => x.pdfLayout.colIndex ?? -1;
   const taken = new Set();
   for (let i = 0; i < blocks.length; i++) {
     const a = blocks[i];
     const la = a.pdfLayout;
-    if (a.type !== 'paragraph' || typeof a.source !== 'string' || !la || a.source.length < 40 || END_RE.test(a.source) || /^\s*\[\d+\]/.test(a.source)) continue;
+    if (a.type !== 'paragraph' || typeof a.source !== 'string' || !la || a.source.length < 40 || /^\s*\[\d+\]/.test(a.source)) continue;
+    // a footnote mark or a superscript number after the last word does not end the sentence
+    const tail = a.source.replace(/[\s*†‡⁰¹²³⁴⁵⁶⁷⁸⁹]+$/, '');
+    if (END_RE.test(tail) && !CITE_END.test(tail)) continue;
+    // footnotes, running lines and the like: page furniture, or type clearly smaller than this paragraph's
+    const aside = (x) => x !== a && (FURNITURE.has(x.type) || (x.type !== 'heading' && x.pdfLayout?.fsPct > 0 && x.pdfLayout.fsPct < (la.fsPct || 0) * 0.92));
+    const textIn = (x, page, c) => x.pdfLayout && x.pdfLayout.page === page && col(x) === c && TEXT.includes(x.type) && !aside(x);
     // it must be the last line of text of its column
-    if (blocks.some((o) => o !== a && o.pdfLayout && o.pdfLayout.page === la.page && (o.pdfLayout.colIndex ?? -1) === (la.colIndex ?? -1) && o.pdfLayout.yPct > la.yPct + 0.5 && ['paragraph', 'heading', 'bullet', 'reference'].includes(o.type))) continue;
-    for (let j = i + 1; j < Math.min(blocks.length, i + 5); j++) {
+    if (blocks.some((o) => o !== a && textIn(o, la.page, col(a)) && o.pdfLayout.yPct > la.yPct + 0.5)) continue;
+    for (let j = i + 1, seen = 0; j < blocks.length && seen < 8; j++) {
       const b = blocks[j];
+      if (aside(b)) continue;
+      seen++;
       if (b.type === 'paragraph' && typeof b.source === 'string' && b.pdfLayout) {
         const lb = b.pdfLayout;
-        const nextCol = lb.page === la.page && (lb.colIndex ?? -1) > (la.colIndex ?? -1) && la.colIndex >= 0;
+        const nextCol = lb.page === la.page && col(b) > col(a) && col(a) >= 0;
         const nextPage = lb.page === la.page + 1;
         // the continuation is the first line of text of its column (figures / footnotes may sit above it)
-        const topOfColumn = !blocks.some((o) => o !== b && o.pdfLayout && o.pdfLayout.page === lb.page && (o.pdfLayout.colIndex ?? -1) === (lb.colIndex ?? -1) && o.pdfLayout.yPct < lb.yPct - 0.5 && ['paragraph', 'heading', 'bullet', 'reference'].includes(o.type));
-        if (!taken.has(b.id) && (nextCol || nextPage) && topOfColumn && !lb.hasIndent && /^\p{Ll}/u.test(b.source.trim())) {
+        const topOfColumn = !blocks.some((o) => o !== b && textIn(o, lb.page, col(b)) && o.pdfLayout.yPct < lb.yPct - 0.5);
+        // set in the same size: a running header, a footnote or a DOI line is not the end of a sentence
+        const sameSize = !(la.fsPct > 0 && lb.fsPct > 0) || Math.abs(la.fsPct - lb.fsPct) <= lb.fsPct * 0.08;
+        if (!taken.has(b.id) && (nextCol || nextPage) && topOfColumn && sameSize && !lb.hasIndent && /^\p{Ll}/u.test(b.source.trim())) {
           a.joinNext = b.id;
           taken.add(b.id);
         }
         break;
       }
-      if (!skip.has(b.type)) break;
+      if (!skip.has(b.type) && !FURNITURE.has(b.type)) break;
     }
   }
 }

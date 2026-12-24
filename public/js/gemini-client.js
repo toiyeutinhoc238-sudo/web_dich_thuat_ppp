@@ -14,7 +14,7 @@ import {
   maskAcademicPlaceholders,
   restoreAcademicPlaceholders
 } from './rosettex-pipeline.js';
-import { checkTranslation, blockingIssues, issueNote, isRunawayTranslation, GRAMMAR_FIDELITY, getDomainStyleNote, getSourceLangNote } from './translation-checks.mjs';
+import { checkTranslation, blockingIssues, issueNote, isRunawayTranslation, isReferenceEntry, GRAMMAR_FIDELITY, getDomainStyleNote, getSourceLangNote } from './translation-checks.mjs';
 import { isAlreadyInTargetLanguage } from './untranslated.mjs';
 import { DOMAIN_NAMES } from './domains.js';
 import { generateContent, createModelState, modelChain } from './gemini-core.mjs';
@@ -235,6 +235,7 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
     b.type === 'table' ||
     b.type === 'masthead' ||
     b.type === 'authors' || b.type === 'pagenote' ||
+    isReferenceEntry(b) ||
     (b.type === 'meta' && isPureId(b.source)) ||
     typeof b.source !== 'string' ||
     !b.source.trim() ||
