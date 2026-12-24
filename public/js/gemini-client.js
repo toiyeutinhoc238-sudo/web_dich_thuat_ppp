@@ -16,6 +16,8 @@ import {
 } from './rosettex-pipeline.js';
 import { checkTranslation, blockingIssues, issueNote, GRAMMAR_FIDELITY, getDomainStyleNote, getSourceLangNote } from './translation-checks.mjs';
 import { DOMAIN_NAMES } from './domains.js';
+import { generateContent, createModelState, modelChain } from './gemini-core.mjs';
+import { translateStandardHeading } from './heading-terms.mjs';
 
 const KEY_STORAGE = 'ppp_gemini_api_key';
 const MODEL_STORAGE = 'ppp_gemini_model';
@@ -49,11 +51,12 @@ export function saveApiKey(key) {
   }
 }
 
+/** A model the user pinned (empty: take the best one that still has quota). */
 export function getSavedModel() {
   try {
-    return localStorage.getItem(MODEL_STORAGE) || 'gemini-2.5-flash';
+    return localStorage.getItem(MODEL_STORAGE) || '';
   } catch {
-    return 'gemini-2.5-flash';
+    return '';
   }
 }
 
@@ -69,145 +72,50 @@ export function hasConfiguredApiKey() {
   return Boolean(getSavedApiKey());
 }
 
-function getEndpointCandidates(apiKey, model) {
-  const m = encodeURIComponent(model || 'gemini-2.5-flash');
-  const k = encodeURIComponent(apiKey);
-  const aiStudio = `https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${k}`;
-  const vertexExpress = `https://aiplatform.googleapis.com/v1/publishers/google/models/${m}:generateContent?key=${k}`;
-
-  if (apiKey.startsWith('AQ.')) {
-    return [vertexExpress, aiStudio];
-  }
-  return [aiStudio, vertexExpress];
-}
-
-function extractJsonText(rawText) {
-  const trimmed = String(rawText || '').trim();
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = fenced ? fenced[1].trim() : trimmed;
-  return JSON.parse(candidate);
-}
-
-// ---- Rate-limit protection (free tier ≈ few requests/min): one request gate, no stacked retries, quota cooldown ----
-const RETIRED_MODELS = new Set(['gemini-2.0-flash', 'gemini-2.0-flash-lite', 'gemini-1.5-flash', 'gemini-1.5-pro']);
-const deadEndpoints = new Map(); // url-host -> until (403 API disabled / 404 not found: stop retrying that host)
+// ---- One request gate and a memory of which models ran out of quota (see gemini-core.mjs) ----
+const modelState = createModelState();
+const deadHosts = createModelState();
 let nextSlotAt = 0;
-let minGapMs = 1200;
-const FREE_TIER_GAP_MS = 6500; // free tier ≈ 10 requests/min: once we see a 429, pace to that for the rest of the session
+const MIN_GAP_MS = 1200;
 /** Set when a translation call ran into the Gemini quota: the caller reads it to warn the user instead of silently showing source text */
-export const geminiRunState = { quotaHit: false };
-let quotaBlockedUntil = 0;
-let quotaBlockedIsDaily = false;
+export const geminiRunState = { quotaHit: false, model: '' };
 
 async function waitForSlot() {
   const now = Date.now();
   const start = Math.max(now, nextSlotAt);
-  nextSlotAt = start + minGapMs;
+  nextSlotAt = start + MIN_GAP_MS;
   if (start > now) await new Promise((r) => setTimeout(r, start - now));
-}
-
-function quotaError(msg, retryMs) {
-  const err = new Error(msg || 'Đã hết hạn mức Gemini (429). Vui lòng chờ ít phút hoặc nâng gói.');
-  err.status = 429;
-  err.quota = true;
-  err.retryAfterMs = retryMs;
-  return err;
 }
 
 export function isQuotaError(err) {
   return Boolean(err && (err.quota || err.status === 429));
 }
 
-async function callGemini(prompt, { expectJson = true, apiKeyOverride = null, modelOverride = null, images = [] } = {}) {
+async function callGemini(prompt, { expectJson = true, apiKeyOverride = null, modelOverride = null, images = [], light = false, salvage = false, maxOutputTokens = 8192 } = {}) {
   const apiKey = (apiKeyOverride ?? getSavedApiKey()).trim();
   if (!apiKey) throw new Error('Chưa cấu hình Google AI Studio API Key.');
-
-  if (Date.now() < quotaBlockedUntil) {
-    // Daily quota: fail fast. Per-minute limit: wait the cooldown out so no text is skipped.
-    if (quotaBlockedIsDaily) throw quotaError(undefined, quotaBlockedUntil - Date.now());
-    await new Promise((r) => setTimeout(r, quotaBlockedUntil - Date.now()));
-  }
-
-  let model = modelOverride || getSavedModel();
-  if (RETIRED_MODELS.has(model)) model = 'gemini-2.5-flash'; // retired models only return 404
-
-  const baseGenConfig = {
-    temperature: 0.1,
-    maxOutputTokens: 8192,
-    ...(expectJson ? { responseMimeType: 'application/json' } : {})
-  };
-  const supportsThinking = /2\.5/i.test(model);
-  const body = (generationConfig) =>
-    JSON.stringify({
-      contents: [
-        {
-          role: 'user',
-          parts: [...images.map((im) => ({ inline_data: { mime_type: im.mime, data: im.data } })), { text: prompt }]
-        }
-      ],
-      generationConfig
+  try {
+    const { value, model } = await generateContent({
+      apiKey,
+      models: modelChain(modelOverride || getSavedModel(), { light }),
+      prompt,
+      images,
+      json: expectJson,
+      salvage,
+      maxOutputTokens,
+      state: modelState,
+      dead: deadHosts,
+      gate: waitForSlot
     });
-
-  let lastError = null;
-  let rateLimitWaits = 0;
-  for (const url of getEndpointCandidates(apiKey, model)) {
-    const host = new URL(url).host;
-    if ((deadEndpoints.get(host) || 0) > Date.now()) continue;
-
-    // Thinking off first (faster/cheaper); only a 400 falls back to the plain config on the SAME endpoint
-    const configs = supportsThinking ? [{ ...baseGenConfig, thinkingConfig: { thinkingBudget: 0 } }, baseGenConfig] : [baseGenConfig];
-    for (let ci = 0; ci < configs.length; ci++) {
-      const generationConfig = configs[ci];
-      await waitForSlot();
-      let res;
-      let data = {};
-      try {
-        res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body(generationConfig) });
-        data = await res.json().catch(() => ({}));
-      } catch (err) {
-        lastError = err; // network error: try the next endpoint, never loop on the same one
-        break;
-      }
-
-      if (res.ok) {
-        const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
-        if (!text) {
-          lastError = new Error('Mô hình không trả về nội dung.');
-          break;
-        }
-        minGapMs = Math.max(1200, minGapMs * 0.9); // recover speed after a clean success
-        return expectJson ? extractJsonText(text) : text.trim();
-      }
-
-      const msg = data?.error?.message || `HTTP ${res.status}`;
-      lastError = new Error(msg);
-      lastError.status = res.status;
-      if (res.status === 429) {
-        const isDaily = /PerDay|per day|daily/i.test(JSON.stringify(data?.error || msg));
-        minGapMs = Math.max(minGapMs, FREE_TIER_GAP_MS);
-        const hintMs = Number((String(JSON.stringify(data?.error || msg)).match(/retry(?: in|Delay"?:?\s*")\s*"?([\d.]+)s/i) || [])[1]) * 1000;
-        // Daily quota (or a very long wait) will not clear soon: stop and tell the user.
-        // Per-minute limit: WAIT for the window to reopen and retry THIS request, so no text is left untranslated.
-        if (isDaily || (hintMs && hintMs > 90000) || rateLimitWaits >= 4) {
-          quotaBlockedIsDaily = isDaily;
-          quotaBlockedUntil = Date.now() + (isDaily ? 10 * 60 * 1000 : 60000);
-          throw quotaError(isDaily ? 'Đã hết hạn mức Gemini trong ngày (gói miễn phí). Hãy thử lại vào ngày mai hoặc bật thanh toán.' : msg, quotaBlockedUntil - Date.now());
-        }
-        rateLimitWaits += 1;
-        await new Promise((r) => setTimeout(r, Math.min(Math.max(hintMs || 0, 15000), 70000)));
-        ci -= 1; // retry the very same config
-        continue;
-      }
-      if (res.status === 403 || res.status === 404) {
-        deadEndpoints.set(host, Date.now() + 10 * 60 * 1000); // API disabled / model gone: skip this host for 10 min
-        break;
-      }
-      if (res.status === 400 && generationConfig.thinkingConfig) continue;
-      break;
+    geminiRunState.model = model;
+    return value;
+  } catch (err) {
+    if (err.kind === 'daily' || err.kind === 'minute') {
+      err.status = 429;
+      err.quota = true;
     }
+    throw err;
   }
-
-  throw lastError || new Error('Không thể kết nối tới Google Gemini API.');
 }
 
 /**
@@ -293,7 +201,8 @@ export async function testGeminiConnection(apiKey, model) {
   const reply = await callGemini('Reply with the single word: OK', {
     expectJson: false,
     apiKeyOverride: apiKey,
-    modelOverride: model
+    modelOverride: model,
+    light: true
   });
   return { ok: true, reply };
 }
@@ -310,7 +219,7 @@ export async function extractNamesWithGemini(blocks, { sourceLang = 'auto', targ
       sourceName: sourceLang && sourceLang !== 'auto' ? LANG_NAMES[sourceLang] || sourceLang : '',
       targetName: LANG_NAMES[targetLang] || targetLang
     });
-    const raw = await callGemini(prompt, { expectJson: true });
+    const raw = await callGemini(prompt, { expectJson: true, light: true });
     return namesToGlossary(raw, sample, lockedBlocksText(blocks));
   } catch {
     return [];
@@ -331,13 +240,22 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
   const translatable = blocks.filter((b) => !isSkipped(b));
   if (translatable.length === 0) return blocks;
 
+  const translatedMap = new Map();
+  // Standard section headings come from a table: exact, and no request or token spent on them
+  const pending = translatable.filter((b) => {
+    const heading = translateStandardHeading(b.source, sourceLang, targetLang, domain);
+    if (heading === null) return true;
+    translatedMap.set(b.id, heading);
+    return false;
+  });
+
   // Domain term hints from the vocabulary lists (only the terms that actually occur in this call)
-  const termHints = await suggestTerms(translatable.map((b) => b.source).join('\n'), domain, sourceLang, targetLang);
+  const joinedSource = pending.map((b) => b.source).join('\n');
+  const termHints = pending.length ? await suggestTerms(joinedSource, domain, sourceLang, targetLang) : [];
   // Wikipedia: terms that have an article in both languages (best effort, short timeout)
-  const joinedSource = translatable.map((b) => b.source).join('\n');
   const wikiSl = sourceLang && sourceLang !== 'auto' ? sourceLang : /[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af\u0400-\u04ff]/.test(joinedSource) ? '' : 'en';
   const takenTerms = new Set([...(glossary || []), ...termHints].map((g) => String(g.source || '').toLowerCase()));
-  const wikiTerms = wikiSl ? (await suggestGlossarySoon(joinedSource, wikiSl, targetLang).catch(() => [])).filter((h) => !takenTerms.has(h.source)) : [];
+  const wikiTerms = wikiSl && pending.length ? (await suggestGlossarySoon(joinedSource, wikiSl, targetLang).catch(() => [])).filter((h) => !takenTerms.has(h.source)) : [];
   const fullGlossary = mergeGlossary(glossary, [...termHints, ...wikiTerms]);
   // Only the entries whose term occurs in the chunk being translated go into its prompt
   const glossaryRulesFor = (chunkBlocks) =>
@@ -351,7 +269,6 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
       )
       .join('\n');
 
-  const translatedMap = new Map();
   const styleGuide = getStyleGuideForLanguage(targetLang);
 
   const buildChunks = (list, maxBlocks, maxChars) => {
@@ -379,11 +296,13 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
   const translateChunkList = async (list, maxBlocks, maxChars, strictRetry = false) => {
     const chunks = buildChunks(list, maxBlocks, maxChars);
     for (const rawChunk of chunks) {
-      const maskLookup = new Map();
-      const maskedChunk = rawChunk.map((b) => {
+      // Short ids ("1", "2", …) instead of the long block ids: they are sent and returned with every block
+      const lookup = new Map();
+      const maskedChunk = rawChunk.map((b, j) => {
+        const id = String(j + 1);
         const { masked, map } = maskAcademicPlaceholders(b.source);
-        maskLookup.set(b.id, map);
-        return b.note ? { id: b.id, type: b.type, source: masked, fix: b.note } : { id: b.id, type: b.type, source: masked };
+        lookup.set(id, { block: b, map });
+        return { id, ...(b.type && b.type !== 'paragraph' ? { type: b.type } : {}), source: masked, ...(b.note ? { fix: b.note } : {}) };
       });
 
       const prompt = [
@@ -421,45 +340,48 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
         .join('\n');
 
       let result = null;
-      for (let attempt = 0; attempt < 3; attempt++) {
+      for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          if (attempt > 0) await new Promise((r) => setTimeout(r, attempt * 1500));
-          result = await callGemini(prompt, { expectJson: true });
-          if (Array.isArray(result)) break;
+          if (attempt > 0) await new Promise((r) => setTimeout(r, 1500));
+          result = await callGemini(prompt, { expectJson: true, salvage: true, maxOutputTokens: 32768 });
+          if (!Array.isArray(result)) result = Array.isArray(result?.items) ? result.items : null;
+          if (result) break;
         } catch (err) {
           if (isQuotaError(err)) {
             console.warn('Gemini quota reached, skipping remaining retries:', err.message);
             geminiRunState.quotaHit = true;
             break;
           }
-          if (attempt === 2) console.warn('Gemini chunk failed after retries:', err.message);
+          if (attempt === 1) console.warn('Gemini chunk failed after retries:', err.message);
         }
       }
 
       if (Array.isArray(result)) {
         for (const item of result) {
-          if (!item || !item.id || typeof item.translated !== 'string' || !item.translated.trim()) continue;
-          const map = maskLookup.get(item.id);
-          let restored = map ? restoreAcademicPlaceholders(item.translated, map) : item.translated;
-          const origBlk = rawChunk.find((b) => b.id === item.id);
-          if (typeof origBlk?.source === 'string' && !origBlk.source.includes('$')) {
+          if (!item || typeof item.translated !== 'string' || !item.translated.trim()) continue;
+          const entry = lookup.get(String(item.id));
+          if (!entry) continue;
+          const origBlk = entry.block;
+          let restored = entry.map ? restoreAcademicPlaceholders(item.translated, entry.map) : item.translated;
+          if (typeof origBlk.source === 'string' && !origBlk.source.includes('$')) {
             restored = restored.replace(/\$([^$\n]{1,35})\$/g, (_, inner) =>
               inner.replace(/\{,\}/g, ',').replace(/\\%/g, '%').replace(/\\mathrm\{([^}]+)\}/g, '$1').trim()
             );
           }
-          if (origBlk?.pdfLayout?.isAllCaps) {
+          if (origBlk.pdfLayout?.isAllCaps) {
             restored = restored.toUpperCase();
           }
-          translatedMap.set(item.id, restored);
+          translatedMap.set(origBlk.id, restored);
         }
       }
     }
   };
 
-  await translateChunkList(translatable, 10, 3800, false);
+  // Big requests: the free tier counts requests, not words, so one paper should cost a handful of them
+  await translateChunkList(pending, 60, 14000, false);
 
   // Automatic retry pass for any missed or echoed blocks
-  const missed = translatable.filter((b) => {
+  const missed = pending.filter((b) => {
     const val = translatedMap.get(b.id);
     if (!val || !val.trim()) return true;
     if (sourceLang !== targetLang && val.trim().toLowerCase() === String(b.source || '').trim().toLowerCase()) {
@@ -467,21 +389,21 @@ export async function translateBlocksWithGemini(blocks, { sourceLang = 'auto', t
     }
     return false;
   });
-  if (missed.length > 0) {
-    await translateChunkList(missed, 4, 2000, true);
+  if (missed.length > 0 && !geminiRunState.quotaHit) {
+    await translateChunkList(missed, 30, 7000, true);
   }
 
   // Rule-based validation (numbers, digits, placeholders, length): re-ask only the blocks that fail, keep the better answer.
   const bad = [];
-  for (const b of translatable) {
+  for (const b of pending) {
     const val = translatedMap.get(b.id);
     if (!val) continue;
     const iss = blockingIssues(checkTranslation({ source: b.source, translated: val, type: b.type }, targetLang));
     if (iss.length) bad.push({ b, count: iss.length, note: issueNote(iss), prev: val });
   }
-  if (bad.length > 0 && bad.length <= 40) {
+  if (bad.length > 0 && bad.length <= 60 && !geminiRunState.quotaHit) {
     for (const x of bad) translatedMap.delete(x.b.id);
-    await translateChunkList(bad.map((x) => ({ ...x.b, note: x.note })), 4, 2000, true);
+    await translateChunkList(bad.map((x) => ({ ...x.b, note: x.note })), 20, 6000, true);
     for (const x of bad) {
       const nv = translatedMap.get(x.b.id);
       const nc = nv ? blockingIssues(checkTranslation({ source: x.b.source, translated: nv, type: x.b.type }, targetLang)).length : 99;

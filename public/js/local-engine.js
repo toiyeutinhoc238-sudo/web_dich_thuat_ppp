@@ -14,6 +14,8 @@ import {
   summarizeDocumentWithGemini,
   explainTermWithGemini
 } from './gemini-client.js';
+import { translateStandardHeading, translateCellTerm } from './heading-terms.mjs';
+import { polishVietnamese } from './vi-grammar.mjs';
 import {
   isLatexSourceText,
   parseLatexSource,
@@ -476,11 +478,15 @@ export const localEngine = {
 
     if (forceRetranslateFromSource !== false && typeof fetch === 'function') {
       const queue = [];
+      const curated = new Map(); // standard headings and table cells: from the fixed lists, no engine needed
       blocks.forEach((b, idx) => {
         if (b.type === 'math' || b.type === 'figure' || b.type === 'table' || b.type === 'masthead' || b.type === 'authors' || b.type === 'pagenote') return;
         if (b.type === 'meta' && isPureIdentifierText(b.source)) return;
         if (typeof b.source === 'string' && b.source.trim()) {
-          queue.push({ idx, kind: 'text', block: b, text: normalizeFlowingProse(b.source) });
+          const cell = /^(tblcell|figtxt)_/.test(String(b.id)) ? translateCellTerm(b.source, sourceLang, targetLang, domain) : null;
+          const known = cell ?? translateStandardHeading(b.source, sourceLang, targetLang, domain);
+          if (known !== null) curated.set(idx, known);
+          else queue.push({ idx, kind: 'text', block: b, text: normalizeFlowingProse(b.source) });
         }
       });
 
@@ -493,6 +499,7 @@ export const localEngine = {
           const item = queue[cursor++];
           let out = await translateSingleBrowserFree(item.text, sourceLang, targetLang);
           if (out) {
+            if (targetLang === 'vi') out = polishVietnamese(out, item.block.source);
             if (item.block.pdfLayout?.isAllCaps) out = out.toUpperCase();
             translatedMap.set(item.idx, out);
             okCount++;
@@ -502,13 +509,16 @@ export const localEngine = {
 
       await Promise.all(Array.from({ length: Math.min(4, queue.length) }, () => worker()));
 
-      if (okCount > 0) {
+      if (okCount > 0 || curated.size > 0) {
         const outFree = blocks.map((b, idx) =>
           b.type === 'math' || b.type === 'figure' || b.type === 'table' || b.type === 'masthead' || b.type === 'authors' || b.type === 'pagenote'
             ? { ...b, translated: b.source, edited: false }
-            : translatedMap.has(idx)
-              ? { ...b, translated: translatedMap.get(idx), edited: false }
-              : { ...b, translated: b.translated || b.source, edited: false }
+            : curated.has(idx)
+              ? { ...b, translated: curated.get(idx), edited: false, translatedBy: undefined }
+              : translatedMap.has(idx)
+                // free engine: not kept in the translation memory, so a model can improve it later
+                ? { ...b, translated: translatedMap.get(idx), edited: false, translatedBy: 'fallback' }
+                : { ...b, translated: b.translated || b.source, edited: false }
         );
         return { blocks: outFree, engine: 'browser-neural-fallback' };
       }

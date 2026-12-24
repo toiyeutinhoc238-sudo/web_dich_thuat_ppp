@@ -1,0 +1,46 @@
+// The detector that decides which paragraphs are still untranslated: a miss leaves English on the page, a false alarm costs
+// a paid request. The browser and server versions must agree on the cases that have gone wrong before.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { isClientSkippedBlock, isClientBlockUnderTranslated } from '../public/js/untranslated.mjs';
+
+const { isBlockUnderTranslated } = createRequire(import.meta.url)('../lib/translator.js');
+const EN_TO_VI = { sourceLang: 'en', targetLang: 'vi' };
+const flagged = (source, translated) => {
+  const client = isClientBlockUnderTranslated({ type: 'paragraph', source, translated }, EN_TO_VI);
+  const server = isBlockUnderTranslated({ type: 'paragraph', source, translated }, translated, EN_TO_VI);
+  assert.equal(client, server, `browser and server disagree: ${source.slice(0, 50)}`);
+  return client;
+};
+
+test('left in English, fully or partly, is reported', () => {
+  const s = 'The participants were recruited from three public hospitals between January and March.';
+  assert.equal(flagged(s, s), true);
+  assert.equal(flagged(
+    'We surveyed 200 nurses. The results of the study show that the workload was associated with burnout and poor sleep quality in the sample.',
+    'Chúng tôi khảo sát 200 điều dưỡng. The results of the study show that the workload was associated with burnout and poor sleep quality in the sample.'
+  ), true);
+  assert.equal(flagged(
+    'Blended learning improves engagement and satisfaction among undergraduate students significantly.',
+    'Học tập kết hợp improves engagement and satisfaction among undergraduate students significantly.'
+  ), true);
+  assert.equal(flagged('Assessment Of Student Engagement', 'Assessment Of Student Engagement'), true);
+  assert.equal(flagged('(In 2019, the government announced a new policy for rural schools.)', '(In 2019, the government announced a new policy for rural schools.)'), true);
+});
+
+test('names that stay in English are not reported', () => {
+  assert.equal(flagged(
+    'that are commonly used in Zambia, i.e., Chemotherapy (Isometamidium chloride and Diminazene aceturate) Cyfluthrin pour-on and Cypermethrin treated targets (Deltamethrin).',
+    'thường được sử dụng ở Zambia, tức là Hóa trị liệu (Isometamidium clorua và Diminazene aceturate) Cyfluthrin rót vào và mục tiêu được điều trị bằng Cypermethrin (Deltamethrin).'
+  ), false);
+  assert.equal(flagged('Gloria M. Mulenga¹,²,³', 'Gloria M. Mulenga¹,²,³'), false);
+  assert.equal(flagged('Gloria M. Mulenga;', 'Gloria M. Mulenga;'), false);
+});
+
+test('addresses and citation groups are not sent at all', () => {
+  for (const source of ['cambridge.org/par', 'doi.org/10.1017/S0031182024001070', '(Simukoko et al., 2011; MFL, 2017; Mulenga et al., 2021).']) {
+    assert.equal(isClientSkippedBlock({ type: 'paragraph', source }), true, source);
+    assert.equal(flagged(source, source), false, source);
+  }
+});

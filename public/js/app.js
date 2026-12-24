@@ -44,6 +44,8 @@ import {
 } from './browser-ai.js';
 import { exportTypstPublication } from './typst-exporter.js';
 import { lookupTmBlocks, storeTmBlocks, exportGlossaryCsv, parseGlossaryImport } from './translation-memory.js';
+import { deviceTranslatorSupported, deviceAvailability, primeDeviceTranslator, translateBlocksOnDevice } from './device-translator.js';
+import { isClientSkippedBlock, isClientBlockUnderTranslated } from './untranslated.mjs';
 import { createZipBlob } from './batch-zip.js';
 import { attachWindowedPdfImageManager } from './pdf-lazy-canvas.js';
 
@@ -2395,86 +2397,6 @@ async function persistActiveDocument() {
   }
 }
 
-/**
- * Translates any paper (PDF, DOCX, TeX, Markdown, TXT, Paste) in character-aware safe chunks
- * so Render never hits HTTP timeouts, skips figures/charts/tables verbatim, and automatically
- * audits + retries ANY missed or partially-untranslated text block for 99.9%+ sentence coverage.
- */
-function isClientSkippedBlock(b) {
-  if (!b) return true;
-  if (
-    b.type === 'math' ||
-    b.type === 'figure' ||
-    b.type === 'table' ||
-    b.type === 'masthead' ||
-    b.type === 'authors' ||
-    b.type === 'pagenote'
-  ) {
-    return true;
-  }
-  if (typeof b.source !== 'string' || !b.source.trim()) return true;
-  const s = b.source.trim();
-  if (/^(ISSN:|DOI:|Journal Homepage:|https?:\/\/|www\.|E-?mail:|Page\s*\|\s*\d+)/i.test(s)) return true;
-  const stripped = s
-    .replace(/https?:\/\/\S+/gi, ' ')
-    .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, ' ')
-    .replace(/\b10\.\d{4,9}\/\S+/gi, ' ')
-    .replace(/[\d.,:;()[\]{}\-–—/\\|+%$@#*^~`"'!?]+/g, ' ')
-    .trim();
-  return !/[A-Za-zÀ-ỹ\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]{2,}/.test(stripped);
-}
-
-function isClientBlockUnderTranslated(b, options) {
-  if (isClientSkippedBlock(b)) return false;
-  const targetLang = options?.targetLang || 'vi';
-  const sourceLang = options?.sourceLang || 'auto';
-  if (sourceLang !== 'auto' && sourceLang === targetLang) return false;
-
-  const src = String(b.source || '').replace(/\s+/g, ' ').trim();
-  const val = String(b.translated || '').replace(/\s+/g, ' ').trim();
-  if (!val) return true;
-
-  const viRe = /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/i;
-  if (targetLang === 'vi' && (src.match(viRe) || []).length >= 3) return false;
-  // Vietnamese source that still reads as Vietnamese in the translation: unfinished
-  if (targetLang !== 'vi' && b.type !== 'reference') {
-    const dia = (t) => (t.match(new RegExp(viRe.source, 'gi')) || []).length;
-    const lets = (t) => (t.match(/\p{L}/gu) || []).length || 1;
-    if (dia(src) / lets(src) > 0.03 && dia(val) >= 6 && dia(val) / lets(val) > 0.05) return true;
-  }
-
-  const norm = (t) =>
-    t
-      .toLowerCase()
-      .replace(/^[\s|•\-–—.,:;!?()[\]"']+|[\s|•\-–—.,:;!?()[\]"']+$/g, '')
-      .trim();
-
-  if (norm(src).length >= 4 && norm(val) === norm(src)) {
-    const proseWords = norm(src)
-      .replace(/\b(?:hsk|tam|gbl|lms|html|pdf|doi|issn|isbn|ai|ml|nlp|api|url)\b/gi, '')
-      .match(/[a-z\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]{3,}/gi);
-    if (proseWords && proseWords.length >= 1) return true;
-  }
-
-  if (targetLang === 'vi' && b.type !== 'reference') {
-    const srcWords = src
-      .replace(/https?:\/\/\S+/gi, ' ')
-      .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, ' ')
-      .match(/[A-Za-z]{3,}/g) || [];
-    if (srcWords.length >= 4 && !viRe.test(val)) return true;
-
-    const longSrc = srcWords
-      .filter((w) => w.length >= 5 && !/^[A-Z]{2,}$/.test(w))
-      .map((w) => w.toLowerCase());
-    if (longSrc.length >= 6) {
-      const vl = val.toLowerCase();
-      const retained = longSrc.filter((w) => vl.includes(w)).length;
-      if (retained / longSrc.length >= 0.55) return true;
-    }
-  }
-  return false;
-}
-
 /** Gemini Vision pass: equation pictures -> LaTeX, paragraphs with lost symbols -> text with inline math. Keeps the originals when unavailable. */
 /**
  * extractPdfWithVisualLayout, but a file pdf.js cannot read (damaged trailer/xref) or finds no text in at all (and that is not a scan)
@@ -2683,13 +2605,17 @@ function joinSplitParagraphs(blocks) {
       }
       const [pa, pb] = splitText(b.translated, _lenA || 1, _lenB || 1);
       const orig = blocks.find((x) => x.id === b.id);
-      out.push({ ...head, source: orig.source, translated: pa }, { ...tail, translated: pb, edited: false });
+      out.push({ ...head, source: orig.source, translated: pa }, { ...tail, translated: pb, edited: false, translatedBy: b.translatedBy });
     }
     return reorder(out);
   };
   return { blocks: merged, expand };
 }
 
+/**
+ * Translates any paper (PDF, DOCX, TeX, Markdown, TXT, Paste) in large requests, skips figures and tables, retries what
+ * came back untranslated, and finishes the rest with the browser's own translator.
+ */
 async function translateBlocksProgressively(blocks, options, onProgress = null) {
   const { blocks: merged, expand } = joinSplitParagraphs(blocks);
   if (merged === blocks) return translateBlocksCore(blocks, options, onProgress);
@@ -2697,6 +2623,29 @@ async function translateBlocksProgressively(blocks, options, onProgress = null) 
   const opts = { ...options, ...(userChunk ? { onChunkUpdate: (arr, done, total) => userChunk(expand(arr), done, total) } : {}) };
   const res = await translateBlocksCore(merged, opts, onProgress);
   return expand(res);
+}
+
+async function canTranslateOnDevice(blocks, { sourceLang, targetLang }) {
+  if (!deviceTranslatorSupported() || sourceLang === targetLang) return false;
+  const sl = sourceLang && sourceLang !== 'auto' ? sourceLang : detectLanguageFromBlocks(blocks) || (targetLang === 'vi' ? 'en' : 'vi');
+  return (await deviceAvailability(sl, targetLang)) !== 'unavailable';
+}
+
+/** A whole job through the browser's translator (tables too), keeping what the translation memory already has. */
+async function translateOnDeviceOnly(blocks, options, tmHits, onProgress) {
+  const { onChunkUpdate, ...deviceOptions } = options;
+  const todo = blocks.filter((b) => !tmHits.has(b.id));
+  const done = await translateBlocksOnDevice(todo, {
+    ...deviceOptions,
+    onProgress: (n, total) => onProgress?.(n, total, n, total, `Đang dịch ${n}/${total} đoạn bằng bộ dịch miễn phí ngay trên máy...`)
+  });
+  const byId = new Map(done.map((b) => [b.id, b]));
+  const out = blocks.map((b) => {
+    if (tmHits.has(b.id)) return { ...b, translated: tmHits.get(b.id), edited: false, translatedBy: undefined };
+    const t = byId.get(b.id) || b;
+    return isClientSkippedBlock(t) ? { ...t, translated: t.source } : t;
+  });
+  return translateTablesOnDevice(out, deviceOptions);
 }
 
 async function translateBlocksCore(blocks, options, onProgress = null) {
@@ -2729,17 +2678,26 @@ async function translateBlocksCore(blocks, options, onProgress = null) {
   );
   if (tmHitCount > 0 && !needsRemoteProse && !needsRemoteMedia && !options.beforeTranslate) {
     if (onProgress) onProgress(1, 1, blocks.length, blocks.length, `Khớp Bộ nhớ dịch (TM) 100% (${tmHitCount} đoạn · 0ms, 0 tốn lượt dịch)!`);
-    return blocks.map((b) => (tmHits.has(b.id) ? { ...b, translated: tmHits.get(b.id), edited: false } : b));
+    return blocks.map((b) => (tmHits.has(b.id) ? { ...b, translated: tmHits.get(b.id), edited: false, translatedBy: undefined } : b));
   }
 
   // Daily limit per account (5 translation runs/day): consumed once per translation job; throws a clear 429 message when exhausted
-  const quota = await api.beginTranslationRun();
+  let quota;
+  try {
+    quota = await api.beginTranslationRun();
+  } catch (err) {
+    // out of runs for today: the browser's own translator costs nothing, so the paper is still translated
+    if (err?.code !== 'DAILY_LIMIT' || options.beforeTranslate || !(await canTranslateOnDevice(blocks, options))) throw err;
+    showToast(`${err.message} Tài liệu được dịch miễn phí ngay trên máy (0 lượt).`, 7000);
+    return translateOnDeviceOnly(blocks, options, tmHits, onProgress);
+  }
   showToast(
     `Lượt dịch hôm nay: ${quota.used}/${quota.limit} (còn ${quota.remaining})${options.reflection ? ' · Phản biện AI' : ''}${tmHitCount ? ` · Bộ nhớ dịch khớp ${tmHitCount} đoạn` : ''}`,
     4000
   );
-  const MAX_BLOCKS_PER_REQ = 18;
-  const MAX_CHARS_PER_REQ = 6500;
+  // big requests: the free Gemini tier counts requests, not words, so a paper should cost a handful of them
+  const MAX_BLOCKS_PER_REQ = 40;
+  const MAX_CHARS_PER_REQ = 12000;
   // Equations and damaged paragraphs are re-read from their pictures first, so the text below is translated from the repaired source
   blocks = await repairMathBlocks(blocks, onProgress);
   if (options.beforeTranslate) {
@@ -2751,7 +2709,7 @@ async function translateBlocksCore(blocks, options, onProgress = null) {
 
   // Apply TM hits up front so they render immediately during streaming and are skipped from Gemini chunks
   const workingBlocks = blocks.map((b) =>
-    tmHits.has(b.id) ? { ...b, translated: tmHits.get(b.id), edited: false, _tmHit: true } : b
+    tmHits.has(b.id) ? { ...b, translated: tmHits.get(b.id), edited: false, translatedBy: undefined, _tmHit: true } : b
   );
   if (tmHitCount > 0 && onChunkUpdate) {
     onChunkUpdate(workingBlocks.map(({ _tmHit, ...rest }) => rest), tmHitCount, total);
@@ -2786,7 +2744,7 @@ async function translateBlocksCore(blocks, options, onProgress = null) {
   }
 
   const totalChunks = chunks.length;
-  const CONCURRENCY = Math.min(3, Math.max(1, totalChunks));
+  const CONCURRENCY = Math.min(2, Math.max(1, totalChunks));
   let nextChunkIdx = 0;
   let completedChunks = 0;
   let completedBlocks = tmHitCount;
@@ -2910,8 +2868,8 @@ async function translateBlocksCore(blocks, options, onProgress = null) {
       onProgress(totalChunks, Math.max(1, totalChunks), total, total, `Đang rà soát & dịch bổ sung ${missedIndices.length} câu/đoạn còn sót...`);
     }
     const retryBatches = [];
-    for (let i = 0; i < missedIndices.length; i += 6) {
-      retryBatches.push(missedIndices.slice(i, i + 6));
+    for (let i = 0; i < missedIndices.length; i += 30) {
+      retryBatches.push(missedIndices.slice(i, i + 30));
     }
     let nextBatch = 0;
     const retryWorker = async () => {
@@ -2930,6 +2888,24 @@ async function translateBlocksCore(blocks, options, onProgress = null) {
     };
     await Promise.all(Array.from({ length: Math.min(2, retryBatches.length) }, () => retryWorker()));
   } else break;
+  }
+
+  // What the cloud could not translate (quota, errors) is finished by the browser's own translator when it has one
+  if (apiOptions.sourceLang !== apiOptions.targetLang && !isAborted() && deviceTranslatorSupported()) {
+    const keepEdits = !apiOptions.forceRetranslateFromSource;
+    const left = out.map((b, i) => (!(keepEdits && b.edited) && isClientBlockUnderTranslated(b, apiOptions) ? i : -1)).filter((i) => i >= 0);
+    if (left.length) {
+      if (onProgress) onProgress(totalChunks, Math.max(1, totalChunks), total, total, `Đang dịch nốt ${left.length} đoạn bằng bộ dịch miễn phí ngay trên máy...`);
+      try {
+        const asked = left.map((i) => out[i]);
+        const done = await translateBlocksOnDevice(asked, { ...apiOptions, signal });
+        done.forEach((b, j) => {
+          if (b !== asked[j]) out[left[j]] = b; // untouched blocks come back as they were
+        });
+      } catch (err) {
+        console.warn('Device translation not available:', err?.message || err);
+      }
+    }
   }
 
   // Dropped [n] citations and leaked ⟦…⟧ tokens are put right once more here: the retry pass above bypasses the per-chunk repair
@@ -2955,8 +2931,14 @@ async function translateBlocksCore(blocks, options, onProgress = null) {
     }
 
     const translateSlice = async (fake) => {
-      const r = await api.translateBlocks({ blocks: fake, ...apiOptions, forceRetranslateFromSource: true });
-      return r.blocks;
+      try {
+        const r = await api.translateBlocks({ blocks: fake, ...apiOptions, forceRetranslateFromSource: true });
+        return r.blocks;
+      } catch (err) {
+        // only a failed request goes to the device: what a model left unchanged (names, symbols) stays unchanged
+        if (err?.status === 401 || !deviceTranslatorSupported()) throw err;
+        return translateBlocksOnDevice(fake, { ...apiOptions, signal });
+      }
     };
 
     const [tableBlocks, mathBlocks, figBlocks] = await Promise.all([
@@ -3063,6 +3045,109 @@ async function refreshOutdatedPdfExtraction(doc) {
   }
 }
 
+/** Prose blocks that still have no translation (blocks the user edited are theirs). */
+const missedBlocks = (blocks, options) => blocks.filter((b) => !b.edited && isClientBlockUnderTranslated(b, options));
+
+/** Say what was actually done instead of a fixed "100%": what is still missing, and what only a free engine produced. */
+function reportTranslationOutcome(blocks, options, done = 'Đã dịch xong tài liệu & lưu Bộ nhớ dịch (TM)') {
+  const prose = blocks.filter((b) => !isClientSkippedBlock(b));
+  const missed = missedBlocks(prose, options).length;
+  if (missed) {
+    setLiveTranslateProgress(100, `Đã dịch ${prose.length - missed}/${prose.length} đoạn — còn ${missed} đoạn chưa dịch được.`, true);
+    const msg = `Còn ${missed}/${prose.length} đoạn chưa dịch được.`;
+    if (deviceTranslatorSupported()) showActionToast(msg, 'Dịch nốt trên máy (miễn phí)', fillMissedOnDevice, 15000);
+    else showToast(`${msg} Hãy bấm "Dịch tài liệu" lại sau ít phút.`, 8000);
+    return;
+  }
+  setLiveTranslateProgress(100, `Đã dịch đủ ${prose.length}/${prose.length} đoạn & bảo toàn định dạng!`, true);
+  const spare = prose.filter((b) => b.translatedBy).length;
+  if (spare) showToast(`Đã dịch đủ; ${spare} đoạn do bộ dịch miễn phí làm nên kém mượt hơn AI. Khi có lại lượt AI, bấm "Dịch tài liệu" để nâng chất lượng.`, 9000);
+  else showToast(done);
+  setTimeout(() => {
+    if (state.translateAbortController === null) setLiveTranslateProgress(0, '', false);
+  }, 2500);
+}
+
+/** Start the browser translator's one-time download during a click (only a user gesture may start it). */
+const primeFromUi = () => primeDeviceTranslator(els.sourceLangSelect.value, els.targetLangSelect.value);
+
+/** Translate tables with the browser's translator (used when no cloud engine is taking part). */
+function translateTablesOnDevice(blocks, options) {
+  return translateTableCells(blocks, (cells) => translateBlocksOnDevice(cells, options), 40, 1, {
+    sourceLang: options.sourceLang,
+    targetLang: options.targetLang
+  });
+}
+
+/** Finish only what is still untranslated, with the browser's own translator (free, nothing counted). */
+async function fillMissedOnDevice() {
+  const doc = state.activeDoc;
+  if (!doc || state.translateAbortController) return;
+  const options = { sourceLang: els.sourceLangSelect.value, targetLang: els.targetLangSelect.value, domain: els.domainSelect.value, glossary: state.glossary };
+  primeDeviceTranslator(options.sourceLang, options.targetLang); // still inside the click
+  const missed = missedBlocks(doc.blocks, options);
+  if (!missed.length) {
+    showToast('Không còn đoạn nào thiếu bản dịch.');
+    return;
+  }
+  try {
+    els.translateBtn.disabled = true;
+    // the two halves of a paragraph cut by a page break are translated as one
+    const { blocks: merged, expand } = joinSplitParagraphs(missed);
+    const done = expand(
+      await translateBlocksOnDevice(merged, {
+        ...options,
+        onProgress: (n, total) => setLiveTranslateProgress(Math.min(98, (n / total) * 100), `Đang dịch nốt trên máy ${n}/${total} đoạn...`, true),
+        onDownload: (f) => setLiveTranslateProgress(2, `Đang tải gói ngôn ngữ của trình duyệt (${Math.round(f * 100)}%, chỉ một lần)...`, true)
+      })
+    );
+    if (state.activeDoc !== doc) return; // another document was opened meanwhile
+    const fresh = new Map(done.filter((b) => typeof b.translated === 'string' && b.translated.trim()).map((b) => [b.id, b]));
+    doc.blocks = doc.blocks.map((b) => (fresh.has(b.id) ? { ...b, translated: fresh.get(b.id).translated, translatedBy: fresh.get(b.id).translatedBy } : b));
+    await persistActiveDocument();
+    renderWorkspacePanes();
+    reportTranslationOutcome(doc.blocks, options);
+  } catch (err) {
+    setLiveTranslateProgress(0, '', false);
+    showToast(`Không dịch được trên máy: ${err.message}`, 6000);
+  } finally {
+    els.translateBtn.disabled = false;
+  }
+}
+
+/** The whole document with the browser's translator: no run counted, no token spent, the text stays on the computer. */
+async function runDeviceTranslation(doc, sourceLang, targetLang) {
+  const options = { sourceLang, targetLang, domain: els.domainSelect.value, glossary: state.glossary };
+  try {
+    if (els.offlineTranslateBtn) els.offlineTranslateBtn.disabled = true;
+    await runHeavyLoader(
+      'Dịch miễn phí ngay trên máy (bộ dịch của trình duyệt)',
+      '0 lượt dịch, 0 token · văn bản không rời khỏi máy',
+      async () => {
+        const { blocks: merged, expand } = joinSplitParagraphs(doc.blocks);
+        const prose = expand(
+          await translateBlocksOnDevice(merged, {
+            ...options,
+            onProgress: (n, total) => setLoaderProgress(Math.min(92, Math.round(10 + (n / total) * 80)), `Đang dịch ${n}/${total} đoạn trên máy...`),
+            onDownload: (f) => setLoaderProgress(8, `Đang tải gói ngôn ngữ của trình duyệt (${Math.round(f * 100)}%, chỉ một lần)...`)
+          })
+        );
+        setLoaderProgress(94, 'Đang dịch bảng biểu trên máy...');
+        const translated = await translateTablesOnDevice(prose, options);
+        Object.assign(doc, { sourceLang, targetLang, blocks: translated });
+        state.aiBlockOriginals.clear();
+        await persistActiveDocument();
+        renderWorkspacePanes();
+      }
+    );
+    reportTranslationOutcome(doc.blocks, options);
+  } catch (err) {
+    showToast(`Không dịch được trên máy: ${err.message}`, 6000);
+  } finally {
+    if (els.offlineTranslateBtn) els.offlineTranslateBtn.disabled = false;
+  }
+}
+
 async function translateActiveDocument(forceRetranslateFromSource = true) {
   if (!requireAuth('dịch tài liệu học thuật')) return;
   if (!state.activeDoc) return;
@@ -3141,8 +3226,7 @@ async function translateActiveDocument(forceRetranslateFromSource = true) {
       setLiveTranslateProgress(100, 'Đã dừng dịch theo yêu cầu — các phần đã dịch xong vẫn được lưu lại.', true);
       showToast('Đã dừng dịch — giữ nguyên các phần đã hoàn thành');
     } else {
-      setLiveTranslateProgress(100, 'Hoàn tất 100% dịch toàn bộ tài liệu & bảo toàn định dạng!', true);
-      showToast('Đã hoàn tất 100% dịch tài liệu & lưu Bộ nhớ dịch (TM)');
+      reportTranslationOutcome(translatedBlocks, { sourceLang: els.sourceLangSelect.value, targetLang: els.targetLangSelect.value });
     }
     setTimeout(() => {
       if (state.translateAbortController === null) setLiveTranslateProgress(0, '', false);
@@ -3152,9 +3236,9 @@ async function translateActiveDocument(forceRetranslateFromSource = true) {
     if (err?.status === 429 && err?.code === 'DAILY_LIMIT') {
       showActionToast(
         `${err.message}`,
-        'Dịch cục bộ (0 quota)',
+        'Dịch miễn phí trên máy',
         () => runOfflineBrowserTranslation(),
-        9000
+        15000
       );
     } else {
       showToast(`Lỗi dịch: ${err.message}`);
@@ -3371,7 +3455,9 @@ async function handleFileUpload(file) {
       await api.saveOriginalDocx(state.activeDoc.id, originalDocxBytes);
     }
     renderWorkspacePanes();
-    showToast(
+    reportTranslationOutcome(
+      state.activeDoc.blocks,
+      { sourceLang: els.sourceLangSelect.value, targetLang: els.targetLangSelect.value },
       extractedVisualPages
         ? `Đã giữ nguyên style & dịch "${file.name}" (${extractedVisualPages.length} trang PDF)${scannedPagesNote ? ` — lưu ý: ${scannedPagesNote} trang là ảnh quét nên không dịch được chữ trong đó` : ''}`
         : `Đã nhập và dịch "${file.name}" thành công`
@@ -3539,7 +3625,7 @@ async function handleUrlImport(url, { abstractOnly = false, requireSource = fals
     state.activeDoc = newDoc;
     await persistActiveDocument();
     renderWorkspacePanes();
-    showToast('Đã tải & dịch bài báo từ liên kết học thuật');
+    reportTranslationOutcome(state.activeDoc.blocks, { sourceLang: els.sourceLangSelect.value, targetLang: els.targetLangSelect.value }, 'Đã tải & dịch bài báo từ liên kết học thuật');
   } catch (err) {
     showToast(`Lỗi tải liên kết: ${err.message}`);
   } finally {
@@ -3585,7 +3671,7 @@ async function handleParseAndTranslatePaste() {
     await persistActiveDocument();
     setInputMode('document');
     renderWorkspacePanes();
-    showToast('Đã phân tích LaTeX/Bảng và hoàn tất bản dịch');
+    reportTranslationOutcome(translatedBlocks, { sourceLang: els.sourceLangSelect.value, targetLang: els.targetLangSelect.value }, 'Đã phân tích LaTeX/Bảng và hoàn tất bản dịch');
   } catch (err) {
     showToast(`Lỗi dịch văn bản: ${err.message}`);
   } finally {
@@ -4256,7 +4342,10 @@ function bindEvents() {
     els.pasteTextarea.value = '';
     updatePasteStats();
   });
-  els.parseAndTranslatePasteBtn.addEventListener('click', handleParseAndTranslatePaste);
+  els.parseAndTranslatePasteBtn.addEventListener('click', () => {
+    primeFromUi();
+    handleParseAndTranslatePaste();
+  });
 
   // Document title edit & auto-save
   let titleTimer = null;
@@ -4377,7 +4466,11 @@ function bindEvents() {
     // selecting languages never translates by itself: only the "Dịch tài liệu" button does
   });
 
-  els.translateBtn.addEventListener('click', () => translateActiveDocument(true));
+  els.translateBtn.addEventListener('click', () => {
+    // the browser translator may need its one-time download, which only a click may start: it backs up the cloud
+    primeFromUi();
+    translateActiveDocument(true);
+  });
   els.targetLangSelect.addEventListener('change', () => {
     state.tgtLangTouched = true;
   });
@@ -4433,6 +4526,7 @@ function bindEvents() {
 
   els.modalDropzone.addEventListener('click', () => {
     if (!requireAuth('chọn tài liệu từ máy tính để dịch', () => openUploadModalGuarded())) return;
+    primeFromUi();
     els.fileInput.click();
   });
   els.fileInput.addEventListener('change', (e) => {
@@ -4480,11 +4574,15 @@ function bindEvents() {
   });
   els.paperSearchSort?.addEventListener('change', () => paperSearchState.q && runPaperSearch(1));
   els.paperSearchOa?.addEventListener('change', () => paperSearchState.q && runPaperSearch(1));
-  els.paperResults?.addEventListener('click', onPaperResultsClick);
+  els.paperResults?.addEventListener('click', (e) => {
+    if (e.target.closest('[data-act]')) primeFromUi();
+    onPaperResultsClick(e);
+  });
 
   // URL import (arXiv / DOI)
   els.urlImportForm.addEventListener('submit', (e) => {
     e.preventDefault();
+    primeFromUi();
     handleUrlImport(els.paperUrlInput.value);
   });
 
@@ -4708,8 +4806,10 @@ function bindAuditEvents() {
         targetLang: state.activeDoc.targetLang || els.targetLangSelect.value || 'vi'
       });
       const fixes = Array.isArray(res?.fixes) ? res.fixes : [];
+      // the free LanguageTool server only takes part of a long document: say how far it got
+      const ltNote = res?.ltCheckedBlocks < res?.checkedBlocks ? ` LanguageTool soát được ${res.ltCheckedBlocks}/${res.checkedBlocks} đoạn (giới hạn của dịch vụ miễn phí).` : '';
       if (!fixes.length) {
-        showToast(`Đã rà soát ${res?.checkedBlocks || 0} đoạn (${res?.engine || 'Vale'}) — văn phong & ngữ pháp chuẩn, không có lỗi cần sửa!`, 4200);
+        showToast(`Đã rà soát ${res?.checkedBlocks || 0} đoạn (${res?.engine || 'Vale'}), không thấy lỗi cần sửa.${ltNote}`, 5200);
         return;
       }
       const fixMap = new Map(fixes.map((f) => [f.id, f.fixed]));
@@ -4726,7 +4826,7 @@ function bindAuditEvents() {
         await persistActiveDocument();
         renderWorkspacePanes();
         renderAuditDrawer();
-        showToast(`Đã chuẩn hóa ${applied} đoạn (${res.issues?.length || applied} lỗi ngữ pháp/văn phong · ${res.engine})! Bấm "So sánh sửa" để xem Diff.`, 5200);
+        showToast(`Đã chuẩn hóa ${applied} đoạn (${res.issueCount ?? res.issues?.length ?? applied} lỗi ngữ pháp/văn phong · ${res.engine})! Bấm "So sánh sửa" để xem Diff.${ltNote}`, 5200);
       }
     } catch (err) {
       showToast(`Lỗi kiểm tra ngữ pháp: ${err.message}`);
@@ -5232,9 +5332,16 @@ async function runOfflineBrowserTranslation() {
     showToast('Vui lòng mở một tài liệu trước khi dịch cục bộ.');
     return;
   }
-  if (!isDocumentBodyLoaded(state.activeDoc)) await ensureDocumentLoaded(state.activeDoc);
-  const srcLang = els.sourceLangSelect.value || state.activeDoc.sourceLang || 'en';
+  const chosenSrc = els.sourceLangSelect.value || state.activeDoc.sourceLang || 'en';
   const tgtLang = els.targetLangSelect.value || state.activeDoc.targetLang || 'vi';
+  primeDeviceTranslator(chosenSrc, tgtLang); // still inside the click
+  if (!isDocumentBodyLoaded(state.activeDoc)) await ensureDocumentLoaded(state.activeDoc);
+  const srcLang = chosenSrc === 'auto' ? detectLanguageFromBlocks(state.activeDoc.blocks) || 'en' : chosenSrc;
+  // Chrome / Edge ship their own translator: better than the small downloaded model, and nothing to fetch from us
+  if (deviceTranslatorSupported() && (await deviceAvailability(srcLang, tgtLang)) !== 'unavailable') {
+    await runDeviceTranslation(state.activeDoc, srcLang, tgtLang);
+    return;
+  }
   const modelId = getOfflineTranslationModel(srcLang, tgtLang);
   if (!modelId) {
     showToast(`AI cục bộ hiện hỗ trợ Anh ↔ Việt/Trung/Pháp/Đức/Nhật/Tây Ban Nha/Nga (chưa có cặp ${srcLang.toUpperCase()}→${tgtLang.toUpperCase()}).`, 4800);
@@ -5555,7 +5662,7 @@ function bindFourPillarEvents() {
     renderWorkspacePanes();
   });
 
-  // 3. Offline Browser AI Translation (Transformers.js ONNX, 0 quota)
+  // 3. Free translation on the computer: the browser's own translator, else a downloaded model (Transformers.js ONNX)
   els.offlineTranslateBtn?.addEventListener('click', () => {
     els.aiToolsDropdown?.classList.remove('open');
     runOfflineBrowserTranslation();
@@ -5872,6 +5979,7 @@ function bindFourPillarEvents() {
   });
 
   els.startBatchBtn?.addEventListener('click', async () => {
+    primeFromUi();
     if (state.batchRunning || !state.batchQueue.length) return;
     if (!requireAuth('dịch hàng loạt tài liệu')) return;
     state.batchRunning = true;
@@ -5948,7 +6056,8 @@ function bindFourPillarEvents() {
           item.doc = saved;
           item.pct = 100;
           item.status = 'done';
-          item.label = 'Hoàn tất · 100%';
+          const left = missedBlocks(translated, { sourceLang: els.sourceLangSelect.value, targetLang: els.targetLangSelect.value }).length;
+          item.label = left ? `Xong · còn ${left} đoạn chưa dịch (mở file để dịch nốt)` : 'Hoàn tất · 100%';
           renderHistory();
           renderBatchQueue();
         } catch (err) {

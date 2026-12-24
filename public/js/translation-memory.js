@@ -41,7 +41,8 @@ export function makeTmKey(sourceText, options = {}) {
   const tone = String(options.tone || 'formal').toLowerCase();
   const refl = options.reflection ? 'r1' : 'r0';
   const gSig = buildGlossarySignature(options.glossary || []);
-  return `${srcLang}>${tgtLang}|${domain}|${tone}|${refl}|${gSig}|${norm.length}|${fnv1aHash(norm)}`;
+  // "v2": older entries may be free-engine output stored as if a model had written it, or made by a model since retired
+  return `v2|${srcLang}>${tgtLang}|${domain}|${tone}|${refl}|${gSig}|${norm.length}|${fnv1aHash(norm)}`;
 }
 
 function openTmDb() {
@@ -137,6 +138,8 @@ export async function storeTmBlocks(blocks, options = {}) {
 
   for (const b of blocks) {
     if (!isCacheableTmBlock(b)) continue;
+    // free-engine output (browser or server fallback) is not kept: a later model translation must replace it
+    if (b.translatedBy) continue;
     if (typeof b.translated !== 'string' || !b.translated.trim()) continue;
     const normSrc = normalizeTmSource(b.source);
     const normTrg = b.translated.trim();
