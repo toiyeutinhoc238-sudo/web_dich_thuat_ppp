@@ -7,8 +7,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const zlib = require('zlib');
 const { PDFDocument, StandardFonts, rgb, degrees } = require('pdf-lib');
-const { ROOT } = require('./helpers.js');
+const { ROOT, crc32 } = require('./helpers.js');
 
 let puppeteerOk = true;
 try { require.resolve('puppeteer-core'); } catch { puppeteerOk = false; }
@@ -294,6 +295,177 @@ async function buildSplitTitlePaper() {
   return Buffer.from(await pdf.save());
 }
 
+/** A grey picture with dark lines, standing for a scanned page. */
+function stripesPng(w = 150, h = 212) {
+  const raw = Buffer.alloc((w + 1) * h, 255);
+  for (let y = 0; y < h; y++) {
+    raw[y * (w + 1)] = 0; // PNG filter byte of the row
+    if (y % 8 < 3 && y > 20 && y < h - 20) raw.fill(40, y * (w + 1) + 16, y * (w + 1) + w - 15);
+  }
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(body));
+    return Buffer.concat([len, body, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8; // 8 bit grey
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+/** Width of a line as it is printed: pdf-lib draws the letters without kerning. */
+const printed = (font, text, size) => [...text].reduce((w, c) => w + font.widthOfTextAtSize(c, size), 0);
+
+/** A page of text, a bare scan, a scan that only carries a repository's stamp, and a title slide over a background picture. */
+async function buildScanPaper() {
+  const { pdf, reg, put, center } = await newPaper();
+  const p1 = pdf.addPage([W, H]);
+  for (let i = 0; i < 40; i++) put(p1, sentence(1200 + i), 72, 90 + i * 14, 10);
+  const scan = await pdf.embedPng(stripesPng());
+  for (let i = 0; i < 3; i++) pdf.addPage([W, H]).drawImage(scan, { x: 0, y: 0, width: W, height: H });
+  put(pdf.getPage(2), 'NII-Electronic Library Service', 420, 824, 9);
+  center(pdf.getPage(3), 'A title slide over a background picture', 380, 20, reg);
+  return Buffer.from(await pdf.save());
+}
+
+/**
+ * One justified column in which the word spaces of four lines happen to sit one above the other in several places
+ * ("rivers"), and one line has a wide word space at the page centre: none of them is a column gap.
+ */
+async function buildRiverPaper() {
+  const { pdf, reg, put } = await newPaper();
+  const p1 = pdf.addPage([W, H]);
+  const long = Array.from({ length: 6 }, (_, i) => sentence(1300 + i, 20).toLowerCase()).join(' ');
+  // one run of text of exactly the wanted width (the type size absorbs the difference, a few percent at most)
+  const fill = (text, x0, x1, yTop) => {
+    let t = '';
+    for (const ch of text) {
+      if (printed(reg, t + ch, 12) > x1 - x0) break;
+      t += ch;
+    }
+    t = t.trim();
+    put(p1, t, x0, yTop, (12 * (x1 - x0)) / printed(reg, t, 12));
+  };
+  // words of a justified line placed one by one, drawn from the right so that pdf.js does not fill the gaps with space items
+  const piece = (text, x0, x1, yTop) => {
+    let t = '';
+    for (const ch of text) {
+      if (printed(reg, t + ch, 12) > x1 - x0) break;
+      t += ch;
+    }
+    put(p1, t.trim(), x0, yTop, 12);
+  };
+  const cuts = [72, 158, 246, 338, 426, 523];
+  for (let i = 0; i < 34; i++) {
+    const y = 90 + i * 15;
+    const rest = long.slice((i * 37) % 200);
+    // five pieces a line, the four spaces between them one above the other
+    if (i >= 8 && i < 12) for (let k = 4; k >= 0; k--) piece(`${k ? 'after' : 'RIVER'}${i} ${rest.slice(k * 23)}`, cuts[k] + (k ? 7 : 0), cuts[k + 1], y);
+    // one wide word space at the page centre
+    else if (i === 22) {
+      piece(`resumes ${rest}`, 301, 523, y);
+      piece(`CENTRE ${rest}`, 72, 291, y);
+    } else fill(`ROW${i} ${rest}`, 72, 523, y);
+  }
+  return Buffer.from(await pdf.save());
+}
+
+/** Two tightly set columns (a gap of a little over one letter height): they must still be read one after the other. */
+async function buildTightColumnsPaper() {
+  const { pdf, reg, put } = await newPaper();
+  const p1 = pdf.addPage([W, H]);
+  const fit = (text, width) => {
+    let t = '';
+    for (const ch of text) {
+      if (printed(reg, t + ch, 10) > width) break;
+      t += ch;
+    }
+    return { t: t.trim(), size: (10 * width) / printed(reg, t.trim(), 10) };
+  };
+  for (let i = 0; i < 50; i++) {
+    const l = fit(`LEFT ${sentence(1400 + i, 20).toLowerCase()}`, 236);
+    const r = fit(`RIGHT ${sentence(1500 + i, 20).toLowerCase()}`, 236);
+    put(p1, l.t, 54, 90 + i * 13, l.size);
+    put(p1, r.t, 301, 90 + i * 13, r.size);
+  }
+  return Buffer.from(await pdf.save());
+}
+
+/**
+ * Nested sub- and superscripts in a sentence, and an unnumbered display equation whose sum sign comes from TeX's extension font
+ * (a Latin font renamed to CMEX10 stands in for it).
+ */
+async function buildFormulaPaper() {
+  const pdf = await PDFDocument.create();
+  pdf.registerFontkit(require('@pdf-lib/fontkit'));
+  const bytes = (file) => fs.readFileSync(path.join(ROOT, 'lib/fonts', file));
+  const text = await pdf.embedFont(bytes('Tinos-Regular.ttf'), { subset: false });
+  const big = await pdf.embedFont(bytes('Arimo-Regular.ttf'), { subset: false, customName: 'CMEX10' });
+  const page = pdf.addPage([W, H]);
+  const put = (str, x, y, font = text, size = 11) => {
+    page.drawText(str, { x, y: H - y - 9, size, font });
+    return x + printed(font, str, size);
+  };
+  const line = (i, y) => {
+    let t = sentence(i, 9);
+    while (printed(text, `${t} ${WORDS[t.length % WORDS.length]}`, 11) < 449) t += ` ${WORDS[t.length % WORDS.length]}`;
+    put(t, 72, y);
+  };
+  for (let i = 0; i < 18; i++) line(i, 80 + i * 13);
+  // "(a_{1+(i-1)p^{n-1}}, ..., b)": the scripts are wider than the biggest word space the line accepts
+  // a paragraph of its own, so that the report (which keeps the first 200 letters of a block) shows the sentence
+  let x = put('Here every vector (a', 90, 336);
+  // TeX sets the digits, operators and italic letters of a script as separate runs
+  const italic = await pdf.embedFont(bytes('Tinos-Italic.ttf'), { subset: false });
+  const symbol = await pdf.embedFont(bytes('Arimo-Regular.ttf'), { subset: false });
+  for (const [s, f] of [['1', text], ['+', symbol], ['(', text], ['i', italic], ['-', symbol], ['1)', text], ['p', italic]]) x = put(s, x, 339, f, 7.7);
+  for (const [s, f] of [['n', italic], ['-', symbol], ['1', text]]) x = put(s, x, 336, f, 5.5);
+  put(', . . . , b) of the new system is kept in order.', x + 1, 336);
+  for (let i = 30; i < 34; i++) line(i, 349 + (i - 30) * 13);
+  // the display equation: a big sum with its limit, then the terms
+  put('\u2211', 250, 414, big, 17);
+  put('i=1', 250, 432, text, 7.7);
+  put('x y = 0.', 270, 418);
+  for (let i = 40; i < 60; i++) line(i, 454 + (i - 40) * 13);
+  return Buffer.from(await pdf.save());
+}
+
+/** A page scanned and then read by OCR: an invisible text layer whose words sit at uneven heights and sizes over the scan. */
+async function buildOcrLayerPaper() {
+  const { pdf, reg } = await newPaper();
+  const p1 = pdf.addPage([W, H]);
+  p1.drawImage(await pdf.embedPng(stripesPng()), { x: 0, y: 0, width: W, height: H });
+  const jitter = [0, -1.4, 1, 0.3, -0.8, 1.3, -0.4];
+  let n = 0;
+  for (let row = 0; row < 24; row++) {
+    let x = 72;
+    const words = sentence(1600 + row, 14).toLowerCase().split(' ');
+    for (const word of words) {
+      const size = 11 + [0, -2.2, 0.6, -0.3, -1.9][n % 5];
+      if (x + printed(reg, word, size) > 523) break;
+      p1.drawText(word, { x, y: H - 90 - row * 14 - 8 + jitter[n % jitter.length], size, font: reg, opacity: 0 });
+      x += printed(reg, word, size) + 3;
+      n++;
+    }
+  }
+  return Buffer.from(await pdf.save());
+}
+
+/** An older journal page whose title is set in capitals of the text size, under a small running line. */
+async function buildCapsTitlePaper() {
+  const { pdf, put, center, reg } = await newPaper();
+  const p1 = pdf.addPage([W, H]);
+  put(p1, 'THE JOURNAL OF EXAMPLES, VOL. 12, NO. 3, 1976', 72, 30, 8);
+  center(p1, 'STRUCTURAL STUDIES ON EXAMPLE COMPOUNDS C, D AND E', 100, 10, reg);
+  center(p1, 'M. Aigner and D. Salaberger', 120, 10, reg);
+  for (let i = 0; i < 50; i++) put(p1, sentence(1700 + i), 72, 160 + i * 12, 10);
+  return Buffer.from(await pdf.save());
+}
+
 let port = 8900 + Math.floor(Math.random() * 90);
 function auditPdf(buffer) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'layout-syn-'));
@@ -312,6 +484,61 @@ function auditPdf(buffer) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
+
+/** A thesis: the title page is printed three times over (cover, inner cover, approval), then the text starts at the same height. */
+async function buildThesisPaper() {
+  const { pdf, bold, put, center, reg } = await newPaper();
+  for (let p = 0; p < 4; p++) {
+    const page = pdf.addPage([W, H]);
+    center(page, 'THESISTITLE PLANNING FOR A VILLAGE SUGAR BUSINESS', 80, 14, bold);
+    center(page, 'SUBTITLEROW (A Case Study of One Village Enterprise)', 106, 12, bold);
+    center(page, `Cover copy number ${p + 1}`, 300, 12, reg);
+  }
+  for (let p = 0; p < 3; p++) {
+    const page = pdf.addPage([W, H]);
+    for (let i = 0; i < 55; i++) put(page, sentence(1100 + p * 60 + i), 72, 78 + i * 12, 10);
+  }
+  return Buffer.from(await pdf.save());
+}
+
+/** Numbered equations with dotted numbers ("(2.1)") between short indented sentences, one of which ends by citing a number. */
+async function buildDottedNumberPaper() {
+  const { pdf, put, reg } = await newPaper();
+  const p1 = pdf.addPage([W, H]);
+  let y = 70;
+  const line = (text, x = 72, size = 11) => { put(p1, text, x, y, size, reg); y += 14; };
+  const number = (n) => put(p1, n, 500, y, 11, reg);
+  for (let i = 0; i < 8; i++) line(sentence(1600 + i, 14), 72);
+  line('LEMMALINE let n be a whole number that is not negative, then', 100);
+  line('the sphere equation of this kind is written down as follows', 72);
+  y += 6; number('(2.1)'); line('x y + 2 x y + ( a x - n ( n + 1 ) ) y = 0 , y ( a ) = 0 .', 130); y += 6;
+  line('SOLUTIONLINE then we have the answers of the equation as below', 100);
+  y += 6; line('y ( x ) = j ( a x ) , n = 1 , 2 , j = 1 , 2', 130); y += 6;
+  line('where each root is positive and is taken in order from the list', 100);
+  y += 6; number('(2.2)'); line('P ( x ) = 1 / 2 S ( -1 ) x ( 2 n - 2 m ) ! / m ! ( n - m ) !', 130); y += 6;
+  line('CITELINE here the other kind of solution is taken from equation  (2.1)', 100);
+  line('and the second kind of function has the form that is shown here', 72);
+  y += 6; number('(2.3)'); line('Q ( x ) = P ( x ) a 1 / ( P ( x ) ( 1 - x ) ) d x , n = 0 , 1', 130); y += 6;
+  for (let i = 0; i < 20; i++) line(sentence(1700 + i, 14), 72);
+  return Buffer.from(await pdf.save());
+}
+
+test('layout (synthetic paper): numbered equations do not take the sentences around them into their pictures', { skip: skipAll, timeout: 300000 }, async () => {
+  const { report } = auditPdf(await buildDottedNumberPaper());
+  const texts = report.list.filter((b) => b.type !== 'figure').map((b) => b.source).join(' | ');
+  const missing = ['LEMMALINE', 'sphere equation', 'SOLUTIONLINE', 'where each root', 'CITELINE', 'second kind of function'].filter((t) => !texts.includes(t));
+  assert.deepEqual(missing, [], JSON.stringify(report.list.map((b) => [b.type, String(b.source).slice(0, 60)])));
+});
+
+test('layout (synthetic paper): a title repeated on the cover pages of a thesis is not a running head', { skip: skipAll, timeout: 300000 }, async () => {
+  const { kept } = auditPdf(await buildThesisPaper());
+  const problems = [];
+  for (const p of [2, 3, 4]) {
+    if (!kept(p, 'THESISTITLE')) problems.push(`page ${p}: the title was dropped as a running head`);
+    if (!kept(p, 'SUBTITLEROW')) problems.push(`page ${p}: the subtitle was dropped as a running head`);
+  }
+  assert.deepEqual(problems, []);
+});
 
 test('layout (synthetic paper): wrongly dropped text is kept, running furniture is still dropped', { skip: skipAll, timeout: 300000 }, async () => {
   const { outside, kept } = auditPdf(await buildPaper());
@@ -438,4 +665,45 @@ test('layout (synthetic paper): a centred title cut after its first line is join
   const holding = report.list.filter((b) => /Determining the orientation|fibers in polymer|coherence tomography images/.test(b.source));
   assert.deepEqual(holding.map((b) => b.type), ['title'], JSON.stringify(holding, null, 1));
   assert.match(holding[0].source, /glass fibers in polymer matrix using X-ray computed tomography and optical coherence tomography images/);
+});
+
+test('layout (synthetic paper): word spaces lined up by justification do not cut sentences', { skip: skipAll, timeout: 300000 }, async () => {
+  const { report } = auditPdf(await buildRiverPaper());
+  const prose = report.list.filter((b) => b.type === 'paragraph').map((b) => b.source);
+  assert.ok(prose.length >= 1, JSON.stringify(report.list));
+  assert.ok(!prose.some((t) => /^after\d|^resumes/.test(t)), `a sentence was cut: ${JSON.stringify(prose.map((t) => t.slice(0, 40)))}`);
+});
+
+test('layout (synthetic paper): two tightly set columns are still read one after the other', { skip: skipAll, timeout: 300000 }, async () => {
+  const { report } = auditPdf(await buildTightColumnsPaper());
+  const texts = report.list.map((b) => b.source);
+  assert.ok(!texts.some((t) => /LEFT/.test(t) && /RIGHT/.test(t)), `the columns were merged: ${JSON.stringify(texts.map((t) => t.slice(0, 60)))}`);
+});
+
+test('layout (synthetic paper): a scanned page keeps its picture to be read by OCR, a title over a background does not', { skip: skipAll, timeout: 300000 }, async () => {
+  const { report } = auditPdf(await buildScanPaper());
+  assert.deepEqual(report.list.filter((b) => b.scan).map((b) => b.p), [2, 3], JSON.stringify(report.list.map((b) => [b.p, b.type, b.source.slice(0, 30)])));
+  assert.equal(report.scannedPages, 2);
+  assert.ok(report.list.some((b) => b.p === 4 && /title slide/.test(b.source)));
+});
+
+test('layout (synthetic paper): nested scripts do not cut a sentence, an unnumbered sum is kept as a picture', { skip: skipAll, timeout: 300000 }, async () => {
+  const { report } = auditPdf(await buildFormulaPaper());
+  const texts = report.list.filter((b) => b.type !== 'figure').map((b) => b.source);
+  const all = report.list.map((b) => `${b.type}: ${b.source.slice(0, 50)}`).join(' | ');
+  assert.ok(texts.some((t) => t.includes('Here every vector') && t.includes('of the new system is kept in order')), all);
+  assert.equal(report.figures.length, 1, all);
+  assert.ok(!texts.some((t) => t.includes('\u2211') || t.includes('x y = 0')), `the equation must be part of the picture: ${all}`);
+});
+
+test('layout (synthetic paper): the uneven words of an OCR layer are read as lines of text, not as scripts', { skip: skipAll, timeout: 300000 }, async () => {
+  const { report } = auditPdf(await buildOcrLayerPaper());
+  const texts = report.list.filter((b) => b.type !== 'figure').map((b) => b.source);
+  assert.ok(!texts.some((t) => /[_^]\{/.test(t)), JSON.stringify(texts));
+  assert.ok(texts.length <= 8, `the page fell apart into ${texts.length} blocks: ${JSON.stringify(texts.map((t) => t.slice(0, 40)))}`);
+});
+
+test('layout (synthetic paper): a title in capitals of the text size is not taken for the journal banner', { skip: skipAll, timeout: 300000 }, async () => {
+  const { report } = auditPdf(await buildCapsTitlePaper());
+  assert.ok(report.list.some((b) => b.source.includes('STRUCTURAL STUDIES ON EXAMPLE COMPOUNDS C, D AND E')), JSON.stringify(report.list.map((b) => b.source.slice(0, 40))));
 });

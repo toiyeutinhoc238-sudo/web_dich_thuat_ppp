@@ -188,6 +188,44 @@ export function repairLegacyPdfItems(items, styles = {}, page = null) {
 }
 
 // ============================================================================
+// 2a. MATHS SYMBOLS WITHOUT A UNICODE MAP
+// ============================================================================
+// Maths fonts of TeX, MathTime and AMS often have no text map: pdf.js then reports the slot number, a control character, and the space
+// repair below took U+0003 (Γ in MathTime) for a blank, so the symbol vanished and its line broke in two. The font's glyph names still say
+// what each slot holds; only names listed here are used, so a slot that really is a blank ("space", "G3") is left to the space repair.
+const MATHS_GLYPH_NAMES = {
+  wreathproduct: '≀', multicloseright: '⋊', multicloseleft: '⋉', square: '□', squaresolid: '■', coproduct: '⨿', owner: '∋',
+  diamondmath: '⋄', openbullet: '◦', equivasymptotic: '≍', precedesequal: '≼', followsequal: '≽', reflexsubset: '⊆', reflexsuperset: '⊇',
+  lessmuch: '≪', greatermuch: '≫', unionsq: '⊔', intersectionsq: '⊓', subsetsqequal: '⊑', supersetsqequal: '⊒',
+  triangleleftequal: '⊴', trianglerightequal: '⊵', H11934: 'ℕ'
+};
+const GREEK_CAPITALS = { Gamma: 'Γ', Delta: 'Δ', Theta: 'Θ', Lambda: 'Λ', Xi: 'Ξ', Pi: 'Π', Sigma: 'Σ', Upsilon: 'Υ', Phi: 'Φ', Psi: 'Ψ', Omega: 'Ω' };
+const UNMAPPED_SLOT_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g;
+
+function mathsSymbolOf(glyphName) {
+  const name = String(glyphName || '');
+  const greek = /^([A-Z][a-z]+)\d?$/.exec(name); // MathTime calls its upright capitals "Gamma1"
+  return (greek && GREEK_CAPITALS[greek[1]]) || (Object.hasOwn(MATHS_GLYPH_NAMES, name) ? MATHS_GLYPH_NAMES[name] : null);
+}
+
+/** Puts the symbol back where a font reported a bare slot number. nameOf(fontName, slot) gives the font's glyph name for that slot. */
+export function repairMathsGlyphs(items, nameOf) {
+  let repaired = 0;
+  if (!Array.isArray(items) || typeof nameOf !== 'function') return repaired;
+  for (const it of items) {
+    if (typeof it?.str !== 'string') continue;
+    UNMAPPED_SLOT_RE.lastIndex = 0;
+    if (!UNMAPPED_SLOT_RE.test(it.str)) continue;
+    it.str = it.str.replace(UNMAPPED_SLOT_RE, (c) => {
+      const symbol = mathsSymbolOf(nameOf(it.fontName, c.charCodeAt(0)));
+      if (symbol) repaired++;
+      return symbol || c;
+    });
+  }
+  return repaired;
+}
+
+// ============================================================================
 // 2b. DISGUISED-SPACE (\uFFFD / \u0000) NORMALIZER
 // ============================================================================
 // Some Vietnamese journal PDFs (e.g. InDesign/Ghostscript exports like Vietnam Journal of Community Medicine)
@@ -424,26 +462,34 @@ export function buildBlocksFromPageOcr(ocrBlocks, pageNum, docPrefix) {
   if (!Array.isArray(ocrBlocks) || !ocrBlocks.length) return [];
   const usable = ocrBlocks.filter((b) => b && typeof b.text === 'string' && b.text.trim());
   if (!usable.length) return [];
-  const slotH = Math.max(4, Math.min(12, 84 / usable.length));
+  // OCR gives no positions: the blocks share the height of the page by the amount of text, so none lies on another
+  // (a short line still counts as one line of text)
+  const weight = usable.map((b) => b.text.trim().length + 90);
+  const total = weight.reduce((a, b) => a + b, 0);
+  let top = 6;
   return usable.map((b, idx) => {
-    const yPct = Math.min(92, Math.round((6 + idx * slotH) * 100) / 100);
-    const hPct = Math.min(94 - yPct, Math.round((slotH * 0.9) * 100) / 100);
-    const type = b.type === 'table' ? 'paragraph' : b.type || 'paragraph';
+    const slot = (88 * weight[idx]) / total;
+    const yPct = Math.round(top * 100) / 100;
+    top += slot;
+    const type = b.type === 'table' || b.type === 'list' ? 'paragraph' : b.type || 'paragraph';
     return {
       id: `${docPrefix}-p${pageNum}-ocr${idx + 1}`,
       type,
       source: b.text.trim(),
       translated: '',
+      edited: false,
       ocrRecovered: true,
       pdfLayout: {
         page: pageNum,
         xPct: 8,
         yPct,
         wPct: 84,
-        hPct: Math.max(2.5, hPct),
+        hPct: Math.round(slot * 0.94 * 100) / 100,
         fontSizePx: type === 'title' ? 16 : type === 'heading' ? 13 : 11,
         isBold: type === 'title' || type === 'heading',
         isItalic: type === 'caption',
+        colIndex: -1,
+        colCount: 1,
         align: type === 'title' ? 'center' : 'left'
       }
     };

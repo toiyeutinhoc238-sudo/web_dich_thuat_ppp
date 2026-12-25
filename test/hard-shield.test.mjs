@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const { ROOT } = require('./helpers.js');
-const { detectLegacyFontEncoding, tcvn3ToUnicode, vniToUnicode, repairLegacyPdfItems, repairControlSpaces } = await import(pathToFileURL(path.join(ROOT, 'public/js/pdf-hard-shield.js')).href);
+const { detectLegacyFontEncoding, tcvn3ToUnicode, vniToUnicode, repairLegacyPdfItems, repairControlSpaces, repairMathsGlyphs } = await import(pathToFileURL(path.join(ROOT, 'public/js/pdf-hard-shield.js')).href);
 
 const SENTENCES = [
   'Nghiên cứu về ngôn ngữ lập trình Python và các ứng dụng của trí tuệ nhân tạo hỗ trợ việc học tập.',
@@ -64,6 +64,20 @@ test('U+0003 space glyphs: plain spaces in Unicode fonts, ASCII-29 decode in shi
   assert.equal(items[1].str, ' ');
   assert.equal(items[16].str, 'T. ');
   assert.equal(items[17].str, 'hien');
+});
+
+test('maths symbols without a Unicode map are read from their glyph names, blank slots stay blanks', () => {
+  const items = [{ str: 'v ∈ ', fontName: 'text' }, { str: '\u0003', fontName: 'mt' }, { str: 'n', fontName: 'text' }, { str: '\u0004', fontName: 'sy' }];
+  const names = { mt: { 3: 'Gamma1' }, sy: { 4: 'wreathproduct' } };
+  assert.equal(repairMathsGlyphs(items, (font, slot) => names[font]?.[slot] || null), 2);
+  assert.deepEqual(items.map((i) => i.str), ['v ∈ ', 'Γ', 'n', '≀']);
+  repairControlSpaces(items);
+  assert.equal(items[1].str, 'Γ', 'the symbol must not be taken for a blank');
+  // slot 3 of a text font is a blank glyph: it is left to the space repair
+  const blanks = [{ str: 'Sức', fontName: 'f' }, { str: '\u0003', fontName: 'f' }];
+  assert.equal(repairMathsGlyphs(blanks, () => 'G3'), 0);
+  repairControlSpaces(blanks);
+  assert.equal(blanks[1].str, ' ');
 });
 
 test('looksShiftGarbled flags shifted-font text but not clean prose, acronyms or all-caps titles', async () => {

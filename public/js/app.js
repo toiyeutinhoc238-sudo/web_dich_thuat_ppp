@@ -17,6 +17,8 @@ import { LANGUAGES_19, runQualityAudit } from './rosettex-pipeline.js';
 import { pickArticleTitle } from './article-title.mjs';
 import { repairBlockCitations } from './cite-repair.js';
 import { resolveBlockColIndex, floatSideForFigure } from './figure-float.js';
+import { readScanPages, inOriginalOrder } from './scan-pages.mjs';
+import { buildBlocksFromPageOcr } from './pdf-hard-shield.js';
 import { buildDomainOptgroupsHtml, getDomainLabel } from './domains.js';
 import { generateAcademicDocx } from './docx-exporter.js';
 import { repairMath, translateMathWords } from './math-vision.js';
@@ -1753,8 +1755,8 @@ function renderVisualPdfPanes(doc, visualPages) {
     renderBlocksWithExactColumns(sheetBody, pageBlocks, page.isTwoCol, (block) => {
       const l = block.pdfLayout;
 
-      // Left PDF transparent hover hit-box
-      if (l && l.wPct > 0 && l.hPct > 0) {
+      // Left PDF transparent hover hit-box (a page read by OCR has no positions to point at)
+      if (l && l.wPct > 0 && l.hPct > 0 && !block.ocrRecovered && !block.isPageScan) {
         const srcBox = document.createElement('div');
         srcBox.className = 'pdf-source-box';
         srcBox.dataset.blockId = block.id;
@@ -2656,10 +2658,7 @@ function joinSplitParagraphs(blocks) {
   };
   const expand = (arr) => {
     const out = [];
-    const reorder = (list) => {
-      const m = new Map(list.map((x) => [x.id, x]));
-      return blocks.map((o) => m.get(o.id) || o);
-    };
+    const reorder = (list) => inOriginalOrder(blocks, list);
     for (const b of arr) {
       if (!b || !joined.has(b.id)) {
         out.push(b);
@@ -2732,6 +2731,24 @@ async function translateOnDeviceOnly(blocks, options, tmHits, onProgress) {
   return translateTablesOnDevice(out, deviceOptions);
 }
 
+/**
+ * Pages that are only pictures (scans, fonts that map to nonsense) are read by OCR here, once there is a run to charge them
+ * to. `pageImages` (page number -> picture) is for a document whose pictures are not in the asset cache yet.
+ */
+async function readScannedPages(blocks, pageImages, onProgress) {
+  if (!blocks.some((b) => b.isPageScan)) return blocks;
+  const result = await readScanPages(blocks, {
+    imageOf: (b) => pageImages?.get(b.pdfLayout.page) || getBlockAsset(b).imageUrl,
+    ocrPage: (url) => api.ocrPage(url),
+    toBlocks: (items, page, scan) => buildBlocksFromPageOcr(items, page, scan.id.replace(/-p\d+-bscan$/, '')),
+    onProgress: (n, total) => onProgress?.(0, 1, 0, blocks.length, `Đang đọc chữ trong ảnh quét bằng Gemini Vision (${n}/${total} trang)...`)
+  });
+  if (result.unread) showToast(`Có ${result.unread} trang ảnh quét chưa đọc được chữ, được giữ nguyên hình trong bản dịch.`, 8000);
+  return result.blocks;
+}
+
+const pageImagesOf = (visualPages) => new Map((visualPages || []).map((v) => [v.pageNum, v.imageUrl]));
+
 async function translateBlocksCore(blocks, options, onProgress = null) {
   // Always honor the Reflection (Andrew Ng 3-step self-critique) toggle unless explicitly overridden
   options = { reflection: Boolean(els.reflectionToggle?.checked), ...options };
@@ -2758,7 +2775,7 @@ async function translateBlocksCore(blocks, options, onProgress = null) {
     (b) => !isClientSkippedBlock(b, options.targetLang) && typeof b.source === 'string' && b.source.trim() && !tmHits.has(b.id)
   );
   const needsRemoteMedia = blocks.some(
-    (b) => b.type === 'table' || (b.type === 'figure' && (b.mathTex || b.figTexts || !b.figOcr))
+    (b) => b.type === 'table' || b.isPageScan || (b.type === 'figure' && (b.mathTex || b.figTexts || !b.figOcr))
   );
   if (tmHitCount > 0 && !needsRemoteProse && !needsRemoteMedia && !options.beforeTranslate) {
     if (onProgress) onProgress(1, 1, blocks.length, blocks.length, `Khớp Bộ nhớ dịch (TM) 100% (${tmHitCount} đoạn · 0ms, 0 tốn lượt dịch)!`);
@@ -2786,7 +2803,8 @@ async function translateBlocksCore(blocks, options, onProgress = null) {
   // big requests: the free Gemini tier counts requests, not words, so a paper should cost a handful of them
   const MAX_BLOCKS_PER_REQ = 40;
   const MAX_CHARS_PER_REQ = 12000;
-  // Equations and damaged paragraphs are re-read from their pictures first, so the text below is translated from the repaired source
+  // Scanned pages first, then equations and damaged paragraphs are re-read from their pictures, so the text below is translated from the repaired source
+  blocks = await readScannedPages(blocks, options.pageImages, onProgress);
   blocks = await repairMathBlocks(blocks, onProgress);
   if (options.beforeTranslate) {
     blocks = await options.beforeTranslate(blocks, onProgress);
@@ -3105,14 +3123,12 @@ async function pdfExtractOptions() {
       }
     });
     const tableProvider = await createTableProvider().catch(() => null);
-    const ocrPage = (img) => api.ocrPage(img);
     return {
       ...(provider ? { layoutProvider: provider } : {}),
-      ...(tableProvider ? { tableProvider } : {}),
-      ocrPage
+      ...(tableProvider ? { tableProvider } : {})
     };
   } catch {
-    return { ocrPage: (img) => api.ocrPage(img) };
+    return {};
   }
 }
 
@@ -3399,7 +3415,6 @@ async function handleFileUpload(file) {
                 throw scanErr;
               }
             }
-            scannedPagesNote = (pdfData.sourceMeta?.scannedRatio || 0) >= 0.3 ? pdfData.sourceMeta?.scannedPages || 0 : 0;
             extractedVisualPages = pdfData.visualPages;
             extractedPdfBytes = pdfData.pdfBytes;
             // Keep cropped PNG figures/logos scoped cleanly to this uploaded document (zero cross-doc collisions!)
@@ -3416,7 +3431,8 @@ async function handleFileUpload(file) {
                 domain: els.domainSelect.value,
                 tone: els.toneSelect.value,
                 glossary: state.glossary,
-                forceRetranslateFromSource: true
+                forceRetranslateFromSource: true,
+                pageImages: pageImagesOf(pdfData.visualPages)
               },
               (chunkIdx, totalChunks, doneBlocks, totalBlocks, customMsg) => {
                 const pct = Math.min(96, Math.round(35 + (chunkIdx / Math.max(1, totalChunks)) * 60));
@@ -3426,6 +3442,8 @@ async function handleFileUpload(file) {
                 );
               }
             );
+            // pages that are only pictures and could not be read
+            scannedPagesNote = translatedBlocks.filter((b) => b.isPageScan).length;
 
             return {
               title: pdfData.title,
@@ -3564,7 +3582,7 @@ async function handleFileUpload(file) {
       state.activeDoc.blocks,
       { sourceLang: els.sourceLangSelect.value, targetLang: els.targetLangSelect.value },
       extractedVisualPages
-        ? `Đã giữ nguyên style & dịch "${file.name}" (${extractedVisualPages.length} trang PDF)${scannedPagesNote ? ` — lưu ý: ${scannedPagesNote} trang là ảnh quét nên không dịch được chữ trong đó` : ''}`
+        ? `Đã giữ nguyên style & dịch "${file.name}" (${extractedVisualPages.length} trang PDF)${scannedPagesNote ? ` — lưu ý: ${scannedPagesNote} trang ảnh quét chưa đọc được chữ` : ''}`
         : `Đã nhập và dịch "${file.name}" thành công`
     );
   } catch (err) {
@@ -6183,11 +6201,13 @@ function bindFourPillarEvents() {
           let title = f.name.replace(/\.[^.]+$/, '');
           let sourceType = 'text';
           let sourceMeta = { fileName: f.name, pages: 1, layout: 'single-column' };
+          let pageImages = null;
 
           if (/\.pdf$/i.test(f.name)) {
             const pdfData = await extractPdfWithVisualLayout(f, null, await pdfExtractOptions());
             const { leanBlocks } = extractAndStripPdfAssets(pdfData.blocks);
             blocks = leanBlocks;
+            pageImages = pageImagesOf(pdfData.visualPages);
             title = pdfData.title || title;
             sourceType = pdfData.sourceType;
             sourceMeta = pdfData.sourceMeta;
@@ -6217,7 +6237,8 @@ function bindFourPillarEvents() {
               domain: els.domainSelect.value,
               tone: els.toneSelect.value,
               glossary: state.glossary,
-              forceRetranslateFromSource: true
+              forceRetranslateFromSource: true,
+              pageImages
             },
             (chunkIdx, totalChunks) => {
               item.pct = Math.min(96, Math.round(20 + (chunkIdx / Math.max(1, totalChunks)) * 75));

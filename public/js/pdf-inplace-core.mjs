@@ -1496,6 +1496,7 @@ async function generateInPlaceTranslatedPdf(originalPdfBytes, doc, options = {})
     }
   }
 
+  const ocrPages = new Set(blocks.filter((b) => b.ocrRecovered && b.pdfLayout?.page).map((b) => Number(b.pdfLayout.page)));
   const plans = new Map();
   const hyphenator = options.hyphenate === false ? null : await makeHyphenator(doc?.targetLang);
   activeHyphenator = hyphenator; // planning below is synchronous, so no other export can swap it halfway
@@ -1533,6 +1534,8 @@ async function generateInPlaceTranslatedPdf(originalPdfBytes, doc, options = {})
     if (vgeo.ctm) {
       page.pushOperators(pushGraphicsState(), concatTransformationMatrix(...vgeo.ctm));
     }
+    // a page read by OCR has no positions to write over: its translation goes on clean paper (the scan is put back in front below)
+    if (ocrPages.has(pNum)) page.drawRectangle({ x: box.x, y: box.y, width: pageW, height: pageH, color: rgb(1, 1, 1) });
 
     // 2a. Stamp translated diagrams / charts / shaded table-images right over their exact original figure coordinates
     for (const fBlk of pFigures) {
@@ -1614,6 +1617,16 @@ async function generateInPlaceTranslatedPdf(originalPdfBytes, doc, options = {})
     }
   }
 
+  // nothing of a scanned page is lost: the page as printed stands before its translation (the bilingual spread has it on the left already)
+  if (ocrPages.size && !bilingual) {
+    const original = await PDFDocument.load(originalPdfBytes, { ignoreEncryption: true });
+    for (const p of [...ocrPages].sort((a, b) => b - a)) {
+      if (p > original.getPageCount()) continue;
+      const [scan] = await pdfDoc.copyPages(original, [p - 1]);
+      pdfDoc.insertPage(p - 1, scan);
+    }
+  }
+
   onProgress(0.86, 'save');
   let finalBytes = await pdfDoc.save({ useObjectStreams: true });
 
@@ -1624,7 +1637,7 @@ async function generateInPlaceTranslatedPdf(originalPdfBytes, doc, options = {})
   return {
     bytes: new Uint8Array(finalBytes),
     filename: inPlaceFileName(doc, bilingual),
-    pageCount: pages.length,
+    pageCount: pdfDoc.getPageCount(),
     blocksPlaced,
     usedMuPdf
   };

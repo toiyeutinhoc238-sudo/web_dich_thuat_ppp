@@ -12,7 +12,7 @@ import { regroupTableTexts } from './table-ai.js';
 import { doubledMathCount, repairMathTextMap } from './math-tounicode.mjs';
 import { pickArticleTitle } from './article-title.mjs';
 import { findAuthorGrid, runsOnInGrid, gridBlockType } from './author-grid.mjs';
-import { repairLegacyPdfItems, normalizeDisguisedSpaces, repairShiftedCidItems, computeGarbledScore, looksShiftGarbled, buildBlocksFromPageOcr, stitchMultipageTables, guardFragmentedMathBlocks } from './pdf-hard-shield.js';
+import { repairLegacyPdfItems, normalizeDisguisedSpaces, repairShiftedCidItems, repairMathsGlyphs, computeGarbledScore, looksShiftGarbled, stitchMultipageTables, guardFragmentedMathBlocks } from './pdf-hard-shield.js';
 
 let pdfJsPromise = null;
 
@@ -257,6 +257,7 @@ function detectSidewaysText(items, viewport) {
 async function extractImageRegions(page, viewport) {
   const raw = [];
   const thin = [];
+  let fullPage = false; // one picture over the whole page: a scan, or a page that is a picture
   const OPS = window.pdfjsLib?.OPS;
   const Util = window.pdfjsLib?.Util;
   if (!OPS || !Util) return raw;
@@ -302,12 +303,19 @@ async function extractImageRegions(page, viewport) {
         const h = bottom - y;
 
         const isFullPageBg = w > viewport.width * 0.88 && h > viewport.height * 0.88;
+        if (isFullPageBg) fullPage = true;
         if (w >= 26 && h >= 22 && !isFullPageBg) {
           raw.push({ x, y, right, bottom, w, h });
         } else if (w >= 60 && h >= 6 && !isFullPageBg) {
           // thin raster strip (e.g. a caption baked into an image): kept only if it touches a real figure (see below)
           thin.push({ x, y, right, bottom, w, h });
         }
+      } else if (fn === OPS.paintImageMaskXObject) {
+        // black-and-white scans are often painted as a stencil: it only counts for telling a scanned page
+        const pts = [[0, 0], [1, 0], [0, 1], [1, 1]].map((q) => Util.applyTransform(q, ctm));
+        const w = Math.max(...pts.map((q) => q[0])) - Math.min(...pts.map((q) => q[0]));
+        const h = Math.max(...pts.map((q) => q[1])) - Math.min(...pts.map((q) => q[1]));
+        if (w > viewport.width * 0.88 && h > viewport.height * 0.88) fullPage = true;
       }
     }
   } catch {
@@ -343,7 +351,38 @@ async function extractImageRegions(page, viewport) {
       merged.push({ ...r });
     }
   }
+  // (a scan cut into strips merges into one region of the size of the page)
+  merged.fullPage = fullPage || merged.some((m) => m.w > viewport.width * 0.88 && m.h > viewport.height * 0.88);
   return merged;
+}
+
+/** True when all of the page's text sits in its top and bottom margins: a stamp, a running head, a page number. */
+function textOnlyInMargins(items, viewport) {
+  const Util = window.pdfjsLib?.Util;
+  if (!Util) return false;
+  return (items || []).every((it) => {
+    if (!(it.str || '').trim()) return true;
+    const y = Util.transform(viewport.transform, it.transform)[5] / viewport.height;
+    return y < 0.1 || y > 0.9;
+  });
+}
+
+/** More text than this is a page with a text layer of its own, not a scan that only carries a stamp. */
+const SCAN_STAMP_MAX_CHARS = 200;
+
+/** The picture of a whole page whose words the text layer cannot give: they are read by OCR when the document is translated. */
+function pageScanBlock(canvas, pageNum, docTag) {
+  return {
+    id: makeBlockId(pageNum, 'scan', docTag),
+    type: 'figure',
+    isPageScan: true,
+    figOcr: true, // not a diagram: the reader of figure labels leaves it alone
+    source: '',
+    translated: '',
+    edited: false,
+    imageUrl: canvas.toDataURL('image/jpeg', 0.85),
+    pdfLayout: { page: pageNum, xPct: 0, yPct: 0, wPct: 100, hPct: 100, isBold: false, isItalic: false, hasIndent: false, bandIndex: 0, colZone: 'full', colIndex: -1, colCount: 1 }
+  };
 }
 
 function isPointInRegions(cx, cy, regions, pad = 4) {
@@ -1252,10 +1291,39 @@ function detectPreLineGutters(rawItems, pageW, pageH) {
       votes: c.votes
     }));
 
+  // Justified text can line its word spaces up over a few rows (a river): that is not a column gap, and taking it for one
+  // cuts sentences apart. A short channel narrower than about one letter counts only when a proper column stands on both
+  // sides of it and one of them is flush against it.
+  const sizes = bodyItems.map((it) => it.fontSize || 0).filter(Boolean).sort((p, q) => p - q);
+  const bodyFs = sizes.length ? sizes[sizes.length >> 1] : 0;
+  const median = (a) => [...a].sort((p, q) => p - q)[a.length >> 1];
+  const flush = (a) => a.length >= 2 && a.some((v) => a.filter((w) => Math.abs(w - v) <= 2.5).length >= Math.max(2, Math.ceil(a.length * 0.6)));
+  const isRiver = (v) => {
+    if (v.votes >= 8 || !bodyFs) return false;
+    const ends = [], starts = [], leftW = [], rightW = [];
+    for (const row of sortedRows) {
+      if (row.yMin < v.yStart - 1 || row.yMin > v.yEnd + 1) continue;
+      const left = row.items.filter((it) => it.right <= v.x + 1), right = row.items.filter((it) => it.x >= v.x - 1);
+      if (!left.length || !right.length || left.length + right.length !== row.items.length) continue;
+      const end = Math.max(...left.map((it) => it.right)), start = Math.min(...right.map((it) => it.x));
+      if (start - end < minGapPx) continue;
+      ends.push(end);
+      starts.push(start);
+      leftW.push(end - Math.min(...left.map((it) => it.x)));
+      rightW.push(Math.max(...right.map((it) => it.right)) - start);
+    }
+    if (!starts.length) return false;
+    const width = Math.min(...starts) - Math.max(...ends);
+    if (width >= bodyFs * 1.2) return false;
+    // no printed page sets its columns closer than about three quarters of a letter height
+    if (width < bodyFs * 0.75) return true;
+    return median(leftW) < pageW * 0.15 || median(rightW) < pageW * 0.15 || !(flush(starts) || flush(ends));
+  };
+
   // Deduplicate overlapping gutters at the same vertical band within 10% of pageW (compare flush-right xMax!)
   valleys.sort((a, b) => b.votes - a.votes);
   const chosen = [];
-  for (const v of valleys) {
+  for (const v of valleys.filter((c) => !isRiver(c))) {
     const overlapsSameBand = chosen.some(
       (c) =>
         Math.abs(c.xMax - v.xMax) < pageW * 0.1 &&
@@ -1751,8 +1819,53 @@ function nfcDeep(v) {
   return v;
 }
 
+/**
+ * Text laid over a scan by OCR gives every word a baseline and a type size of its own, so the words of one printed line come
+ * apart and small ones read as subscripts: words that stand on about the same baseline get the line's baseline and size.
+ */
+function evenOcrLines(items) {
+  const flat = (it) => it.str && it.str.trim() && it.transform && Math.abs(it.transform[1]) < 0.01 && Math.abs(it.transform[2]) < 0.01 && it.transform[3] > 0;
+  const words = (items || []).filter(flat).sort((a, b) => a.transform[4] - b.transform[4]);
+  const head = new Map(words.map((w) => [w, w]));
+  const root = (w) => { while (head.get(w) !== w) { head.set(w, head.get(head.get(w))); w = head.get(w); } return w; };
+  const rows = new Map(); // words by height, to look only at the near ones
+  for (const w of words) { const k = Math.round(w.transform[5] / 4); if (!rows.has(k)) rows.set(k, []); rows.get(k).push(w); }
+  for (const w of words) {
+    const size = w.transform[3], y = w.transform[5], right = w.transform[4] + (w.width || 0);
+    let next = null, best = Infinity;
+    const reach = Math.ceil(size / 4) + 1;
+    for (let k = Math.round(y / 4) - reach; k <= Math.round(y / 4) + reach; k++) {
+      for (const o of rows.get(k) || []) {
+        const other = o.transform[3], gap = o.transform[4] - right, dy = Math.abs(o.transform[5] - y), ratio = other / size;
+        const overlap = Math.min(y + size, o.transform[5] + other) - Math.max(y, o.transform[5]);
+        // the word that follows on the same printed line: at most a wide word space away, so never across a column gap
+        if (o === w || gap < -size * 0.5 || gap > Math.max(size, other) * 1.2 || overlap < Math.min(size, other) * 0.55 || ratio < 0.5 || ratio > 2) continue;
+        if (gap + dy * 3 < best) { best = gap + dy * 3; next = o; }
+      }
+    }
+    if (next) head.set(root(next), root(w));
+  }
+  const lines = new Map();
+  for (const w of words) { const r = root(w); if (!lines.has(r)) lines.set(r, { words: [] }); lines.get(r).words.push(w); }
+  const even = new Map();
+  const middle = (a) => [...a].sort((p, q) => p - q)[a.length >> 1];
+  for (const l of lines.values()) {
+    if (l.words.length < 2) continue;
+    const y = middle(l.words.map((w) => w.transform[5])), size = middle(l.words.map((w) => w.transform[3]));
+    // a small raised or lowered number is a real footnote mark or index: it keeps its place
+    for (const w of l.words) if (/\p{L}/u.test(w.str) || w.transform[3] > size * 0.8) even.set(w, [size, w.transform[1], w.transform[2], size, w.transform[4], y]);
+  }
+  // the rest keep their place, but the size is read the same way for every word (a fitted width scale is not a type size)
+  for (const w of words) if (!even.has(w)) even.set(w, [w.transform[3], w.transform[1], w.transform[2], w.transform[3], w.transform[4], w.transform[5]]);
+  return items.map((it) => (even.has(it) ? { ...it, transform: even.get(it), height: even.get(it)[3] } : it));
+}
+
 function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas, pagePixels, imageRegions, initialInRefs, docTag = '', totalPages = 1, aiLayout = null) {
   textContent = { ...textContent, items: fixZeroWidthGlyphs(textContent.items) };
+  // text laid over a scan by OCR: each word has a type size and a baseline of its own, so a smaller word is not a subscript
+  const ocrLayer = Boolean(imageRegions?.fullPage);
+  const unevenWord = (str) => ocrLayer && /\p{L}{2}/u.test(str);
+  if (ocrLayer) textContent.items = evenOcrLines(textContent.items);
   const pageW = Math.round(viewport.width);
   const pageH = Math.round(viewport.height);
   const styles = textContent.styles || {};
@@ -1868,7 +1981,17 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       Math.max(pageW * 0.62, leftMastheadRight + 12),
       pageW - 14
     );
-    if (logoBox) {
+    // ink that a line of text runs into is the rest of that line (a title set at the size of the text), not a logo
+    const cutsALine = () => {
+      const spans = (textContent.items || []).filter((it) => it.str && it.str.trim()).map((it) => {
+        const t = window.pdfjsLib.Util.transform(viewport.transform, it.transform);
+        const size = Math.max(7, Math.hypot(t[0], t[1]));
+        return { x: t[4], right: t[4] + (it.width || 0) * viewport.scale, y: t[5], size };
+      });
+      const inBox = (p) => p.x >= logoBox.x - 6 && p.x <= logoBox.x + logoBox.w && p.y - p.size * 0.4 >= logoBox.y - 6 && p.y - p.size * 0.4 <= logoBox.y + logoBox.h + 6;
+      return spans.some((p) => inBox(p) && spans.some((o) => o.x < logoBox.x - 6 && Math.abs(o.y - p.y) <= 2 && p.x - o.right <= p.size * 2 && p.x - o.right >= -p.size));
+    };
+    if (logoBox && !cutsALine()) {
       headerLogoUrl = cropCanvasRegion(canvas, logoBox.x, logoBox.y, logoBox.w, logoBox.h, 5);
       headerLogoBox = { x: logoBox.x, y: logoBox.y, w: logoBox.w, h: logoBox.h };
     }
@@ -1999,6 +2122,30 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
   const preLineGutters = detectPreLineGutters(rawItems, pageW, pageH);
   const marginSidebar = pageNum === 1 ? detectMarginSidebar(rawItems, pageW, pageH) : null;
   if (marginSidebar) preLineGutters.push(marginSidebar);
+  // Is the page around this height one wide column? Justified text puts a wide word space at the page centre now and then,
+  // and the fallback below would cut the sentence there. Printed lines around it that run on through the centre rule that out.
+  let centreRows = null;
+  const oneColumnAround = (cy, fontSize) => {
+    if (!centreRows) {
+      centreRows = [];
+      for (const it of rawItems.filter((i) => i.str && i.str.trim()).sort((a, b) => a.y - b.y)) {
+        let row = centreRows[centreRows.length - 1];
+        if (!row || it.y - row.y > (it.fontSize || 10) * 0.5) centreRows.push((row = { y: it.y, items: [] }));
+        row.items.push(it);
+      }
+      const mid = pageW * 0.502;
+      for (const row of centreRows) {
+        const left = row.items.filter((i) => i.x < mid), right = row.items.filter((i) => i.right > mid);
+        if (!left.length || !right.length) continue;
+        const gap = Math.min(...right.map((i) => i.x)) - Math.max(...left.map((i) => i.right));
+        row.apart = gap >= Math.max(9, (right[0].fontSize || 10) * 0.78);
+        row.across = !row.apart;
+      }
+    }
+    const near = centreRows.filter((r) => Math.abs(r.y - cy) <= fontSize * 8);
+    const across = near.filter((r) => r.across).length;
+    return across >= 3 && across >= near.filter((r) => r.apart).length * 2;
+  };
   const spansCrossAnyGutter = (leftBox, rightBox, horizGap, minFs) => {
     const cy = ((leftBox.y + leftBox.bottom) + (rightBox.y + rightBox.bottom)) * 0.25;
     if (
@@ -2014,7 +2161,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       return true;
     }
     // fallback for a gutter the scan did not see: a gap that straddles the page centre (covers tight 10pt 2-col journals like 49.75% | 51.4%)
-    return leftBox.right <= pageW * 0.506 && rightBox.x >= pageW * 0.498 && horizGap >= Math.max(9, minFs * 0.78);
+    return leftBox.right <= pageW * 0.506 && rightBox.x >= pageW * 0.498 && horizGap >= Math.max(9, minFs * 0.78) && !oneColumnAround(cy, minFs);
   };
 
   // Step 1: Assemble horizontal line segments (symmetric left+right matching so inline superscripts & ZapfDingbats bullets NEVER detach!)
@@ -2028,17 +2175,34 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     for (const [k, v] of w) if (v > best) { best = v; bk = k; }
     return bk;
   })();
-  const isScriptItem = (it) => bodyFs > 0 && it.fontSize <= bodyFs * 0.84 && it.fontSize >= bodyFs * 0.4 && it.str.trim().length > 0 && !it.isBulletGlyph &&
+  const isScriptItem = (it) => bodyFs > 0 && it.fontSize <= bodyFs * 0.84 && it.fontSize >= bodyFs * 0.4 && it.str.trim().length > 0 && !it.isBulletGlyph && !unevenWord(it.str) &&
     (it.str.trim().length <= 4 || (MATH_RUN_RE.test(it.str.trim()) && [...it.str.trim()].length <= 24));
   const sorted = [...rawItems].sort((a, b) => {
     const aSpecial = (SUP_TOKEN_RE.test(a.str.trim()) && a.fontSize < 13.5) || a.isBulletGlyph || isScriptItem(a) ? 1 : 0;
     const bSpecial = (SUP_TOKEN_RE.test(b.str.trim()) && b.fontSize < 13.5) || b.isBulletGlyph || isScriptItem(b) ? 1 : 0;
     if (Math.abs(a.y - b.y) <= 10 && aSpecial !== bSpecial) return aSpecial - bSpecial;
+    // the scripts of one line go left to right: a nested script sits higher than its base and would otherwise be placed before it
+    if (aSpecial && bSpecial && Math.abs(a.y - b.y) <= 10) return a.x - b.x;
     // Same baseline (sub-pixel jitter between fonts, e.g. math glyph runs): left-to-right, otherwise top-to-bottom
     if (Math.abs(a.y - b.y) < 1.6) return a.x - b.x;
     return a.y - b.y || a.x - b.x;
   });
   const lines = [];
+  // Scripts are attached after the text of their line, so a long one (a_{1+(i-1)p^{n-1}}, ...) looks like a wide gap while the line is
+  // being built and cut it in two. A stretch that small scripts fill from end to end is not a gap.
+  const scriptRuns = rawItems.filter((it) => isScriptItem(it)).sort((a, b) => a.x - b.x);
+  const filledByScripts = (from, to, ln) => {
+    const size = ln.fontSizeSum / Math.max(1, ln.totalChars) || ln.fontSize;
+    let end = from;
+    let used = 0;
+    for (const run of scriptRuns) {
+      if (run.x < from - size * 0.3 || run.right > to + size * 0.3 || run.y > ln.bottom + size * 0.35 || run.bottom < ln.y - size * 0.35) continue;
+      if (run.x - end > size * 1.2) return false;
+      end = Math.max(end, run.right);
+      used++;
+    }
+    return used > 1 && to - end <= size * 1.2;
+  };
 
   for (const item of sorted) {
     const isTinySup = SUP_TOKEN_RE.test(item.str.trim()) && item.width < 46;
@@ -2066,7 +2230,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
           const cy = (item.y + item.bottom) / 2;
           if (cy >= ln.y - lnFs * 0.35 && cy <= ln.bottom + lnFs * 0.35) {
             const base = ln.items.find(
-              (it) => (it.fontSize >= item.fontSize * 1.15 || (it.fontSize <= lnFs * 0.86 && it.fontSize >= item.fontSize * 0.85)) && item.x - it.right >= -(MATH_RUN_RE.test(item.str.trim()) ? Math.max(2, it.fontSize * 0.25) : 2) && item.x - it.right <= Math.max(2.5, lnFs * 0.5) && Math.abs(it.y - item.y) <= lnFs * 0.9
+              (it) => (it.fontSize >= item.fontSize * 1.15 || (it.fontSize <= lnFs * 0.86 && it.fontSize >= item.fontSize * 0.85) || (it.fontSize <= lnFs * 0.66 && it.fontSize >= item.fontSize * 0.6)) && item.x - it.right >= -(MATH_RUN_RE.test(item.str.trim()) ? Math.max(2, it.fontSize * 0.25) : 2) && item.x - it.right <= Math.max(2.5, lnFs * 0.5) && Math.abs(it.y - item.y) <= lnFs * 0.9
             );
             if (base) {
               matchedLine = ln;
@@ -2119,7 +2283,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
           !item.isRefTagOnly &&
           !ln.startsWithRefTagOnly &&
           spansCrossAnyGutter(leftBox, rightBox, horizGap, Math.min(item.fontSize, ln.fontSize)));
-      if (!crossesColumnGutter && horizGap >= -Math.min(item.fontSize, ln.fontSize) * 0.65 && horizGap <= maxGap) {
+      if (!crossesColumnGutter && horizGap >= -Math.min(item.fontSize, ln.fontSize) * 0.65 && (horizGap <= maxGap || filledByScripts(leftBox.right, rightBox.x, ln))) {
         if (
           horizGap > Math.max(2, Math.min(item.fontSize, ln.fontSize) * 0.45) && // a bracket's own stem right behind the previous word is not a table rule
           hasVerticalBorderBetween(pagePixels, pageW, pageH, leftBox.right, rightBox.x, Math.min(ln.y, item.y), Math.max(ln.bottom, item.bottom))
@@ -2257,7 +2421,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         const cs = mains.map((it) => (it.y + it.bottom) / 2).sort((a, b) => a - b);
         const cyMain = cs[Math.floor(cs.length / 2)];
         ln.items = ln.items.map((it, idx) => {
-          if (it.fontSize > fsMain * 0.86 || it.isBulletGlyph || !it.str.trim()) return it;
+          if (it.fontSize > fsMain * 0.86 || it.isBulletGlyph || !it.str.trim() || unevenWord(it.str)) return it;
           if (idx === 0) return it;
           const prev = ln.items[idx - 1];
           if (it.x - prev.right > Math.max(3.5, fsMain * 0.55)) return it; // not glued to a base glyph
@@ -2737,13 +2901,16 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     // the running footer starts at its separator rule: nothing below it belongs to an equation
     const footRule = findHorizontalRules(pagePixels, pageW, pageH, pageH * 0.88, pageH * 0.985, pageW * 0.5)[0];
     const footY = footRule ? footRule.y0 : pageH * 0.965;
+    // the page number: digits alone in the bottom margin, or centred with nothing at all under them
+    const pageNo = (l) => /^\d{1,4}$/.test(l.text.trim()) && (l.y > pageH * 0.88 ||
+      (l.y > pageH * 0.75 && Math.abs(l.x + l.width / 2 - pageW / 2) < pageW * 0.04 && !lines.some((o) => o !== l && o.y > l.bottom - 2)));
     const eqNums = [];
     for (const ln of lines) {
       if (ln.y <= pageH * 0.06 || ln.bottom >= pageH * 0.94) continue;
       // (a script-size neighbour such as the "ant" of tau_ant that rode along on the number's baseline does not count)
       const fsTop = Math.max(...ln.items.map((it) => it.fontSize || 0));
       const bigText = [...ln.items].sort((a, b) => a.x - b.x).filter((it) => (it.fontSize || 0) >= fsTop * 0.85).map((it) => it.str).join('').trim();
-      if (/^[.,;]?\s*\(\d{1,3}[a-z]?\)$/.test(bigText) && ln.width < pageW * 0.12) {
+      if (/^[.,;]?\s*\(\d{1,3}(?:\.\d{1,3})?[a-z]?\)$/.test(bigText) && ln.width < pageW * 0.12) {
         eqNums.push({ num: ln, host: ln });
         continue;
       }
@@ -2752,8 +2919,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       const last = its[its.length - 1];
       const prev = its[its.length - 2];
       const mainFs = Math.max(...its.map((it) => it.fontSize || 0));
-      const tailM = last ? /[.,;]?\s*(\(\d{1,3}[a-z]?\))$/.exec(last.str.trim()) : null;
-      if (tailM && prev && (last.fontSize || 0) >= mainFs * 0.9 && last.x - prev.right >= Math.max(mainFs * 0.25, 3) && /[=<>\u2264\u2265\u2208\u2211\u222B\u00B1\u00D7\u2225\u2223]|[\u{1D400}-\u{1D7FF}]|[\u0370-\u03FF]/u.test(ln.text)) {
+      const tailM = last ? /[.,;]?\s*(\(\d{1,3}(?:\.\d{1,3})?[a-z]?\))$/.exec(last.str.trim()) : null;
+      if (tailM && prev && (last.fontSize || 0) >= mainFs * 0.9 && last.x - prev.right >= Math.max(mainFs * 0.25, 3) && (ln.text.match(/\p{L}{4,}/gu) || []).length < 3 && /[=<>\u2264\u2265\u2208\u2211\u222B\u00B1\u00D7\u2225\u2223]|[\u{1D400}-\u{1D7FF}]|[\u0370-\u03FF]/u.test(ln.text)) {
         const frac = tailM[1].length / Math.max(1, last.str.trim().length);
         const nx = last.right - (last.right - last.x) * frac;
         eqNums.push({ num: { text: tailM[1], x: nx, right: last.right, y: ln.y, bottom: ln.bottom, width: last.right - nx, height: ln.height, fontSize: mainFs }, host: ln });
@@ -2783,7 +2950,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       if (colW < pageW * 0.25) continue;
       const band = lines.filter((l) => {
         if (l === host) return true;
-        if (l.y > pageH * 0.88 && /^\d{1,4}$/.test(l.text.trim())) return false; // the page number under an equation that ends the page
+        if (pageNo(l)) return false; // the page number under an equation that ends the page
         const cy = l.y + l.height / 2;
         if (Math.abs(cy - (num.y + num.height / 2)) > fs * 9) return false;
         if (l.x < colLeft - 6 || l.right > num.right + 6) return false;
@@ -2792,13 +2959,23 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         if (Math.abs(l.x - colLeft) <= Math.max(4, colW * 0.02) && !(l.width < colW * 0.9 && /[=<>\u2264\u2265\u2211\u222B\u00B1\u2248\u223C]/.test(l.text) && !/[A-Za-z]{5,}/.test(l.text))) return false;
         return l.width <= colW * 0.82; // full-width lines are prose, not part of the equation
       });
+      // a row that starts near the column's margin and reads as a sentence is running text: the equation ends before it
+      const isSentence = (l) => {
+        const row = lines.filter((o) => Math.abs(o.y + o.height / 2 - l.y - l.height / 2) < 0.35 * Math.min(o.height, l.height) && o.right > colLeft - 6 && o.x < num.right);
+        if (!row.length || row.includes(host) || row.includes(num) || Math.min(...row.map((o) => o.x)) > colLeft + fs * 4) return false;
+        const text = row.map((o) => o.text).join(' ');
+        const long = (text.match(/\p{L}{4,}/gu) || []).length;
+        return long >= 3 || (long >= 1 && (text.match(/\p{L}{2,}/gu) || []).length >= 5);
+      };
+      // (a full-width sentence is no part of the band, but the equation must not reach across it)
+      const sentenceBetween = (top, low) => lines.some((o) => o !== top && o !== low && o.y + o.height / 2 > top.y + top.height / 2 + 2 && o.y + o.height / 2 < low.y + low.height / 2 - 2 && o.right > colLeft && o.x < num.right && isSentence(o));
       // keep only the contiguous cluster around the number (gaps larger than 1.8 lines end the equation)
       band.sort((a, b) => a.y - b.y);
       const numIdx = band.indexOf(host);
       let lo = numIdx;
       let hi = numIdx;
-      while (lo > 0 && band[lo].y - band[lo - 1].bottom <= fs * 1.8) lo--;
-      while (hi < band.length - 1 && band[hi + 1].y - band[hi].bottom <= fs * 1.8) hi++;
+      while (lo > 0 && band[lo].y - band[lo - 1].bottom <= fs * 1.8 && !isSentence(band[lo - 1]) && !sentenceBetween(band[lo - 1], band[lo])) lo--;
+      while (hi < band.length - 1 && band[hi + 1].y - band[hi].bottom <= fs * 1.8 && !isSentence(band[hi + 1]) && !sentenceBetween(band[hi], band[hi + 1])) hi++;
       const grp = band.slice(lo, hi + 1);
       if (grp.length < 2 && !(host !== num)) continue;
       const region = {
@@ -2810,6 +2987,11 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       // never overlap the neighbouring body lines (their descenders / ascenders stay out of the crop)
       for (const l of lines) {
         if (grp.includes(l) || l.right < region.x || l.x > region.right) continue;
+        const middle = l.y + l.height / 2;
+        if (middle > region.y && middle < region.bottom && isSentence(l)) {
+          if (middle < host.y + host.height / 2) region.y = Math.max(region.y, l.bottom + 1);
+          else region.bottom = Math.min(region.bottom, l.y - 1);
+        }
         if (l.bottom <= region.y + 6 && l.bottom > region.y - 2) region.y = Math.max(region.y, l.bottom + 1);
         if (l.y >= region.bottom - 6 && l.y < region.bottom + 2) region.bottom = Math.min(region.bottom, l.y - 1);
       }
@@ -2818,13 +3000,128 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       // (1.2 lines: a one-line equation set tight between two text lines is clipped to little more than its own height)
       if (region.h < fs * 1.2 || region.h > pageH * 0.3) continue;
       if (bodyFigureRegions.some((r) => Math.min(r.bottom, region.bottom) - Math.max(r.y, region.y) > 6 && Math.min(r.right, region.right) - Math.max(r.x, region.x) > 20)) continue;
-      const eqNo = (/\((\d{1,3}[a-z]?)\)/.exec(num.text) || [])[1];
+      const eqNo = (/\((\d{1,3}(?:\.\d{1,3})?[a-z]?)\)/.exec(num.text) || [])[1];
       const mathHint = grp
         .filter((l) => l !== num)
         .map((l) => l.text)
         .join(' ')
-        .replace(/\s*\(\d{1,3}[a-z]?\)\s*$/, '');
+        .replace(/\s*\(\d{1,3}(?:\.\d{1,3})?[a-z]?\)\s*$/, '');
       bodyFigureRegions.push({ ...region, isShadedTable: true, isMath: true, eqNo, mathHint });
+    }
+
+    // Unnumbered display equations: TeX sets big operators and tall brackets (∑, ∫, matrix brackets) from its extension font, so a line
+    // holding one that stands apart from the column's prose is a displayed formula; read as text it falls to pieces. The picture is kept
+    // as it is (no model reading), so it costs nothing and cannot be garbled.
+    const longWords = (t) => (String(t).match(/\p{L}{4,}/gu) || []).length;
+    const touches = (r, a) => Math.min(r.bottom, a.bottom) - Math.max(r.y, a.y) > 6 && Math.min(r.right, a.right) - Math.max(r.x, a.x) > 20;
+    const touchesRegion = (a, which) => bodyFigureRegions.some((r) => which(r) && touches(r, a));
+    const rowHasInk = (y, x0, x1) => {
+      for (let x = Math.max(0, Math.round(x0)); x < Math.min(pageW, x1); x += 2) if (pagePixels[(y * pageW + x) * 4] < 128) return true;
+      return false;
+    };
+    const hangs = (it) => /^(?:CMEX|MTEX|txex|pxex|esint)/i.test(it.realName || ''); // drawn downwards from the baseline
+    const inkTop = (l) => Math.min(...l.items.map((it) => (hangs(it) ? it.y + it.fontSize * 0.8 : it.y)));
+    for (const host of lines) {
+      if (host.y <= pageH * 0.06 || host.bottom >= footY || longWords(host.text) > 2 || !host.items.some(hangs)) continue;
+      const fs = Math.max(8, ...host.items.map((it) => it.fontSize || 0));
+      // the text column around it: the prose lines nearby that share its horizontal extent
+      // (running heads and the publisher's line at the very edge are not the column; on two columns the full-width lines are not either)
+      const near = lines.filter((l) => longWords(l.text) >= 3 && l.width > pageW * 0.25 && l.x < host.right && l.right > host.x && l.y > pageH * 0.06 && l.y < pageH * 0.93 && Math.abs(l.y - host.y) < fs * 30);
+      const narrow = near.filter((l) => l.width <= pageW * 0.56);
+      const mates = narrow.length >= 2 && narrow.length * 2 >= near.length ? narrow : near;
+      if (mates.length < 2) continue;
+      const lefts = mates.map((l) => l.x).sort((a, b) => a - b);
+      const colLeft = lefts[Math.floor((lefts.length - 1) * 0.25)];
+      const colRight = Math.max(...mates.map((l) => l.right));
+      const colW = colRight - colLeft;
+      // a row that also holds running text is a sentence with maths in it (a line cut in pieces), never a displayed formula
+      const onTextRow = (l) => lines.some((o) => o !== l && Math.min(o.bottom, l.bottom) - Math.max(o.y, l.y) > 0.4 * Math.min(o.height, l.height) && o.right > colLeft && o.x < colRight && (longWords(o.text) >= 2 || (longWords(o.text) === 1 && o.x <= colLeft + fs * 1.2)));
+      // (the words of the whole row count: "(3) The set {Y, X} given by" is a sentence, though each piece has one long word)
+      const isText = (l) => longWords(l.text) >= 3 || (longWords(l.text) >= 1 && (String(l.text).match(/\p{L}{2,}/gu) || []).length >= 4);
+      const sameRow = (a, b) => Math.abs(a.y + a.height / 2 - b.y - b.height / 2) < 0.35 * Math.min(a.height, b.height);
+      const sentenceRow = (l) => isText({ text: lines.filter((o) => sameRow(o, l) && o.right > colLeft && o.x < colRight).map((o) => o.text).join(' ') });
+      const apart = (l) => l.x >= colLeft + fs * 1.2 && l.right <= colRight + 6 && l.width <= colW * 0.92 && longWords(l.text) <= 2 && !onTextRow(l) && !sentenceRow(l);
+      if (colW < pageW * 0.25 || !apart(host)) continue;
+      const band = lines.filter((l) => l === host || (apart(l) && !pageNo(l) && Math.abs(l.y - host.y) <= fs * 9)).sort((a, b) => a.y - b.y);
+      let lo = band.indexOf(host);
+      let hi = lo;
+      // (measured from where the ink starts: a hanging integral sign puts its line far too high)
+      while (lo > 0 && inkTop(band[lo]) - band[lo - 1].bottom <= fs * 1.8) lo--;
+      while (hi < band.length - 1 && inkTop(band[hi + 1]) - band[hi].bottom <= fs * 1.8) hi++;
+      const grp = band.slice(lo, hi + 1);
+      // the rest of a row of the formula, further right than the prose suggests the column ends: same column, no running text
+      for (let k = 0; k < grp.length; k++) {
+        const m = grp[k];
+        for (const o of lines) {
+          const after = o.x >= m.right - 4 && o.x - m.right <= fs * 8 && o.right <= pageW * 0.96;
+          const before = o.right <= m.x + 4 && m.x - o.right <= fs * 4 && o.x >= colLeft - 6;
+          if (grp.includes(o) || (!after && !before) || longWords(o.text) > 2) continue;
+          if (Math.min(o.bottom, m.bottom) - Math.max(o.y, m.y) <= 0.4 * Math.min(o.height, m.height) || (before && sentenceRow(o)) || onTextRow(o) || pageNo(o)) continue;
+          // a column gap counts only if running text really stands beyond it (the halves of formulas can look like a second column)
+          if (after && spansCrossAnyGutter(m, o, o.x - m.right, fs) && lines.some((l) => l.x >= m.right - 2 && l.x < o.right && l.width > pageW * 0.2 && longWords(l.text) >= 3)) continue;
+          grp.push(o);
+        }
+      }
+      // an equation number set at the column's left edge (the amsart style) goes with the formula beside it, not with the next paragraph
+      const rowTop = Math.min(...grp.map((l) => l.y));
+      const rowEnd = Math.max(...grp.map((l) => l.bottom));
+      const leftMost = Math.min(...grp.map((l) => l.x));
+      for (const o of lines) {
+        if (grp.includes(o) || !/^\s*\(\d{1,3}(?:\.\d{1,3})?[a-z]?\)/.test(o.text) || longWords(o.text) > 0) continue;
+        if (o.x < leftMost && o.x >= colLeft - fs * 4 && Math.min(o.bottom, rowEnd) - Math.max(o.y, rowTop) > 0.5 * (o.bottom - o.y)) grp.push(o);
+      }
+      const region = {
+        x: Math.max(0, Math.min(...grp.map((l) => l.x)) - 4),
+        right: Math.min(pageW, Math.max(...grp.map((l) => l.right)) + 4),
+        y: Math.max(0, Math.min(...grp.map(inkTop)) - 4),
+        bottom: Math.min(footY - 2, Math.max(...grp.map((l) => l.bottom)) + 4)
+      };
+      const lastY = Math.max(...grp.map((l) => l.y));
+      let floor = footY - 2;
+      for (const l of lines) {
+        if (grp.includes(l) || l.right < region.x || l.x > region.right) continue;
+        if (l.y < region.y && l.bottom > region.y - 5) region.y = l.bottom + 5; // clear of the text above (points this near count as inside)
+        if (l.y > lastY + 2) floor = Math.min(floor, l.y - 1);
+      }
+      // tall brackets hang far below their baseline: follow the ink down to the first blank band
+      region.bottom = Math.min(Math.round(region.bottom), Math.floor(floor));
+      region.right = Math.round(region.right);
+      const columnHasInk = (x) => { for (let y = Math.max(0, Math.round(region.y)); y < Math.min(pageH, region.bottom); y += 2) if (pagePixels[(y * pageW + x) * 4] < 128) return true; return false; };
+      for (let extra = 0; extra < fs * 1.5 && region.right + 2 < pageW && (columnHasInk(region.right) || columnHasInk(region.right + 1)); extra++) region.right++;
+      while (region.bottom + 3 < floor && (rowHasInk(region.bottom, region.x, region.right) || rowHasInk(region.bottom + 2, region.x, region.right))) region.bottom++;
+      // a picture never takes running text with it: it stops short of such a line, or is given up
+      const textInside = (a) => {
+        const rows = []; // pieces side by side are one row
+        for (const l of lines.filter((o) => !grp.includes(o) && Math.min(o.bottom, a.bottom) - Math.max(o.y, a.y) > 2 && Math.min(o.right, a.right) - Math.max(o.x, a.x) > 2).sort((p, q) => p.x - q.x)) {
+          const row = rows.find((r) => Math.min(r.bottom, l.bottom) - Math.max(r.y, l.y) > 0.5 * Math.min(r.bottom - r.y, l.bottom - l.y) && l.x - r.right < fs * 3);
+          if (row) Object.assign(row, { text: `${row.text} ${l.text}`, y: Math.min(row.y, l.y), bottom: Math.max(row.bottom, l.bottom), right: Math.max(row.right, l.right) });
+          else rows.push({ text: l.text, x: l.x, right: l.right, y: l.y, bottom: l.bottom });
+        }
+        return rows.filter(isText);
+      };
+      let spoiled = false;
+      for (const l of textInside(region)) {
+        if (l.y >= host.bottom - 2) region.bottom = Math.min(region.bottom, Math.floor(l.y) - 1);
+        else if (l.bottom <= host.y + 2) region.y = Math.max(region.y, l.bottom + 1);
+        else if (l.x >= host.right - 2) region.right = Math.min(region.right, l.x - 4);
+        else if (l.right <= host.x + 2) region.x = Math.max(region.x, l.right + 4);
+        else spoiled = true;
+      }
+      region.w = region.right - region.x;
+      region.h = region.bottom - region.y;
+      if (spoiled || region.h < fs * 1.2 || region.w < fs * 2 || region.h > pageH * 0.4 || touchesRegion(region, (r) => !r.unnumbered)) continue;
+      // the lines of one long formula each bring a picture that overlaps the next: one picture holds them
+      let hint = grp.map((l) => l.text).join(' ');
+      for (const r of bodyFigureRegions.filter((o) => o.unnumbered && touches(o, region))) {
+        const union = { x: Math.min(r.x, region.x), y: Math.min(r.y, region.y), right: Math.max(r.right, region.right), bottom: Math.max(r.bottom, region.bottom) };
+        if (textInside(union).length) continue;
+        Object.assign(region, union);
+        region.w = region.right - region.x;
+        region.h = region.bottom - region.y;
+        hint = `${r.mathHint} ${hint}`;
+        bodyFigureRegions.splice(bodyFigureRegions.indexOf(r), 1);
+      }
+      bodyFigureRegions.push({ ...region, isShadedTable: true, isMath: true, unnumbered: true, mathHint: hint });
     }
   }
 
@@ -3625,6 +3922,30 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     : [];
   const page1FirstTitleY = page1TitleLines.length ? Math.min(...page1TitleLines.map((l) => l.y)) : pageH;
 
+  // A title set in capitals at the size of the text (many older journals) has no line that stands out by size: several words
+  // on centred lines, with nothing of a journal's name in them (a journal banner stands higher up, and is dropped as before)
+  const capsTitleLines = new Set();
+  if (isPageOne && !page1TitleLines.length) {
+    const rows = []; // printed rows (a row can be in several pieces)
+    for (const ln of proseLines.filter((l) => l.y >= pageH * 0.08 && l.y <= pageH * 0.2).sort((a, b) => a.y - b.y)) {
+      const row = rows[rows.length - 1];
+      if (row && ln.y - row.y <= 3) row.lines.push(ln);
+      else rows.push({ y: ln.y, lines: [ln] });
+    }
+    let bottom = -Infinity;
+    for (const row of rows) {
+      row.lines.sort((a, b) => a.x - b.x);
+      const text = row.lines.map((l) => l.text).join(' ').trim();
+      const centre = (row.lines[0].x + Math.max(...row.lines.map((l) => l.right))) / 2;
+      if (!/\p{Lu}/u.test(text) || text !== text.toUpperCase() || Math.abs(centre - pageW / 2) > pageW * 0.08) continue;
+      const follows = row.y - bottom < row.lines[0].fontSize * 1.2;
+      const opens = (text.match(/\p{Lu}{2,}/gu) || []).length >= 4 && !/journal|proceedings|bulletin|annals|transactions|magazine|archives|issn|vol\.|volume|(?:19|20)\d\d/i.test(text);
+      if (!opens && !follows) continue;
+      for (const l of row.lines) capsTitleLines.add(l);
+      bottom = Math.max(...row.lines.map((l) => l.bottom));
+    }
+  }
+
   // Helper: detect centered standalone front-matter lines (Title, Author, Affiliation) on Page 1 that have no side-by-side sibling
   const isCenteredFrontMatterLine = (ln) => {
     if (!isPageOne || ln.y > pageH * 0.36) return false;
@@ -3916,11 +4237,11 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     );
   const startsBodyColumn = (ln) => {
     if (!longLine(ln, 35)) return false;
-    if (Math.abs(ln.fontSize - earlyMedianFs) > earlyMedianFs * 0.12 && !sameSizeRunBelow(ln)) return false;
+    if (!ocrLayer && Math.abs(ln.fontSize - earlyMedianFs) > earlyMedianFs * 0.12 && !sameSizeRunBelow(ln)) return false;
     const next = proseLines.find(
-      (o) => o !== ln && o.y > ln.y + 1 && o.y - ln.y < ln.fontSize * 1.9 && Math.min(o.right, ln.right) - Math.max(o.x, ln.x) > Math.min(o.right - o.x, ln.right - ln.x) * 0.6
+      (o) => o !== ln && o.y > ln.y + 1 && o.y - ln.y < (ocrLayer ? earlyMedianFs * 2.2 : ln.fontSize * 1.9) && Math.min(o.right, ln.right) - Math.max(o.x, ln.x) > Math.min(o.right - o.x, ln.right - ln.x) * 0.6
     );
-    if (!next || Math.abs(next.fontSize - ln.fontSize) > ln.fontSize * 0.15 || !longLine(next, 20)) return false;
+    if (!next || (!ocrLayer && Math.abs(next.fontSize - ln.fontSize) > ln.fontSize * 0.15) || !longLine(next, 20)) return false;
     // a header row has nothing but a gap above it; body text continues a column: there must be no other line directly above at the same pitch
     return true;
   };
@@ -3972,14 +4293,15 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       ln.y > pageH * 0.93 &&
       ln.text.trim().length < 120 &&
       !(
-        ln.fontSize >= earlyMedianFs * 0.95 &&
+        (ocrLayer || ln.fontSize >= earlyMedianFs * 0.95) &&
         proseLines.some(
           (o) =>
             o !== ln &&
             longLine(o, 35) &&
             o.y < ln.y &&
-            ln.y - o.y < ln.fontSize * 1.9 &&
-            Math.abs(o.fontSize - ln.fontSize) <= ln.fontSize * 0.12 &&
+            // (the sizes in an OCR layer are guesses: the next line down is the sentence going on, whatever size it claims)
+            ln.y - o.y < (ocrLayer ? earlyMedianFs * 2.2 : ln.fontSize * 1.9) &&
+            (ocrLayer || Math.abs(o.fontSize - ln.fontSize) <= ln.fontSize * 0.12) &&
             Math.min(o.right, ln.right) - Math.max(o.x, ln.x) > Math.min(o.right - o.x, ln.right - ln.x) * 0.6
         )
       )
@@ -3991,6 +4313,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
 
     // Page 1 journal masthead (strictly ABOVE Page 1's main title, y < 12.5%) — never steals authors or headings below title!
     if (
+      !capsTitleLines.has(ln) &&
       pageNum === 1 &&
       ln.y < pageH * 0.125 &&
       ln.y < page1FirstTitleY - 6 &&
@@ -4264,7 +4587,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         Math.abs((prev.x + prev.right) / 2 - pageW / 2) <= 28;
       const centredLinesApart = isTrulyCenteredShortLine && prevIsCentredLine && verticalGap > prev.fontSize * 0.33;
       const hasHorizRule =
-        verticalGap > 1 &&
+        !ocrLayer && verticalGap > 1 &&
         hasHorizontalBorderBetween(pagePixels, pageW, pageH, Math.min(prev.x, ln.x), Math.max(prev.right, ln.right), prev.bottom, ln.y);
 
       const similarFont = Math.abs(prev.fontSize - ln.fontSize) <= Math.max(2.0, prev.fontSize * 0.16);
@@ -4339,8 +4662,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         prev.zone === ln.zone &&
         similarFont &&
         styleMatches &&
-        verticalGap <= prev.fontSize * (midSentenceCont ? 1.15 : 0.92) &&
-        verticalGap >= -prev.fontSize * 0.4 &&
+        verticalGap <= prev.fontSize * (midSentenceCont || ocrLayer ? 1.15 : 0.92) &&
+        verticalGap >= -prev.fontSize * (ocrLayer ? 0.75 : 0.4) &&
         sameLeftOrIndent)
       ) {
         if (isRunInBoldLeadIn || isInlineBoldItalicCont) {
@@ -4563,7 +4886,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         isMathImage: fig.isMath ? true : undefined,
         mathHint: fig.isMath && !fig.isAlgorithm ? fig.mathHint || '' : undefined,
         mathNo: fig.isMath ? fig.eqNo : undefined,
-        mathChecked: fig.isAlgorithm ? true : undefined,
+        mathChecked: fig.isAlgorithm || fig.unnumbered ? true : undefined,
         bbox: { x: fig.x, y: cropY, w: fig.w, h: cropH }
       });
     }
@@ -5180,7 +5503,7 @@ function friendlyPdfError(err) {
   throw err;
 }
 
-export const EXTRACT_VERSION = 63;
+export const EXTRACT_VERSION = 64;
 
 /** The PDF with its Cambria Math text maps rebuilt when the text shows the broken-map signature (Word export), otherwise null. */
 async function repairedMathBytes(pdf, arrayBuffer) {
@@ -5237,7 +5560,6 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
   let legacyEncoding = null;
   let legacyRepairedCount = 0;
   let garbledPages = 0;
-  let ocrRecoveredPages = 0;
   let mathClustersGuarded = 0;
   let renderedCount = 0;
 
@@ -5263,6 +5585,16 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
       extractImageRegions(page, viewport)
     ]);
 
+    // Maths symbols the font names but gives no text for: read them by name first, so the blank repairs below leave them alone
+    repairMathsGlyphs(textContent.items, (fontName, slot) => {
+      try {
+        const font = page.commonObjs.has(fontName) ? page.commonObjs.get(fontName) : null;
+        return font?.differences?.[slot] || font?.defaultEncoding?.[slot] || null;
+      } catch {
+        return null;
+      }
+    });
+
     // Some PDFs map their space glyph to U+0000 (the text then reads "Nguyễn Thị Tố"): treat it as a space
     for (const it of textContent.items || []) if (typeof it.str === 'string' && it.str.includes(' ')) it.str = it.str.replace(/ /g, ' ');
 
@@ -5280,6 +5612,7 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
     // Hard-PDF Shield 2: Scan & Garbled-CMap detection (pages with ink but no/broken text layer)
     renderedCount++;
     let pageNeedsFullOcr = false;
+    let scanIsCertain = false; // nonsense text, or one picture over the page (otherwise only a page with nothing else on it is read)
     {
       let textChars = 0;
       const rawPieces = [];
@@ -5288,21 +5621,31 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
         textChars += st.length;
         if (st) rawPieces.push(st);
       }
-      const garbled = computeGarbledScore(rawPieces.join(' '));
-      if (garbled.isGarbled) {
-        garbledPages++;
-        pageNeedsFullOcr = true;
-      } else if (textChars < 25) {
+      const inked = () => {
         let ink = 0;
         let sampled = 0;
         for (let i = 0; i < pagePixels.length; i += 4 * 17) {
           sampled++;
           if (pagePixels[i] < 200 || pagePixels[i + 1] < 200 || pagePixels[i + 2] < 200) ink++;
         }
-        if (sampled && ink / sampled > 0.02) {
+        return sampled > 0 && ink / sampled > 0.02;
+      };
+      const garbled = computeGarbledScore(rawPieces.join(' '));
+      if (garbled.isGarbled) {
+        garbledPages++;
+        pageNeedsFullOcr = true;
+        scanIsCertain = true;
+      } else if (textChars < 25) {
+        if (inked()) {
           scannedPages++;
           pageNeedsFullOcr = true;
+          scanIsCertain = Boolean(imageRegions.fullPage);
         }
+      } else if (textChars < SCAN_STAMP_MAX_CHARS && imageRegions.fullPage && textOnlyInMargins(textContent.items, viewport) && inked()) {
+        // a scan that only carries a stamp ("NII-Electronic Library Service", a DOI link): nothing on it would be translated
+        scannedPages++;
+        pageNeedsFullOcr = true;
+        scanIsCertain = true;
       }
     }
 
@@ -5410,20 +5753,10 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
         b.figTexts = b.figTexts.map((t) => ({ ...t, x: Math.round(t.x * r), y: Math.round(t.y * r), w: Math.round(t.w * r), h: Math.round(t.h * r), fs: Math.round((t.fs || 0) * r * 10) / 10 }));
       }
     }
-    // Hard-PDF Shield 2b: Auto Full-Page OCR when page is 100% scanned or has garbled CMap (up to 15 pages/doc)
-    if (pageNeedsFullOcr && ocrRecoveredPages < 15 && options && typeof options.ocrPage === 'function') {
-      try {
-        const pageJpeg = canvas.toDataURL('image/jpeg', 0.85);
-        const ocrRes = await options.ocrPage(pageJpeg);
-        const recovered = buildBlocksFromPageOcr(Array.isArray(ocrRes) ? ocrRes : ocrRes?.blocks, p, docPrefix);
-        if (recovered.length > 0) {
-          blocks.length = 0;
-          blocks.push(...recovered);
-          ocrRecoveredPages++;
-        }
-      } catch {
-        // graceful fallback: keep original extraction if OCR unavailable/quota reached
-      }
+    // Hard-PDF Shield 2b: a page the text layer cannot give keeps its picture, to be read by OCR during translation
+    if (pageNeedsFullOcr && (scanIsCertain || !blocks.some((b) => b.type === 'figure'))) {
+      for (let i = blocks.length - 1; i >= 0; i--) if (blocks[i].type === 'figure' && blocks[i].pdfLayout.wPct > 80 && blocks[i].pdfLayout.hPct > 80) blocks.splice(i, 1);
+      blocks.unshift(pageScanBlock(canvas, p, docTag));
     }
     // Hard-PDF Shield 4: Protect dense clusters of fragmented math symbol lines (matrices, stacked integrals)
     mathClustersGuarded += guardFragmentedMathBlocks(blocks);
@@ -5487,7 +5820,6 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
       scannedPages,
       scannedRatio: renderedCount ? Math.round((scannedPages / renderedCount) * 100) / 100 : 0,
       garbledPages,
-      ocrRecoveredPages,
       legacyEncoding,
       legacyRepairedCount,
       stitchedTables,
@@ -5682,12 +6014,27 @@ function detectRunningFurniture(blocks, totalPages) {
     if (!perPage.has(pg)) perPage.set(pg, { hBottom: 0, fTop: 100, texts: { H: [], F: [] } });
     return perPage.get(pg);
   };
+  const repeated = [];
   for (const [key, list] of groups) {
     const ys = list.map((b) => b.pdfLayout.yPct).sort((a, b) => a - b);
     const med = ys[Math.floor(ys.length / 2)];
     const same = list.filter((b) => Math.abs(b.pdfLayout.yPct - med) <= 1.6);
     if (new Set(same.map((b) => b.pdfLayout.page)).size < need) continue;
-    const zone = key[0];
+    repeated.push({ zone: key[0], med, same });
+  }
+  // Where the text of the pages with running text begins: a running head sits above it. A repeated line set right there is content,
+  // such as the title printed again on the cover and approval pages of a thesis.
+  const repeatedIds = new Set(repeated.flatMap((r) => r.same.map((b) => b.id)));
+  const bodyPages = new Set((blocks || []).filter((b) => b.pdfLayout?.page && typeof b.source === 'string' && b.source.length >= 200).map((b) => b.pdfLayout.page));
+  const topOf = new Map();
+  for (const b of blocks || []) {
+    const l = b.pdfLayout;
+    if (l?.page && bodyPages.has(l.page) && !repeatedIds.has(b.id)) topOf.set(l.page, Math.min(topOf.get(l.page) ?? 100, l.yPct));
+  }
+  const tops = [...topOf.values()].sort((a, b) => a - b);
+  const textTop = tops.length ? tops[Math.floor(tops.length / 2)] : 100;
+  for (const { zone, med, same } of repeated) {
+    if (zone === 'H' && med > textTop - 0.5) continue;
     for (const b of same) {
       removeIds.add(b.id);
       const sl = slot(b.pdfLayout.page);

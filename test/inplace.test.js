@@ -30,11 +30,11 @@ async function makePdf(nBlocks = 6) {
 }
 
 /** Dark pixels inside each block box of page 1, rendered at 1.5x. */
-async function inkPerBox(bytes, layouts) {
+async function inkPerBox(bytes, layouts, pageIndex = 0) {
   const mupdf = (await import('mupdf')).default;
   const doc = mupdf.Document.openDocument(Buffer.from(bytes), 'application/pdf');
   const k = 1.5;
-  const pm = doc.loadPage(0).toPixmap(mupdf.Matrix.scale(k, k), mupdf.ColorSpace.DeviceGray, false);
+  const pm = doc.loadPage(pageIndex).toPixmap(mupdf.Matrix.scale(k, k), mupdf.ColorSpace.DeviceGray, false);
   const px = pm.getPixels();
   const W = pm.getWidth();
   return layouts.map((l) => {
@@ -259,4 +259,24 @@ test('an equation whose glyph boxes reach into the paragraph above is not erased
   const fonts = [];
   mupdf.Document.openDocument(Buffer.from(out.bytes), 'application/pdf').loadPage(0).toStructuredText().walk({ onChar: (c, o, font) => c === '\u2208' && fonts.push(font.getName()) });
   assert.ok(fonts.length === 1 && /Math/.test(fonts[0]), `∈ drawn with ${fonts.join()}`);
+});
+
+test('a page read by OCR: the scan stays, its translation follows on clean paper', async () => {
+  const pdf = await PDFDocument.create();
+  pdf.addPage([PAGE_W, PAGE_H]).drawRectangle({ x: 60, y: 60, width: 475, height: 120, color: rgb(0, 0, 0) });
+  const bytes = Buffer.from(await pdf.save());
+  const { buildBlocksFromPageOcr } = await import('../public/js/pdf-hard-shield.js');
+  const blocks = buildBlocksFromPageOcr([{ type: 'paragraph', text: 'Words read from the scanned page.' }], 1, 't').map((b) => ({ ...b, translated: 'Chu dich cua trang anh quet.' }));
+  const doc = { title: 'T', sourceLang: 'en', targetLang: 'vi', blocks };
+  const out = await generateInPlaceTranslatedPdf(bytes, doc);
+  assert.equal(out.pageCount, 2);
+  const [scan, translation] = await readPdf(out.bytes);
+  assert.doesNotMatch(scan.text, /Chu dich/);
+  assert.match(translation.text, /Chu dich cua trang anh quet/);
+  // the black block of the scan is on the first page only
+  assert.ok((await inkPerBox(out.bytes, [{ xPct: 10, yPct: 79, wPct: 80, hPct: 12 }], 1))[0] < 50, 'the translation is on clean paper');
+  const inked = await inkPerBox(out.bytes, [{ xPct: 10, yPct: 79, wPct: 80, hPct: 12 }]);
+  assert.ok(inked[0] > 1000, 'the scan must be kept');
+  const bilingual = await generateInPlaceTranslatedPdf(bytes, doc, { bilingual: true });
+  assert.equal((await readPdf(bilingual.bytes)).length, 1);
 });
