@@ -53,6 +53,14 @@ jobs:
           CHROME_PATH: /usr/bin/google-chrome
           TEST_MONGODB_URI: mongodb://127.0.0.1:27017/
 
+      # a green run does not say how many tests ran, or how many skipped themselves
+      - name: Show the test counts on the commit page
+        if: always()
+        run: |
+          [ -f test.log ] || exit 0
+          counts=$(grep -E '^(ℹ|#) (tests|pass|fail|skipped) ' test.log | cut -d' ' -f2- | paste -sd';' -)
+          echo "::notice title=Test counts::Node $(node --version); $counts"
+
       - name: Show what failed on the commit page
         if: failure()
         run: |
