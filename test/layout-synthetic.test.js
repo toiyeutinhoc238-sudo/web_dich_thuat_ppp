@@ -8,7 +8,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const zlib = require('zlib');
-const { PDFDocument, StandardFonts, rgb, degrees } = require('pdf-lib');
+const { PDFDocument, StandardFonts, rgb, degrees, pushGraphicsState, popGraphicsState, concatTransformationMatrix, drawObject } = require('pdf-lib');
 const { ROOT, crc32 } = require('./helpers.js');
 
 let puppeteerOk = true;
@@ -522,6 +522,36 @@ async function buildDottedNumberPaper() {
   for (let i = 0; i < 20; i++) line(sentence(1700 + i, 14), 72);
   return Buffer.from(await pdf.save());
 }
+
+/** One picture on page 1; on page 2 the same picture four times in a row, which pdf.js joins into one operator when it draws. */
+async function buildRepeatedPicturePaper() {
+  const { pdf, put } = await newPaper();
+  const picture = await pdf.embedPng(stripesPng());
+  for (let p = 0; p < 2; p++) {
+    const page = pdf.addPage([W, H]);
+    for (let i = 0; i < 12; i++) put(page, sentence(1800 + p * 20 + i), 72, 70 + i * 12, 10);
+    if (p === 0) {
+      page.drawImage(picture, { x: 170, y: H - 500, width: 250, height: 200 });
+      continue;
+    }
+    // written by hand: drawImage() puts several transforms before the picture, and only a single one is joined
+    const name = page.node.newXObject('Im', picture.ref);
+    for (let k = 0; k < 4; k++) page.pushOperators(pushGraphicsState(), concatTransformationMatrix(100, 0, 0, 90, 90 + k * 104, H - 400), drawObject(name), popGraphicsState());
+  }
+  return Buffer.from(await pdf.save());
+}
+
+test('layout (synthetic paper): pictures are found where they are, also a row of one repeated picture', { skip: skipAll, timeout: 300000 }, async () => {
+  const { report } = auditPdf(await buildRepeatedPicturePaper());
+  const found = JSON.stringify(report.figures);
+  const span = (page) => {
+    const f = report.figures.filter((x) => x.page === page);
+    return f.length ? [Math.min(...f.map((x) => x.x)), Math.max(...f.map((x) => x.x + x.w))] : [999, -999];
+  };
+  const near = (a, b) => Math.abs(a - b) < 3;
+  assert.ok(near(span(1)[0], (170 / W) * 100) && near(span(1)[1], (420 / W) * 100), found);
+  assert.ok(near(span(2)[0], (90 / W) * 100) && near(span(2)[1], (502 / W) * 100), found);
+});
 
 test('layout (synthetic paper): numbered equations do not take the sentences around them into their pictures', { skip: skipAll, timeout: 300000 }, async () => {
   const { report } = auditPdf(await buildDottedNumberPaper());

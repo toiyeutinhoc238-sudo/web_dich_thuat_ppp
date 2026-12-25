@@ -254,7 +254,28 @@ function detectSidewaysText(items, viewport) {
 /* ==========================================================================
    1. RASTER IMAGE & FORM XOBJECT REGION EXTRACTION
    ========================================================================== */
-async function extractImageRegions(page, viewport) {
+/**
+ * getOperatorList() makes pdf.js read the whole page a second time. The list it built to draw the page says the same about
+ * images, unless that list was rewritten for drawing (a run of many small images joined into one operator) or annotations
+ * are involved (what is drawn "for print" is not what is shown on screen).
+ */
+export function drawnListMatches(drawn, annotations, OPS) {
+  if (!drawn?.lastChunk || !annotations || !OPS) return false;
+  const differs = new Set([OPS.paintImageXObjectRepeat, OPS.paintImageMaskXObjectRepeat, OPS.paintImageMaskXObjectGroup, OPS.paintInlineImageXObjectGroup, OPS.beginAnnotation]);
+  return !drawn.fnArray.some((fn) => differs.has(fn)) && annotations.every((a) => a.subtype === 'Link' && !a.hasAppearance);
+}
+
+/** Draws the page and hands back the operator list pdf.js drew from (null when its build does not keep it where 3.x does). */
+async function drawPage(page, canvasContext, viewport) {
+  const before = new Set(page._intentStates?.values());
+  const task = page.render({ intent: 'print', canvasContext, viewport });
+  // the list exists as soon as render() returns, and pdf.js lets go of it the moment the page is drawn
+  const state = [...(page._intentStates?.values() || [])].find((st) => !before.has(st));
+  await task.promise;
+  return state?.operatorList || null;
+}
+
+async function extractImageRegions(page, viewport, drawn = null) {
   const raw = [];
   const thin = [];
   let fullPage = false; // one picture over the whole page: a scan, or a page that is a picture
@@ -263,7 +284,8 @@ async function extractImageRegions(page, viewport) {
   if (!OPS || !Util) return raw;
 
   try {
-    const opList = await page.getOperatorList();
+    const annotations = drawn ? await page.getAnnotations().catch(() => null) : null;
+    const opList = drawnListMatches(drawn, annotations, OPS) ? drawn : await page.getOperatorList();
     let ctm = [...viewport.transform];
     const stack = [];
 
@@ -5576,13 +5598,13 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
     canvas.height = Math.round(viewport.height);
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
 
-    await page.render({ intent: 'print', canvasContext: ctx, viewport }).promise;
+    const drawn = await drawPage(page, ctx, viewport);
 
     const pagePixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
     whitenPaperBackground(pagePixels, canvas.width, canvas.height);
     const [textContent, imageRegions] = await Promise.all([
       Promise.resolve(pageText),
-      extractImageRegions(page, viewport)
+      extractImageRegions(page, viewport, drawn)
     ]);
 
     // Maths symbols the font names but gives no text for: read them by name first, so the blank repairs below leave them alone
