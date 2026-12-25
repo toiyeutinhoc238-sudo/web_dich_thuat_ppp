@@ -16,8 +16,16 @@ const srv=http.createServer((q,r)=>{let p=decodeURIComponent(q.url.split('?')[0]
  const res=await pg.evaluate(async()=>{
   const eng=await import('/js/pdf-layout-engine.js');
   const file=document.getElementById('tf').files[0];
-  const doc=await eng.extractPdfWithVisualLayout(file);
   const lib=await eng.ensurePdfJs();
+  // how many times pdf.js has to read each page's drawing list: every read of a scanned page decodes its pictures again (seconds each)
+  const parses={};
+  const probe=await lib.getDocument({isEvalSupported:false,data:new Uint8Array(await file.arrayBuffer())}).promise;
+  const proto=Object.getPrototypeOf(await probe.getPage(1));
+  const pump=proto._pumpOperatorList;
+  proto._pumpOperatorList=function(a){parses[this.pageNumber]=(parses[this.pageNumber]||0)+1;return pump.call(this,a);};
+  await probe.destroy();
+  const doc=await eng.extractPdfWithVisualLayout(file);
+  proto._pumpOperatorList=pump;
   const pdf=await lib.getDocument({isEvalSupported:false,data:new Uint8Array(await file.arrayBuffer())}).promise;
   const norm=s=>String(s||'').normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
   const blockText=b=>typeof b.source==='string'?b.source:JSON.stringify(b.source||'');
@@ -44,7 +52,7 @@ const srv=http.createServer((q,r)=>{let p=decodeURIComponent(q.url.split('?')[0]
     pages.push({p,lost,byType,items:items.length,pdfChars:pdfLetters.length,blkChars:blkLetters.length,missChars:miss,
       uncovered:uncovered.map(u=>({s:u.s.slice(0,60),x:+u.x.toFixed(1),y:+u.y.toFixed(1)}))});
   }
-  return {blocks:doc.blocks.length,scannedPages:doc.sourceMeta&&doc.sourceMeta.scannedPages,list:doc.blocks.map(b=>({p:b.pdfLayout&&b.pdfLayout.page,scan:b.isPageScan||undefined,type:b.type,col:b.pdfLayout?b.pdfLayout.colIndex:-1,source:blockText(b).slice(0,200)})),pages,figures:doc.blocks.filter(b=>b.type==="figure").map(b=>({page:b.pdfLayout.page,x:+b.pdfLayout.xPct.toFixed(1),y:+b.pdfLayout.yPct.toFixed(1),w:+b.pdfLayout.wPct.toFixed(1),h:+b.pdfLayout.hPct.toFixed(1)})),captions:doc.blocks.filter(b=>b.type==="caption").map(b=>({page:b.pdfLayout.page,text:String(b.source).slice(0,80)}))};
+  return {blocks:doc.blocks.length,parses,scannedPages:doc.sourceMeta&&doc.sourceMeta.scannedPages,list:doc.blocks.map(b=>({p:b.pdfLayout&&b.pdfLayout.page,scan:b.isPageScan||undefined,type:b.type,col:b.pdfLayout?b.pdfLayout.colIndex:-1,source:blockText(b).slice(0,200)})),pages,figures:doc.blocks.filter(b=>b.type==="figure").map(b=>({page:b.pdfLayout.page,x:+b.pdfLayout.xPct.toFixed(1),y:+b.pdfLayout.yPct.toFixed(1),w:+b.pdfLayout.wPct.toFixed(1),h:+b.pdfLayout.hPct.toFixed(1)})),captions:doc.blocks.filter(b=>b.type==="caption").map(b=>({page:b.pdfLayout.page,text:String(b.source).slice(0,80)}))};
  });
  fs.writeFileSync(OUT,JSON.stringify(res));const lost=res.pages.flatMap(p=>p.lost.map(l=>'p'+p.p+' '+l.t+' '+JSON.stringify(l.s)+'@'+l.x+','+l.y));const furn=res.pages.reduce((n,p)=>n+p.uncovered.filter(u=>u.y>6.5&&u.y<92).length,0);console.log('blocks',res.blocks,'| text inside a block but missing from it:',lost.length,'| text outside every block (not header/footer):',furn);lost.slice(0,30).forEach(l=>console.log('  LOST',l));
  await b.close();srv.close();});

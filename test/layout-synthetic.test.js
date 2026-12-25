@@ -553,6 +553,14 @@ test('layout (synthetic paper): pictures are found where they are, also a row of
   assert.ok(near(span(2)[0], (90 / W) * 100) && near(span(2)[1], (502 / W) * 100), found);
 });
 
+test('layout (synthetic paper): a figure is drawn again for sharpness without its page being read a second time', { skip: skipAll, timeout: 300000 }, async () => {
+  const { report } = auditPdf(await buildRepeatedPicturePaper());
+  // page 1: one picture, drawn again for a sharp crop. Page 2: its joined pictures still need the second list (drawnListMatches)
+  assert.ok(report.figures.some((f) => f.page === 1), JSON.stringify(report.figures));
+  assert.equal(report.parses['1'], 1, JSON.stringify(report.parses));
+  assert.ok(report.parses['2'] <= 2, JSON.stringify(report.parses));
+});
+
 test('layout (synthetic paper): numbered equations do not take the sentences around them into their pictures', { skip: skipAll, timeout: 300000 }, async () => {
   const { report } = auditPdf(await buildDottedNumberPaper());
   const texts = report.list.filter((b) => b.type !== 'figure').map((b) => b.source).join(' | ');

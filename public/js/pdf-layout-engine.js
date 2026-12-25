@@ -5539,10 +5539,19 @@ async function repairedMathBytes(pdf, arrayBuffer) {
   return repairMathTextMap(new Uint8Array(arrayBuffer.slice(0)), window.PDFLib);
 }
 
+// pdf.js forgets a page's drawing list and its decoded pictures as soon as a drawing for print ends, so every further drawing of that page
+// (the sharp re-render of each of its figures) read and decoded them all over again: about 5 s each time on a scanned page. pdf.js only
+// forgets when none of the page's lists is unfinished, so an empty unfinished entry keeps everything until releasePage() takes it out.
+const KEPT_PARSED = 'ppp-kept';
+function keepPageParsed(page) {
+  page._intentStates?.set(KEPT_PARSED, { renderTasks: new Set(), operatorList: { lastChunk: false } });
+}
+
 // A page's canvas and decoded pictures are given back as soon as it has been read: a long PDF otherwise holds on to
 // about a gigabyte, more than a phone or a 4 GB computer lets one tab have.
 function releasePage(page, canvas) {
   canvas.width = canvas.height = 0;
+  page._intentStates?.delete(KEPT_PARSED);
   try { page.cleanup(); } catch { /* still drawing: destroy() frees it */ }
 }
 
@@ -5588,6 +5597,7 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
   for (let p = 1; p <= maxPages; p++) {
     if (onProgress) onProgress(p, maxPages);
     const page = await pdf.getPage(p);
+    keepPageParsed(page);
     const pageText = await page.getTextContent();
     // text printed sideways on this page (a landscape table on a portrait page): look at the page from the side so its lines are read at all
     const sideways = detectSidewaysText(pageText.items, page.getViewport({ scale: RENDER_SCALE }));
@@ -5905,6 +5915,7 @@ export async function renderOriginalPdfVisualsFromBuffer(arrayBuffer, doc, onPro
   for (let p = 1; p <= maxPages; p++) {
     if (onProgress) onProgress(p, maxPages);
     const page = await pdf.getPage(p);
+    keepPageParsed(page);
     const savedViewRotation = Number(savedPagesMeta.get(p)?.viewRotation) || 0; // pages that were read from the side keep that view
     const viewport = page.getViewport({ scale: RENDER_SCALE, rotation: ((page.rotate || 0) + savedViewRotation) % 360 });
 
