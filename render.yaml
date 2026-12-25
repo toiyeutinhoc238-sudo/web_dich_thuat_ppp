@@ -5,6 +5,8 @@ services:
     plan: free
     region: singapore
     branch: main
+    # deploy a push only once its checks on GitHub have passed (.github/workflows/test.yml)
+    autoDeployTrigger: checksPass
     buildCommand: npm install
     startCommand: npm start
     healthCheckPath: /api/health
