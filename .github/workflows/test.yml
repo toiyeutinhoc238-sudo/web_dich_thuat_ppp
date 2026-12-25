@@ -1,0 +1,61 @@
+name: Tests
+
+# Render deploys main only after this passes ("Auto-Deploy: After CI Checks Pass"). It has to run on every push, without path
+# filters: Render never deploys a commit that has no check at all.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    services:
+      # the storage limits are also tested on a real MongoDB, which is what the site uses
+      mongo:
+        image: mongo:7
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ ping: 1 })'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    steps:
+      - uses: actions/checkout@v7
+
+      # the newest Node.js that "engines" in package.json allows: the same choice Render makes for the site
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: package.json
+          check-latest: true
+          cache: npm
+
+      - run: npm ci
+
+      # drives the runner's own Chrome for the layout and PDF reading tests; the site itself does not use it
+      - run: npm install --no-save puppeteer-core@26.3.0
+
+      # without these the browser tests would skip themselves and the run would still look green
+      - name: Chrome and its driver are there
+        run: google-chrome --version && node -e "require.resolve('puppeteer-core')"
+
+      - name: Tests
+        shell: bash # with pipefail, so the pipe to tee does not hide a failure
+        run: npm test 2>&1 | tee test.log
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
+          TEST_MONGODB_URI: mongodb://127.0.0.1:27017/
+
+      - name: Show what failed on the commit page
+        if: failure()
+        run: |
+          [ -f test.log ] || exit 0
+          found=$(grep -E '✖|^ℹ (tests|pass|fail)|Error|actual:|expected:' test.log | head -60 | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')
+          echo "::error title=Failed tests::$found"

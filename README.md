@@ -66,9 +66,12 @@ Mặc định nằm trong `lib/limits.js`; đổi bằng biến môi trường (
 
 ```
 npm install
-npm test            # about 125 tests: exports (19 languages), in-place PDF, .docx, hard-shield, HTTP layer, PPP Check, citation repair, page-mirror helpers
+npm test            # about 300 tests: exports (19 languages), in-place PDF, .docx, hard-shield, HTTP layer, PPP Check, citation repair, page-mirror helpers
 npm run test:layout # layout extraction on the sample papers (needs the PDFs, puppeteer-core and Chrome; CHROME_PATH)
 ```
+
+GitHub Actions (`.github/workflows/test.yml`) runs `npm test` on every push to `main` and on pull requests, with the browser tests and
+a throw-away MongoDB. With Render's Auto-Deploy set to "After CI Checks Pass", a push that fails is not deployed.
 
 The layout tests are skipped automatically when the sample PDFs (git-ignored), `puppeteer-core` or Chrome are missing.
 `test/layout-synthetic.test.js` needs no sample PDF: it builds a small paper with pdf-lib (a second title, a numbered heading at the top of a page,
