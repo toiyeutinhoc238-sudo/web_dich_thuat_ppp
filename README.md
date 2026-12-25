@@ -97,6 +97,9 @@ node scripts/e2e-server.js --repair a.pdf --export file.pdf doc.json --heap 380 
 `npm start` runs Node with `--max-old-space-size=400` and the memory-hungry PDF jobs (repair, in-place export) run one at a time
 (four may wait, the next gets 503 `SERVER_BUSY` with `Retry-After`), which keeps a 512 MB instance alive.
 
+In the browser a PDF is read by one pdf.js worker. On a computer that reports 8 GB of memory and 8 threads or more, a paper whose pages
+are slow to draw (large scans) has its coming pages drawn ahead in up to three more (`public/js/page-pool.mjs`); the output is the same.
+
 ## Giấy phép & ghi công
 
 Dự án phát hành theo **GNU AGPL-3.0-or-later** (xem `LICENSE`). `lib/pdf2zh-core.js` và `public/js/pdf-hard-shield.js` là bản port sang JavaScript từ [PDFMathTranslate](https://github.com/Byaidu/PDFMathTranslate) (c) Byaidu và cộng sự, AGPL-3.0: quy tắc `vflag` (font/ký tự công thức), mã `{vN}`, danh sách lớp bố cục bỏ qua, bảng line-height theo ngôn ngữ, khoá cache. Phần phụ thuộc pdfminer/ONNX (đọc từng glyph, mô hình DocLayout) không port nguyên văn được nên được điều chỉnh. Theo AGPL §13, mã nguồn bản đang chạy có tại liên kết "Source code" trong giao diện.

@@ -13,6 +13,8 @@ import { doubledMathCount, repairMathTextMap } from './math-tounicode.mjs';
 import { pickArticleTitle } from './article-title.mjs';
 import { findAuthorGrid, runsOnInGrid, gridBlockType } from './author-grid.mjs';
 import { repairLegacyPdfItems, normalizeDisguisedSpaces, repairShiftedCidItems, repairMathsGlyphs, computeGarbledScore, looksShiftGarbled, stitchMultipageTables, guardFragmentedMathBlocks } from './pdf-hard-shield.js';
+import { drawAhead, withFontNames } from './page-pool.mjs';
+import { pageWorkerCount } from './device-profile.mjs';
 
 let pdfJsPromise = null;
 
@@ -5555,7 +5557,19 @@ function releasePage(page, canvas) {
   try { page.cleanup(); } catch { /* still drawing: destroy() frees it */ }
 }
 
+/** A file above this size is not copied for reading ahead: every copy holds the whole of it. */
+const MAX_COPIED_BYTES = 100 * 1024 * 1024;
+
 export async function extractPdfWithVisualLayout(file, onProgress = null, options = {}) {
+  const readers = []; // their copies of the document are closed however the reading ends
+  try {
+    return await readVisualLayout(file, onProgress, options, readers);
+  } finally {
+    for (const reader of readers) reader.close();
+  }
+}
+
+async function readVisualLayout(file, onProgress, options, readers) {
   const pdfjs = await ensurePdfJs();
   if (!pdfjs) throw new Error('Không thể tải thư viện PDF.js.');
 
@@ -5570,11 +5584,39 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
   });
   if (repaired) {
     await pdf.destroy();
-    pdf = await openPdf(repaired);
+    pdf = await openPdf(repaired.slice(0)); // pdf.js takes the buffer over, and copies may be opened later
   }
   const maxPages = Math.min(pdf.numPages, MAX_PDF_PAGES);
   const RENDER_SCALE = pdf.numPages > 80 ? 1.25 : pdf.numPages > 15 ? 1.5 : 1.75;
   const fontShiftMemo = new Map(); // per document: font name -> character evidence for shifted-glyph fonts
+
+  // opens and draws one page, with the document or with a copy of it (page-pool.mjs)
+  const drawPageOf = async (source, p) => {
+    const page = await source.getPage(p);
+    keepPageParsed(page);
+    const pageText = await page.getTextContent();
+    // text printed sideways on this page (a landscape table on a portrait page): look at the page from the side so its lines are read at all
+    const sideways = detectSidewaysText(pageText.items, page.getViewport({ scale: RENDER_SCALE }));
+    const viewport = page.getViewport({ scale: RENDER_SCALE, rotation: ((page.rotate || 0) + sideways) % 360 });
+
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(viewport.width);
+    canvas.height = Math.round(viewport.height);
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+
+    const drawn = await drawPage(page, ctx, viewport);
+    return { source, page, pageText, sideways, viewport, canvas, ctx, drawn };
+  };
+  const bytes = repaired || new Uint8Array(arrayBuffer);
+  const reader = drawAhead({
+    pdf,
+    draw: drawPageOf,
+    openCopy: () => openPdf(bytes.slice(0)),
+    lastPage: maxPages,
+    workers: bytes.length <= MAX_COPIED_BYTES ? (options.pageWorkers ?? pageWorkerCount()) : 0,
+    slowMs: options.slowPageMs
+  });
+  readers.push(reader);
 
   const pages = [];
   const allBlocks = [];
@@ -5596,19 +5638,7 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
 
   for (let p = 1; p <= maxPages; p++) {
     if (onProgress) onProgress(p, maxPages);
-    const page = await pdf.getPage(p);
-    keepPageParsed(page);
-    const pageText = await page.getTextContent();
-    // text printed sideways on this page (a landscape table on a portrait page): look at the page from the side so its lines are read at all
-    const sideways = detectSidewaysText(pageText.items, page.getViewport({ scale: RENDER_SCALE }));
-    const viewport = page.getViewport({ scale: RENDER_SCALE, rotation: ((page.rotate || 0) + sideways) % 360 });
-
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.round(viewport.width);
-    canvas.height = Math.round(viewport.height);
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-
-    const drawn = await drawPage(page, ctx, viewport);
+    const { source, page, pageText, sideways, viewport, canvas, ctx, drawn } = await reader.take(p);
 
     const pagePixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
     whitenPaperBackground(pagePixels, canvas.width, canvas.height);
@@ -5631,7 +5661,9 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
     for (const it of textContent.items || []) if (typeof it.str === 'string' && it.str.includes(' ')) it.str = it.str.replace(/ /g, ' ');
 
     // Hard-PDF Shield 0: Normalize disguised space glyphs (U+FFFD between words) & +29 Adobe shifted-CID subset fonts
-    normalizeDisguisedSpaces(textContent.items, fontShiftMemo);
+    // a copy names the fonts its own way: what adds up over the pages stays under the document's own names
+    const ownNames = source === pdf ? null : (await (await pdf.getPage(p)).getTextContent()).items.map((it) => it.fontName);
+    withFontNames(textContent.items, ownNames, () => normalizeDisguisedSpaces(textContent.items, fontShiftMemo));
     repairShiftedCidItems(textContent.items);
 
     // Hard-PDF Shield 1: Repair legacy Vietnamese fonts (TCVN3 .VnTime / VNI-Times) -> Unicode before layout
@@ -5798,6 +5830,7 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
     releasePage(page, canvas);
   }
   const pageCount = pdf.numPages;
+  reader.close();
   await pdf.destroy();
 
   // Cross-page running header / footer detection (catches furniture the per-page rules missed)
@@ -5889,11 +5922,21 @@ export async function extractPdfWithVisualLayout(file, onProgress = null, option
  * - Re-renders every exact original PDF page for the Left Pane
  * - Re-crops every figure & journal logo for the Right A4 Mirror Pane directly from saved coordinates!
  */
-export async function renderOriginalPdfVisualsFromBuffer(arrayBuffer, doc, onProgress = null) {
+export async function renderOriginalPdfVisualsFromBuffer(arrayBuffer, doc, onProgress = null, options = {}) {
+  const readers = [];
+  try {
+    return await drawSavedDocument(arrayBuffer, doc, onProgress, options, readers);
+  } finally {
+    for (const reader of readers) reader.close();
+  }
+}
+
+async function drawSavedDocument(arrayBuffer, doc, onProgress, options, readers) {
   const pdfjs = await ensurePdfJs();
   if (!pdfjs) throw new Error('Không thể tải thư viện PDF.js.');
 
-  const pdf = await pdfjs.getDocument({ isEvalSupported:false, data: new Uint8Array(arrayBuffer.slice(0)), cMapUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/cmaps/', cMapPacked: true, standardFontDataUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/standard_fonts/' }).promise;
+  const openPdf = () => pdfjs.getDocument({ isEvalSupported:false, data: new Uint8Array(arrayBuffer.slice(0)), cMapUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/cmaps/', cMapPacked: true, standardFontDataUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/standard_fonts/' }).promise;
+  const pdf = await openPdf();
   const maxPages = Math.min(pdf.numPages, MAX_PDF_PAGES);
   const RENDER_SCALE = pdf.numPages > 80 ? 1.25 : pdf.numPages > 15 ? 1.5 : 1.75;
 
@@ -5909,12 +5952,8 @@ export async function renderOriginalPdfVisualsFromBuffer(arrayBuffer, doc, onPro
   }
 
   const legacyFurniture = detectRunningFurniture(doc?.blocks || [], pdf.numPages);
-  const visualPages = [];
-  const assetsMap = new Map();
-
-  for (let p = 1; p <= maxPages; p++) {
-    if (onProgress) onProgress(p, maxPages);
-    const page = await pdf.getPage(p);
+  const drawSaved = async (source, p) => {
+    const page = await source.getPage(p);
     keepPageParsed(page);
     const savedViewRotation = Number(savedPagesMeta.get(p)?.viewRotation) || 0; // pages that were read from the side keep that view
     const viewport = page.getViewport({ scale: RENDER_SCALE, rotation: ((page.rotate || 0) + savedViewRotation) % 360 });
@@ -5924,6 +5963,23 @@ export async function renderOriginalPdfVisualsFromBuffer(arrayBuffer, doc, onPro
     canvas.height = Math.round(viewport.height);
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     await page.render({ intent: 'print', canvasContext: ctx, viewport }).promise;
+    return { page, savedViewRotation, canvas, ctx };
+  };
+  const reader = drawAhead({
+    pdf,
+    draw: drawSaved,
+    openCopy: openPdf,
+    lastPage: maxPages,
+    workers: arrayBuffer.byteLength <= MAX_COPIED_BYTES ? (options.pageWorkers ?? pageWorkerCount()) : 0,
+    slowMs: options.slowPageMs
+  });
+  readers.push(reader);
+  const visualPages = [];
+  const assetsMap = new Map();
+
+  for (let p = 1; p <= maxPages; p++) {
+    if (onProgress) onProgress(p, maxPages);
+    const { page, savedViewRotation, canvas, ctx } = await reader.take(p);
 
     const pBlocks = blocksByPage.get(p) || [];
     for (const blk of pBlocks) {
@@ -6009,6 +6065,7 @@ export async function renderOriginalPdfVisualsFromBuffer(arrayBuffer, doc, onPro
     });
     releasePage(page, canvas);
   }
+  reader.close();
   await pdf.destroy();
 
   return { visualPages, assetsMap };

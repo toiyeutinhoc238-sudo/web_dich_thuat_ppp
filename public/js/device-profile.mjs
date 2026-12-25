@@ -11,6 +11,16 @@ export function inAppBrowserName(userAgent = globalThis.navigator?.userAgent) {
   return hit ? hit[0] : '';
 }
 
+/**
+ * How many extra pdf.js workers may draw the pages of a long scanned PDF ahead (page-pool.mjs): only on a computer that reports 8 GB
+ * or more (a worker decoding a large scan takes a few hundred MB) and 8 threads or more. Safari and Firefox report no memory size.
+ */
+export function pageWorkerCount(nav = globalThis.navigator) {
+  if (!nav || isLowMemoryDevice(nav) || /Android|Mobi|iPhone|iPad|iPod/i.test(String(nav.userAgent || ''))) return 0;
+  if (!(nav.deviceMemory >= 8) || !(nav.hardwareConcurrency >= 8)) return 0;
+  return Math.min(3, Math.floor(nav.hardwareConcurrency / 4));
+}
+
 export function isLowMemoryDevice(nav = globalThis.navigator) {
   if (!nav) return false;
   if (nav.deviceMemory && nav.deviceMemory <= 4) return true; // Chrome, Edge, Android; rounded to 0.25 .. 8
