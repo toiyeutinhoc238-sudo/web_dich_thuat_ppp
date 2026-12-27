@@ -18,6 +18,7 @@
  */
 
 import { isRunawayTranslation } from './translation-checks.mjs';
+import { areaOf, common, joinOverlapping, keepsPlace, lineSlots, outsideOf, rectOfLayout } from './text-placement.mjs';
 
 let PDFDocument, rgb, PDFHexString, PDFName, beginText, endText, setFontAndSize, setTextMatrix, showText, pushGraphicsState, popGraphicsState, setFillingColor, concatTransformationMatrix, rectangle, clip, endPath;
 let fontkit;
@@ -740,9 +741,16 @@ function hyphenateToken(tok, room, fontSize) {
 
 /** Wrap inline-styled word tokens cleanly inside `maxWidth` at `fontSize`, preserving per-word font metrics. */
 function wrapStyledParagraphsToWidth(styledParagraphs, baseFont, fontSize, maxWidth, firstLineIndent = 0) {
-  const safeMax = Math.max(fontSize * 2, maxWidth);
   const spaceW = baseFont.widthOfTextAtSize(' ', fontSize);
   const lines = [];
+  // one width for every line, or { at(line), full } where lines go around something else on the page
+  const widthAt = typeof maxWidth === 'number' ? () => maxWidth : maxWidth.at;
+  const full = typeof maxWidth === 'number' ? maxWidth : maxWidth.full;
+  const lineMax = () => Math.max(fontSize * 2, widthAt(lines.length));
+  // a word that does not fit the narrow room beside something else starts lower down (lines past the last slot are full)
+  const skipNarrow = (need) => {
+    while (lineMax() < Math.min(need, full) - 0.01) lines.push({ words: [], indented: false, isParaEnd: false });
+  };
 
   for (let pi = 0; pi < styledParagraphs.length; pi++) {
     const words = styledParagraphs[pi];
@@ -753,14 +761,24 @@ function wrapStyledParagraphsToWidth(styledParagraphs, baseFont, fontSize, maxWi
     let hyphRun = 0; // consecutive lines already ending in a hyphen (at most two)
 
     for (const tok of words) {
-      const avail = isFirst ? Math.max(fontSize * 2, safeMax - firstLineIndent) : safeMax;
       const wWidth = tok.font.widthOfTextAtSize(tok.text, fontSize);
+      if (!current.length) skipNarrow(wWidth + (isFirst ? firstLineIndent : 0));
+      let safeMax = lineMax();
+      let avail = isFirst ? Math.max(fontSize * 2, safeMax - firstLineIndent) : safeMax;
       if (wWidth > avail) {
         if (current.length) {
           lines.push({ words: current, indented: isFirst, isParaEnd: false });
           isFirst = false;
           current = [];
           currentW = 0;
+          skipNarrow(wWidth);
+          safeMax = lineMax();
+          avail = safeMax;
+          if (wWidth <= avail) {
+            current = [tok];
+            currentW = wWidth;
+            continue;
+          }
         }
         const parts = breakLongToken(tok.text, (t) => tok.font.widthOfTextAtSize(t, fontSize), safeMax);
         for (let k = 0; k < parts.length - 1; k++) lines.push({ words: [{ text: parts[k], font: tok.font }], indented: false, isParaEnd: false });
@@ -812,6 +830,7 @@ function wrapStyledParagraphsToWidth(styledParagraphs, baseFont, fontSize, maxWi
         current = [...carry, tok];
         currentW = 0;
         current.forEach((w, k) => { currentW += w.font.widthOfTextAtSize(w.text, fontSize) + (k && !w.glue ? spaceW : 0); });
+        skipNarrow(currentW);
       }
     }
     if (current.length) {
@@ -825,30 +844,33 @@ function wrapStyledParagraphsToWidth(styledParagraphs, baseFont, fontSize, maxWi
 /**
  * Binary-search the largest clean font size & line-height ratio so styled wrapped text fits strictly inside (boxW, maxH).
  */
-function fitStyledTextInBox(styledParagraphs, baseFont, boxW, maxH, idealSize, minSize, firstLineIndent = 0, preferredLh = 0) {
+function fitStyledTextInBox(styledParagraphs, baseFont, boxW, maxH, idealSize, minSize, firstLineIndent = 0, preferredLh = 0, slotsAt = null) {
+  // slotsAt(size, step): the places left for the lines where something else reaches into the box (text-placement.mjs)
   const measure = (size, lhRatio) => {
+    const step = size * lhRatio;
+    const slots = slotsAt ? slotsAt(size, step) : null;
     const wrapped = wrapStyledParagraphsToWidth(
       styledParagraphs,
       baseFont,
       size,
-      boxW,
+      slots ? { at: (i) => (slots[i] ? slots[i].w : boxW), full: boxW } : boxW,
       firstLineIndent > 0 ? Math.min(firstLineIndent, boxW * 0.12) : 0
     );
-    const step = size * lhRatio;
     const totalH = wrapped.length > 0 ? (wrapped.length - 1) * step + size * 1.05 : 0;
-    return { wrapped, step, totalH };
+    const fits = slots ? wrapped.length <= slots.length : totalH <= maxH + 0.5;
+    return { wrapped, step, totalH, slots, fits };
   };
 
   // the original's own line pitch first (same rhythm as the source page), then the compact fallbacks
   if (preferredLh >= 1.12) {
     const pref = measure(idealSize, Math.min(2.2, preferredLh));
-    if (pref.totalH <= maxH + 0.5) return { fontSize: idealSize, lhRatio: Math.min(2.2, preferredLh), ...pref };
+    if (pref.fits) return { fontSize: idealSize, lhRatio: Math.min(2.2, preferredLh), ...pref };
   }
   const ideal = measure(idealSize, 1.2);
-  if (ideal.totalH <= maxH + 0.5) return { fontSize: idealSize, lhRatio: 1.2, ...ideal };
+  if (ideal.fits) return { fontSize: idealSize, lhRatio: 1.2, ...ideal };
 
   const tightIdeal = measure(idealSize, 1.12);
-  if (tightIdeal.totalH <= maxH + 0.5) return { fontSize: idealSize, lhRatio: 1.12, ...tightIdeal };
+  if (tightIdeal.fits) return { fontSize: idealSize, lhRatio: 1.12, ...tightIdeal };
 
   let lo = minSize;
   let hi = idealSize;
@@ -857,7 +879,7 @@ function fitStyledTextInBox(styledParagraphs, baseFont, boxW, maxH, idealSize, m
     const mid = (lo + hi) / 2;
     const lh = mid >= idealSize * 0.85 ? 1.14 : 1.09;
     const res = measure(mid, lh);
-    if (res.totalH <= maxH + 0.5) {
+    if (res.fits) {
       best = { fontSize: mid, lhRatio: lh, ...res };
       lo = mid;
     } else {
@@ -866,9 +888,15 @@ function fitStyledTextInBox(styledParagraphs, baseFont, boxW, maxH, idealSize, m
   }
   if (best) return best;
 
+  // still too long: smaller type keeps every word without running over what is printed below
   const floorSize = Math.max(4.8, minSize * 0.72);
-  const resFloor = measure(floorSize, 1.05);
-  return { fontSize: floorSize, lhRatio: 1.05, ...resFloor };
+  for (const [size, lh] of [[floorSize, 1.05], [4.2, 1.02], [3.5, 1], [2.8, 1]]) {
+    const res = measure(size, lh);
+    if (res.fits) return { fontSize: size, lhRatio: lh, ...res };
+  }
+  // no room at all beside what is there: the whole box, as if nothing else reached into it
+  if (slotsAt) return fitStyledTextInBox(styledParagraphs, baseFont, boxW, maxH, idealSize, minSize, firstLineIndent, preferredLh);
+  return { fontSize: floorSize, lhRatio: 1.05, ...measure(floorSize, 1.05) };
 }
 
 /**
@@ -1011,13 +1039,15 @@ async function redactSourceTextWithMuPdf(pdfBytes, blocksByPage, protectedByPage
       ry1 = Math.min(bounds[3], ry1);
       if (rx1 <= rx0 + 1 || ry1 <= ry0 + 1) continue;
 
-      // Shrink edge slightly if it barely grazes a protected figure/equation/table rect
+      // Shrink an edge where a protected figure/equation/table comes in across it. One that lies inside the box, or only
+      // touches its side, must not trim it: everything beyond it would keep the source text (it is painted back instead).
       for (const pr of protectedRects) {
         if (!rectsOverlap([rx0, ry0, rx1, ry1], pr)) continue;
+        if (Math.min(rx1, pr[2]) - Math.max(rx0, pr[0]) < 0.3 * Math.min(rx1 - rx0, pr[2] - pr[0])) continue;
         // Trim bottom if protected rect starts below our center
         const myMidY = (ry0 + ry1) * 0.5;
-        if (pr[1] > myMidY && pr[1] < ry1) ry1 = Math.max(ry0 + 2, pr[1] - 0.5);
-        else if (pr[3] < myMidY && pr[3] > ry0) ry0 = Math.min(ry1 - 2, pr[3] + 0.5);
+        if (pr[1] > myMidY && pr[1] < ry1 && pr[3] >= ry1 - 1) ry1 = Math.max(ry0 + 2, pr[1] - 0.5);
+        else if (pr[3] < myMidY && pr[3] > ry0 && pr[1] <= ry0 + 1) ry0 = Math.min(ry1 - 2, pr[3] + 0.5);
       }
       if (rx1 <= rx0 + 1 || ry1 <= ry0 + 1) continue;
 
@@ -1036,6 +1066,139 @@ async function redactSourceTextWithMuPdf(pdfBytes, blocksByPage, protectedByPage
   return new Uint8Array(outBuf.asUint8Array());
 }
 
+const INK_SCALE = 0.75; // 54 dpi is enough to tell printed strokes from empty ground
+
+/** Where a page picture carries strokes (pixels far from the ground around them), and the ground's colour in a rectangle. */
+function inkOfPicture(mupdf, page, toFrame) {
+  const pix = page.toPixmap(mupdf.Matrix.scale(INK_SCALE, INK_SCALE), mupdf.ColorSpace.DeviceRGB, false, true);
+  const W = pix.getWidth();
+  const H = pix.getHeight();
+  const stride = pix.getStride();
+  const rgbPixels = pix.getPixels().slice(); // a copy: the view lives in the WASM memory
+  pix.destroy?.();
+  const lum = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0, o = y * stride; x < W; x++, o += 3) lum[y * W + x] = (rgbPixels[o] * 3 + rgbPixels[o + 1] * 6 + rgbPixels[o + 2]) / 10;
+  }
+  // the ground is the commonest shade of each 32 px tile (a coloured panel is ground, the letters on it are not)
+  const strokes = new Uint8Array(W * H);
+  const counts = new Uint32Array(64);
+  for (let ty = 0; ty < H; ty += 32) {
+    for (let tx = 0; tx < W; tx += 32) {
+      const x1 = Math.min(W, tx + 32);
+      const y1 = Math.min(H, ty + 32);
+      counts.fill(0);
+      for (let y = ty; y < y1; y++) for (let x = tx; x < x1; x++) counts[lum[y * W + x] >> 2]++;
+      let ground = 0;
+      for (let k = 1; k < 64; k++) if (counts[k] > counts[ground]) ground = k;
+      // heavy type can outweigh the paper in a tile: a dark shade is the ground only where light pixels are rare
+      if (ground < 16) {
+        let light = 0;
+        let lightest = 48;
+        for (let k = 48; k < 64; k++) {
+          light += counts[k];
+          if (counts[k] > counts[lightest]) lightest = k;
+        }
+        if (light * 3 > (x1 - tx) * (y1 - ty)) ground = lightest;
+      }
+      for (let y = ty; y < y1; y++) for (let x = tx; x < x1; x++) if (Math.abs(lum[y * W + x] - (ground * 4 + 2)) > 55) strokes[y * W + x] = 1;
+    }
+  }
+  const pixelsOf = (r) => {
+    const [a, b] = [toFrame(r.u0, r.v0), toFrame(r.u1, r.v1)];
+    return [
+      Math.max(0, Math.floor(Math.min(a[0], b[0]) * INK_SCALE)), Math.max(0, Math.floor(Math.min(a[1], b[1]) * INK_SCALE)),
+      Math.min(W, Math.ceil(Math.max(a[0], b[0]) * INK_SCALE)), Math.min(H, Math.ceil(Math.max(a[1], b[1]) * INK_SCALE))
+    ];
+  };
+  return {
+    /** share of the rectangle (fractions of the upright page) that is stroke */
+    inkIn(r) {
+      const [x0, y0, x1, y1] = pixelsOf(r);
+      let n = 0;
+      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) n += strokes[y * W + x];
+      return n / Math.max(1, (x1 - x0) * (y1 - y0));
+    },
+    /** the ground colour in the rectangle, each channel 0..1 */
+    groundIn(r) {
+      const [x0, y0, x1, y1] = pixelsOf(r);
+      const hist = [new Uint32Array(256), new Uint32Array(256), new Uint32Array(256)];
+      let n = 0;
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+          if (strokes[y * W + x]) continue;
+          const o = y * stride + x * 3;
+          hist[0][rgbPixels[o]]++; hist[1][rgbPixels[o + 1]]++; hist[2][rgbPixels[o + 2]]++;
+          n++;
+        }
+      }
+      return hist.map((h) => {
+        let seen = 0;
+        for (let v = 0; v < 256; v++) { seen += h[v]; if (seen * 2 >= n && n) return v / 255; }
+        return 1;
+      });
+    }
+  };
+}
+
+/**
+ * What is left on the pages once the source text is removed: the lines of text that stay (authors, references, page
+ * furniture, formulas) and, where a picture covers most of the page (a scan, a full-page design), where it has strokes.
+ * Rectangles are fractions of the upright view. A page that cannot be read gets no entry.
+ */
+async function readWhatStays(bytes, pageNums, extraViewRotationOf) {
+  const mupdf = await getMuPdf();
+  const doc = mupdf.Document.openDocument(toBytes(bytes), 'application/pdf');
+  const pages = new Map();
+  for (const pNum of pageNums) {
+    try {
+      const page = doc.loadPage(pNum - 1);
+      const [bx0, by0, bx1, by1] = page.getBounds();
+      const pw = bx1 - bx0;
+      const ph = by1 - by0;
+      const extra = extraViewRotationOf(pNum);
+      // page frame <-> upright view (the same turns as the redaction rectangles)
+      const toView = (mx, my) => {
+        const u = (mx - bx0) / pw;
+        const v = (my - by0) / ph;
+        return extra === 90 ? [1 - v, u] : extra === 270 ? [v, 1 - u] : extra === 180 ? [1 - u, 1 - v] : [u, v];
+      };
+      const toFrame = (u, v) => (extra === 90 ? [v * pw, (1 - u) * ph] : extra === 270 ? [(1 - v) * pw, u * ph] : extra === 180 ? [(1 - u) * pw, (1 - v) * ph] : [u * pw, v * ph]);
+      const text = page.toStructuredText('preserve-whitespace,preserve-images');
+      const found = JSON.parse(text.asJSON());
+      // the direction of each line, in the order the JSON lists them
+      const dirs = [];
+      text.walk({ beginLine: (bbox, wmode, dir) => dirs.push(dir) });
+      let n = 0;
+      const lines = [];
+      let backdrop = false;
+      for (const blk of found.blocks || []) {
+        if (blk.type === 'image') {
+          if (blk.bbox.w * blk.bbox.h >= 0.5 * pw * ph) backdrop = true;
+          continue;
+        }
+        for (const ln of blk.lines || []) {
+          const dir = dirs[n++];
+          // a slanted line (a watermark across the page) has no place of its own: the original prints text over it too
+          if (!(ln.text || '').trim() || (dir && Math.abs(dir[0]) > 0.2 && Math.abs(dir[1]) > 0.2)) continue;
+          const b = ln.bbox;
+          const size = ln.font?.size;
+          // a font can claim boxes many lines tall (Cambria Math): the line is where its baseline says
+          const r = size && !ln.wmode && b.w > b.h * 0.8 && Number.isFinite(ln.y) ? { x: b.x, y: ln.y - size * 0.75, w: b.w, h: size } : b;
+          const [p, q] = [toView(r.x, r.y), toView(r.x + r.w, r.y + r.h)];
+          lines.push({ u0: Math.min(p[0], q[0]), v0: Math.min(p[1], q[1]), u1: Math.max(p[0], q[0]), v1: Math.max(p[1], q[1]) });
+        }
+      }
+      pages.set(pNum, { lines, picture: backdrop ? inkOfPicture(mupdf, page, toFrame) : null });
+      page.destroy?.();
+    } catch (err) {
+      console.warn('[pdf-inplace] page could not be checked:', pNum, err?.message || err);
+    }
+  }
+  doc.destroy?.();
+  return pages;
+}
+
 /**
  * Generate a true in-place vector translated PDF (or bilingual side-by-side Dual PDF).
  *
@@ -1047,15 +1210,16 @@ async function redactSourceTextWithMuPdf(pdfBytes, blocksByPage, protectedByPage
  * @returns {Promise<{ bytes: Uint8Array, filename: string, pageCount: number, blocksPlaced: number, usedMuPdf: boolean }>}
  */
 /** Fits the paragraphs at exactly `size` (source line pitch first, then tighter ones); null when they do not fit `maxH`. */
-function fitAtSize(styledParagraphs, baseFont, boxW, maxH, size, firstLineIndent, preferredLh) {
+function fitAtSize(styledParagraphs, baseFont, boxW, maxH, size, firstLineIndent, preferredLh, slotsAt = null) {
   const ladder = [];
   if (preferredLh >= 1.12) ladder.push(Math.min(2.2, preferredLh));
   ladder.push(1.2, 1.14, 1.09);
   for (const lh of ladder) {
-    const wrapped = wrapStyledParagraphsToWidth(styledParagraphs, baseFont, size, boxW, firstLineIndent > 0 ? Math.min(firstLineIndent, boxW * 0.12) : 0);
     const step = size * lh;
+    const slots = slotsAt ? slotsAt(size, step) : null;
+    const wrapped = wrapStyledParagraphsToWidth(styledParagraphs, baseFont, size, slots ? { at: (i) => (slots[i] ? slots[i].w : boxW), full: boxW } : boxW, firstLineIndent > 0 ? Math.min(firstLineIndent, boxW * 0.12) : 0);
     const totalH = wrapped.length > 0 ? (wrapped.length - 1) * step + size * 1.05 : 0;
-    if (totalH <= maxH + 0.5) return { fontSize: size, lhRatio: lh, wrapped, step, totalH };
+    if (slots ? wrapped.length <= slots.length : totalH <= maxH + 0.5) return { fontSize: size, lhRatio: lh, wrapped, step, totalH, slots };
   }
   return null;
 }
@@ -1084,7 +1248,7 @@ function unifyBodyFontSizes(plans) {
     if (target < ideal * 0.8) continue; // the page is simply crowded: keep the individual fits
     for (const p of list) {
       if (p.fitted.fontSize <= target + 0.05) continue;
-      const again = fitAtSize(p.styledParagraphs, p.font, p.w, p.allowedH, target, p.indentPx, p.idealSize === p.srcSize ? p.srcLh : 0);
+      const again = fitAtSize(p.styledParagraphs, p.font, p.w, p.allowedH, target, p.indentPx, p.idealSize === p.srcSize ? p.srcLh : 0, p.slotsAt);
       if (again) p.fitted = again;
     }
   }
@@ -1308,7 +1472,7 @@ async function generateInPlaceTranslatedPdf(originalPdfBytes, doc, options = {})
   let blocksPlaced = 0;
 
   // Layout of one block (box, size, wrapping) without drawing, so that body text sizes can be unified over the whole document first
-  const planBlock = (blk, geo) => {
+  const planBlock = (blk, geo, index) => {
     const { box, pageW, pageH, allPageBlocks, pNum } = geo;
     const l = blk.pdfLayout;
       const rawText = cleanTextForVectorPdf(blk);
@@ -1374,7 +1538,7 @@ async function generateInPlaceTranslatedPdf(originalPdfBytes, doc, options = {})
         }
       }
       const slackPts = Math.max(0, Math.min(18, ((nearestBelowYPct - blkBottomPct) / 100) * pageH - 2.5));
-      const allowedH = rawH + slackPts;
+      let allowedH = rawH + slackPts;
 
       const inMultiCol = (l.colCount || 1) >= 2 && l.colIndex >= 0;
       let idealSize = inMultiCol ? 9.6 : 10.6;
@@ -1412,13 +1576,42 @@ async function generateInPlaceTranslatedPdf(originalPdfBytes, doc, options = {})
           : 'left';
       const indentPx = blk.type === 'paragraph' && l.hasIndent ? Math.min(18, w * 0.08) : 0;
 
-      let fitted = fitStyledTextInBox(styledParagraphs, font, w, allowedH, idealSize, minSize, indentPx, idealSize === srcSize ? srcLh : 0);
+      // a scanned page shows its printed words in the picture: the box is painted over with the ground colour first, and the
+      // translation reaches beyond the box only where the page is blank
+      const own = rectOfLayout(l, pageW, pageH);
+      const left = x - box.x;
+      let cover = null;
+      if (geo.picture) {
+        const at = (r) => ({ u0: r.x0 / pageW, v0: r.y0 / pageH, u1: r.x1 / pageW, v1: r.y1 / pageH });
+        const blank = (r) => areaOf(r) < 1 || geo.picture.inkIn(at(r)) <= 0.01;
+        if (allowedH > rawH && !blank({ x0: left, y0: own.y1, x1: left + w, y1: own.y0 + allowedH })) allowedH = rawH;
+        if (left + w > own.x1 + 1 && !blank({ x0: own.x1, y0: own.y0, x1: left + w, y1: own.y1 })) w = Math.max(20, own.x1 - left);
+        if (geo.picture.inkIn(at(own)) > 0.008) {
+          const pad = Math.max(1, 0.15 * (srcSize || idealSize));
+          cover = { area: { x0: own.x0 - pad, y0: own.y0 - pad * 0.6, x1: own.x1 + pad, y1: own.y1 + pad }, ground: geo.picture.groundIn(at(own)) };
+        }
+      }
+
+      // the lines go around what else is on the page: text that stays, formulas, tables, pictures beside the box, and the
+      // paragraphs that keep their place where two boxes reach into each other
+      const room = { x0: left, y0: own.y0, x1: left + w, y1: own.y0 + allowedH };
+      const obstacles = [...geo.kept, ...geo.pictures.filter((f) => areaOf(common(own, f)) < areaOf(own) * 0.3)];
+      geo.items.forEach((other, k) => {
+        if (k === index) return;
+        if (keepsPlace(other, own, k, index)) obstacles.push(other);
+        else obstacles.push(...outsideOf(other, own));
+      });
+      const near = obstacles.filter((o) => areaOf(common(o, room)) > 0);
+      const slotsAt = near.length ? (size, step) => lineSlots(room, size, step, near) : null;
+
+      const fit = () => fitStyledTextInBox(styledParagraphs, font, w, allowedH, idealSize, minSize, indentPx, idealSize === srcSize ? srcLh : 0, slotsAt);
+      let fitted = fit();
     if (['paragraph', 'bullet', 'note-line'].includes(blk.type) && align !== 'center') {
       styledParagraphs.hyphenate = true;
       // wrap again now that hyphenation is allowed (the first fit above ran without it)
-      fitted = fitStyledTextInBox(styledParagraphs, font, w, allowedH, idealSize, minSize, indentPx, idealSize === srcSize ? srcLh : 0);
+      fitted = fit();
     }
-    return { blk, l, x, w, yTop, rawH, allowedH, idealSize, minSize, srcSize, srcLh, align, indentPx, font, styledParagraphs, fitted, inMultiCol };
+    return { blk, l, x, w, yTop, rawH, allowedH, idealSize, minSize, srcSize, srcLh, align, indentPx, font, styledParagraphs, fitted, inMultiCol, own, cover, slotsAt };
   };
   // Normalize rotated / Landscape pages (/Rotate 90, 180, 270) so visual pdf.js coordinates (xPct, yPct, wPct, hPct)
   // map 1:1 upright onto the rotated page instead of drawing sideways or out-of-bounds.
@@ -1457,10 +1650,22 @@ async function generateInPlaceTranslatedPdf(originalPdfBytes, doc, options = {})
 
   // Removing a paragraph's glyphs also removes any glyph whose font box reaches into it, and Cambria Math (the equations Word
   // writes) has boxes many lines tall: the equations above and below vanished. Each equation area is painted again from the
-  // untouched original page (vector content, clipped to the area).
+  // untouched original page (vector content, clipped to the area). The same goes for whatever stays as printed inside a
+  // translated box (a formula, the labels of a figure, a note mark), unless the box's own text already holds it.
+  const percent = (l) => rectOfLayout(l, 100, 100);
+  const wordsOf = (b) => (typeof b.source === 'string' ? b.source.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '') : '');
+  const inside = (b, hosts) => {
+    const r = percent(b.pdfLayout);
+    const words = ['figure', 'math', 'table'].includes(b.type) ? '' : wordsOf(b);
+    return hosts.some((h) => {
+      const hr = percent(h.pdfLayout);
+      return areaOf(r) < areaOf(hr) * 0.5 && areaOf(common(r, hr)) >= areaOf(r) * 0.6 && !(words && wordsOf(h).includes(words));
+    });
+  };
   const equationAreas = [];
   for (let i = 0; usedMuPdf && i < pages.length; i++) {
-    const list = (protectedByPage.get(i + 1) || []).filter((b) => b.isMathImage);
+    const hosts = blocksByPage.get(i + 1) || [];
+    const list = (protectedByPage.get(i + 1) || []).filter((b) => b.isMathImage || inside(b, hosts));
     if (list.length && redactByPage.has(i + 1)) equationAreas.push({ index: i, list });
   }
   if (equationAreas.length) {
@@ -1497,6 +1702,24 @@ async function generateInPlaceTranslatedPdf(originalPdfBytes, doc, options = {})
   }
 
   const ocrPages = new Set(blocks.filter((b) => b.ocrRecovered && b.pdfLayout?.page).map((b) => Number(b.pdfLayout.page)));
+  // the pages as they stand after the redaction: what still shows there must not be written over
+  const written = [...new Set([...blocksByPage.keys(), ...tablesByPage.keys()])].filter((p) => p >= 1 && p <= pages.length && !ocrPages.has(p)).sort((a, b) => a - b);
+  let stays = new Map();
+  if (usedMuPdf && written.length) {
+    try {
+      stays = await readWhatStays(workingBytes, written, extraViewRotation);
+    } catch (err) {
+      console.warn('[pdf-inplace] the redacted pages could not be checked:', err?.message || err);
+    }
+  }
+  const repainted = new Map(equationAreas.map((a) => [a.index + 1, a.list]));
+  // text printed twice is written once; paragraphs lying on each other are written one after the other
+  const itemsByPage = new Map();
+  for (const [p, list] of blocksByPage) {
+    if (!pages[p - 1]) continue;
+    const vg = getVisualPageGeo(pages[p - 1], extraViewRotation(p));
+    itemsByPage.set(p, joinOverlapping(list, vg.pageW, vg.pageH, cleanTextForVectorPdf));
+  }
   const plans = new Map();
   const hyphenator = options.hyphenate === false ? null : await makeHyphenator(doc?.targetLang);
   activeHyphenator = hyphenator; // planning below is synchronous, so no other export can swap it halfway
@@ -1504,12 +1727,23 @@ async function generateInPlaceTranslatedPdf(originalPdfBytes, doc, options = {})
   for (let pi = 0; pi < pages.length; pi++) {
     onProgress(0.45 + 0.3 * (pi / pages.length), 'layout');
     const pg = pages[pi];
-    const vgeo = getVisualPageGeo(pg, extraViewRotation(pi + 1));
-    const geo = { box: vgeo.box, pageW: vgeo.pageW, pageH: vgeo.pageH, allPageBlocks: allBoxesByPage.get(pi + 1) || [], pNum: pi + 1 };
-    for (const b of blocksByPage.get(pi + 1) || []) {
-      const p = planBlock(b, geo);
+    const pNum = pi + 1;
+    const vgeo = getVisualPageGeo(pg, extraViewRotation(pNum));
+    const { pageW, pageH } = vgeo;
+    const items = itemsByPage.get(pNum) || [];
+    const stay = stays.get(pNum);
+    const rect = (b) => rectOfLayout(b.pdfLayout, pageW, pageH);
+    // what stays on the page or is painted there besides the translated paragraphs
+    const kept = [
+      ...(stay?.lines || []).map((r) => ({ x0: r.u0 * pageW, y0: r.v0 * pageH, x1: r.u1 * pageW, y1: r.v1 * pageH })),
+      ...[...(repainted.get(pNum) || []), ...(tablesByPage.get(pNum) || []), ...(figuresByPage.get(pNum) || [])].map(rect)
+    ];
+    const pictures = (protectedByPage.get(pNum) || []).filter((b) => b.type === 'figure' || b.type === 'math').map(rect);
+    const geo = { box: vgeo.box, pageW, pageH, allPageBlocks: allBoxesByPage.get(pNum) || [], pNum, kept, pictures, items: items.map(rect), picture: stay?.picture || null };
+    items.forEach((b, k) => {
+      const p = planBlock(b, geo, k);
       if (p) plans.set(b, p);
-    }
+    });
   }
   unifyBodyFontSizes(plans);
   } finally {
@@ -1519,7 +1753,7 @@ async function generateInPlaceTranslatedPdf(originalPdfBytes, doc, options = {})
   for (let i = 0; i < pages.length; i++) {
     onProgress(0.75 + 0.1 * (i / pages.length), 'draw');
     const pNum = i + 1;
-    const pBlocks = blocksByPage.get(pNum) || [];
+    const pBlocks = itemsByPage.get(pNum) || [];
     const pTables = tablesByPage.get(pNum) || [];
     const pFigures = figuresByPage.get(pNum) || [];
     if (pBlocks.length === 0 && pTables.length === 0 && pFigures.length === 0) continue;
@@ -1529,13 +1763,33 @@ async function generateInPlaceTranslatedPdf(originalPdfBytes, doc, options = {})
     const box = vgeo.box;
     const pageW = vgeo.pageW;
     const pageH = vgeo.pageH;
-    const allPageBlocks = allBoxesByPage.get(pNum) || [];
 
     if (vgeo.ctm) {
       page.pushOperators(pushGraphicsState(), concatTransformationMatrix(...vgeo.ctm));
     }
     // a page read by OCR has no positions to write over: its translation goes on clean paper (the scan is put back in front below)
     if (ocrPages.has(pNum)) page.drawRectangle({ x: box.x, y: box.y, width: pageW, height: pageH, color: rgb(1, 1, 1) });
+
+    // all the paint that goes under the text is laid first, so that no box covers a neighbour's words
+    const paint = (r, ground) => page.drawRectangle({ x: box.x + r.x0, y: box.y + pageH - r.y1, width: r.x1 - r.x0, height: r.y1 - r.y0, color: rgb(...ground) });
+    const picture = stays.get(pNum)?.picture;
+    const formulas = (repainted.get(pNum) || []).map((b) => rectOfLayout(b.pdfLayout, pageW, pageH));
+    const paintAround = (area, ground) => formulas.reduce((parts, f) => parts.flatMap((part) => outsideOf(part, f)), [area]).forEach((part) => paint(part, ground));
+    const coveredTables = new Set();
+    for (const blk of pBlocks) {
+      const plan = plans.get(blk);
+      if (!plan) continue;
+      // Fallback white mask ONLY if MuPDF redaction wasn't used
+      if (!usedMuPdf) paint({ x0: plan.x - box.x - 1, y0: plan.own.y0 - 1, x1: plan.x - box.x + plan.w + 1, y1: plan.own.y0 + plan.rawH + 1 }, [1, 1, 1]);
+      if (plan.cover) paintAround(plan.cover.area, plan.cover.ground);
+    }
+    for (const tBlk of picture ? pTables : []) {
+      const r = rectOfLayout(tBlk.pdfLayout, pageW, pageH);
+      const at = { u0: r.x0 / pageW, v0: r.y0 / pageH, u1: r.x1 / pageW, v1: r.y1 / pageH };
+      if (picture.inkIn(at) <= 0.008) continue;
+      paintAround(r, picture.groundIn(at));
+      coveredTables.add(tBlk);
+    }
 
     // 2a. Stamp translated diagrams / charts / shaded table-images right over their exact original figure coordinates
     for (const fBlk of pFigures) {
@@ -1567,7 +1821,7 @@ async function generateInPlaceTranslatedPdf(originalPdfBytes, doc, options = {})
         fontRegular,
         fontBold,
         faces,
-        drawFallbackGrid: !usedMuPdf
+        drawFallbackGrid: !usedMuPdf || coveredTables.has(tBlk)
       });
       blocksPlaced++;
     }
@@ -1575,20 +1829,13 @@ async function generateInPlaceTranslatedPdf(originalPdfBytes, doc, options = {})
     for (const blk of pBlocks) {
       const plan = plans.get(blk);
       if (!plan) continue;
-      const { l, x, w, yTop, rawH, align, indentPx, font, fitted } = plan;
-      // Fallback white mask ONLY if MuPDF redaction wasn't used
-      if (!usedMuPdf) {
-        page.drawRectangle({
-          x: x - 1,
-          y: yTop - rawH - 1,
-          width: w + 2,
-          height: rawH + 2,
-          color: rgb(1, 1, 1)
-        });
-      }
+      const { x, w, yTop, align, indentPx, font, fitted, cover } = plan;
 
-      const color =
-        blk.type === 'title' || blk.type === 'heading'
+      // light text where the ground under it is dark
+      const dark = cover && cover.ground[0] * 0.3 + cover.ground[1] * 0.6 + cover.ground[2] * 0.1 < 0.45;
+      const color = dark
+        ? rgb(0.96, 0.96, 0.96)
+        : blk.type === 'title' || blk.type === 'heading'
           ? rgb(0.06, 0.09, 0.16)
           : blk.type === 'affiliation' || blk.type === 'copyright'
             ? rgb(0.22, 0.27, 0.35)
@@ -1597,12 +1844,13 @@ async function generateInPlaceTranslatedPdf(originalPdfBytes, doc, options = {})
       // Baseline starts cleanly inside the top of the original bounding box
       const ascenderOffset = fitted.fontSize * 0.86;
       for (let li = 0; li < fitted.wrapped.length; li++) {
-        const baselineY = yTop - ascenderOffset - li * fitted.step;
+        const slot = fitted.slots?.[li]; // where the line goes when something else reaches into the box
+        const baselineY = yTop - ascenderOffset - (slot ? slot.i : li) * fitted.step;
         if (baselineY < box.y + 4) break;
         drawAlignedLine(page, fitted.wrapped[li], {
-          x,
+          x: slot ? box.x + slot.x : x,
           y: baselineY,
-          boxW: w,
+          boxW: slot ? slot.w : w,
           font,
           fontSize: fitted.fontSize,
           color,
