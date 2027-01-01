@@ -1723,7 +1723,7 @@ function mapToSafeFontFamily(realName, styleFamily = '') {
    4. SEMANTIC + VISUAL PAGE EXTRACTION (Publication Mirror)
    ========================================================================== */
 const BULLET_GLYPH_RE = /^[•●▪▫◦‣⁃■□▸▹►◆◇➢➤➔»¾]$/;
-const BULLET_LINE_RE = /^([•●▪▫◦‣⁃■□▸▹►◆◇➢➤➔»¾]\s*|[-–—*]\s+|[-–—](?=[A-ZÀ-Ỹ][a-zà-ỹ])|\([a-z0-9]+\)\s+)/;
+const BULLET_LINE_RE = /^([•●▪▫◦‣⁃■□▸▹►◆◇➢➤➔»¾]\s*|[-–—*]\s+|[-–—](?=[A-ZÀ-Ỹ][a-zà-ỹ])|\([a-z0-9]+\)\s+|\u00B7\s+(?=[A-Z]))/;
 const NUMBERED_STEP_RE = /^\d{1,2}\.\s+[A-ZÀ-Ỹ]/;
 // "a) …", "(b) …", "iv) …", "2) …": the items of a lettered or numbered list
 const LIST_MARK_RE = /^\(?(?:[A-Za-zđĐ]|i{1,3}|iv|vi{1,3}|ix|\d{1,2})\)(?:\s+\S|\p{Lu})/u;
@@ -4246,6 +4246,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
   const copyrightLines = [];
   const journalMastheadLines = [];
   const grouped = [];
+  let pageHang; // how far the lines under an entry hang on this page, once one was seen
   let inReferences = Boolean(initialInRefs);
 
   // "long enough to be a line of running text": by characters for alphabetic scripts, or by width in em (a CJK / Thai line of 24 characters is a full line)
@@ -4582,7 +4583,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         ln.text.length <= 60 &&
         ln.y - prev.bottom <= prev.fontSize * 1.3 &&
         ln.x >= prev.firstLineX - 4;
-      const startsNewIndentedParagraph =
+      const indentedTooFar =
         !prev.isBulletStart &&
         !prevIsNumberedStep &&
         !(prevIsListItem && isHangingStepCont) &&
@@ -4603,6 +4604,46 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         colRightEdge = prev.colIndex < g.length ? g[prev.colIndex] - 6 : pageBodyRight;
       }
       const colSpanW = Math.max(80, colRightEdge - colLeftEdge);
+
+      // A line that had no room left for the next word and does not end a sentence is not the end of anything: the line
+      // under it goes on with it, although it hangs further in (references, list items) or the first line opens a caption.
+      const lastRight = prev.lastLineRight || prev.right;
+      const firstWordW = (Math.min(12, (ln.text.match(/^\S+/) || [''])[0].length) + 1) * (ln.width / Math.max(1, ln.totalChars));
+      const prevWrapped =
+        lastRight + firstWordW >= colRightEdge - prev.fontSize * 0.5 &&
+        lastRight - prevBodyLeft >= colSpanW * 0.6 &&
+        !/[.?!\u2026\u3002\uFF01\uFF1F]["'\u201D\u2019)\]]*$/.test(prev.text);
+      const nearIndent = ln.x - prev.firstLineX <= prev.fontSize * 5;
+      // (not after a number: an entry of a table of contents ends with its page; under a paragraph of several lines only a
+      // comma or a broken word shows that an indented line does not open the next one)
+      let hangsUnder = ln.x > prevBodyLeft + Math.max(8, prev.fontSize * 0.65) && nearIndent &&
+        (prev.lineCount === 1 ? /[\p{L},\-\u2013\u2014]$/u : /[,\-\u2013\u2014]$/).test(prev.text) &&
+        // under "3.2 ..." a short indented line ends the heading, a full one opens the text below it
+        !(prev.lineCount === 1 && /^\d+(?:\.\d+)+/.test(prev.text) && ln.right >= lastRight - prev.fontSize * 1.5);
+      // text set flush right starts further in too: there the lines that end where this one ends start all over the place
+      if (hangsUnder) {
+        const lefts = new Set();
+        for (const o of proseLines) if (Math.abs(o.right - ln.right) <= 2 && Math.abs(o.y - ln.y) < prev.fontSize * 12) lefts.add(Math.round(o.x / 4));
+        if (lefts.size >= 4) hangsUnder = false;
+      }
+      // ("b Department of ..." is the next affiliation, not the rest of the line above)
+      const goesOnInLowerCase = /^\p{Ll}/u.test(ln.text) && !/^\p{Ll}\s+\p{Lu}/u.test(ln.text) && ln.x >= prevBodyLeft - 3 && nearIndent;
+      // once this page has shown how far its list hangs, a full first line may also end in a full stop ("... Behavior." / "Journal ...")
+      const hangsAsBefore =
+        pageHang !== undefined && prev.lineCount === 1 && Math.abs(ln.x - prev.firstLineX - pageHang) <= 3 &&
+        lastRight + firstWordW >= colRightEdge - prev.fontSize * 0.5;
+      const runsOnBelow =
+        !prev.isBold && !ln.isBold &&
+        ((prevWrapped && (hangsUnder || goesOnInLowerCase)) || hangsAsBefore || (prev.hangX !== undefined && Math.abs(ln.x - prev.hangX) <= 3));
+      // and back out at the margin is the next entry of that list
+      const hangSlack = Math.max(8, prev.fontSize * 0.65);
+      const backAtMargin = prev.hangX !== undefined && ln.x < prev.hangX - hangSlack && Math.abs(ln.x - prev.firstLineX) <= hangSlack;
+      const captionRunsOn =
+        prevWrapped &&
+        (FIG_CAPTION_RE.test(prev.text) || TABLE_CAPTION_RE.test(prev.text)) &&
+        !FIG_CAPTION_RE.test(ln.text) && !TABLE_CAPTION_RE.test(ln.text) &&
+        !isNumberedHeadingLine(ln) && !isNumberedHeadingLine(prev);
+      const startsNewIndentedParagraph = indentedTooFar && !runsOnBelow;
       const shortLineSlack = Math.min(Math.max(38, prev.fontSize * 2.8), colSpanW * 0.28);
       const prevEndedParagraphShort =
         !prev.isBold &&
@@ -4694,7 +4735,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         isUrlWrapCont ||
         (prev.isBold === ln.isBold && (prev.isItalic === ln.isItalic || midSentenceCont)) ||
         isRunInBoldLeadIn ||
-        isInlineBoldItalicCont;
+        isInlineBoldItalicCont ||
+        runsOnBelow;
 
       if (
         (isKeywordsCont && prev.zone === ln.zone) ||
@@ -4706,15 +4748,20 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         !prevEndedSemicolonItem &&
         !centredLinesApart &&
         !isMetaBoundary &&
-        (!isNewHeadingOrCaption || isHangingHeadingCont) &&
+        !backAtMargin &&
+        (!isNewHeadingOrCaption || isHangingHeadingCont || captionRunsOn) &&
         !hasHorizRule &&
         prev.zone === ln.zone &&
         similarFont &&
         styleMatches &&
         verticalGap <= prev.fontSize * (midSentenceCont || ocrLayer ? 1.15 : 0.92) &&
         verticalGap >= -prev.fontSize * (ocrLayer ? 0.75 : 0.4) &&
-        sameLeftOrIndent)
+        (sameLeftOrIndent || runsOnBelow))
       ) {
+        if (runsOnBelow && ln.x > prevBodyLeft + Math.max(8, prev.fontSize * 0.65) && !prev.isBulletStart) {
+          prev.hangX = ln.x;
+          pageHang = ln.x - prevBodyLeft;
+        }
         if (isRunInBoldLeadIn || isInlineBoldItalicCont) {
           prev.isBold = false;
           prev.isItalic = false;
@@ -5553,7 +5600,7 @@ function friendlyPdfError(err) {
   throw err;
 }
 
-export const EXTRACT_VERSION = 67;
+export const EXTRACT_VERSION = 68;
 
 /** The PDF with its Cambria Math text maps rebuilt when the text shows the broken-map signature (Word export), otherwise null. */
 async function repairedMathBytes(pdf, arrayBuffer) {

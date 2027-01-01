@@ -861,3 +861,50 @@ test('layout (synthetic paper): copies of the text cut away by their clip are no
   assert.ok(page(1).blkChars < once * 1.2, `the hidden copies were read too (${page(1).blkChars} letters, the text has ${once}): ${all}`);
   for (let i = 0; i < 30; i++) assert.ok(kept(1, `BODYLINE ${i} `), `line ${i} was lost: ${all}`);
 });
+
+/** Sentences that go on below a full line: hanging entries, bullets marked with a middle dot, a caption over two lines. */
+async function buildRunOnLinesPaper() {
+  const { pdf, reg, put } = await newPaper();
+  const p1 = pdf.addPage([W, H]);
+  const RIGHT = 523;
+  // words up to the right margin, closed by a filler word so that no room is left for another one
+  const full = (start, x, end = '') => {
+    let s = start;
+    const width = (t) => reg.widthOfTextAtSize(t, 10);
+    for (const w of ['water', 'soil', 'and', 'plant', 'growth', 'under', 'long', 'term', 'field', 'trials', 'across', 'many', 'regions', 'with', 'care']) {
+      if (x + width(`${s} ${w} zzzzzzzz${end}`) > RIGHT) break;
+      s += ` ${w}`;
+    }
+    s += ' z';
+    while (x + width(`${s}z${end}`) <= RIGHT) s += 'z';
+    return s + end;
+  };
+  let y = 80;
+  const line = (text, x, gap = 12) => { put(p1, text, x, y, 10); y += gap; };
+  for (let i = 0; i < 8; i++) line(full(`Body line ${i} of the text about`, 72, i === 7 ? '.' : ''), 72);
+  y += 14;
+  for (const [n, end] of [[1, ''], [2, ''], [3, '.']]) {
+    line(full(`HEAD${n} Author, A. (2020). A study of`, 72, end), 72);
+    line(`TAIL${n} Green Fields Press.`, 108, 20);
+  }
+  y += 10;
+  line(full('Figure 1. CAPHEAD the layout of the', 72), 72);
+  line('CAPTAIL two switches.', 72, 26);
+  for (const n of [1, 2]) {
+    line(full(`\u00B7   DOTHEAD${n} Testing involves the`, 90), 90);
+    line(`DOTTAIL${n} of the whole system.`, 106);
+  }
+  return Buffer.from(await pdf.save());
+}
+
+test('layout (synthetic paper): a sentence that goes on below a full line stays in one block', { skip: skipAll, timeout: 300000 }, async () => {
+  const { report } = auditPdf(await buildRunOnLinesPaper());
+  const all = JSON.stringify(report.list.map((b) => [b.type, b.source.slice(0, 40)]));
+  const together = (a, b) => report.list.some((x) => x.source.includes(a) && x.source.includes(b));
+  const apart = (a, b) => !together(a, b);
+  for (const n of [1, 2, 3]) assert.ok(together(`HEAD${n} `, `TAIL${n} `), `entry ${n} was split: ${all}`);
+  assert.ok(apart('HEAD1 ', 'HEAD2 ') && apart('HEAD2 ', 'HEAD3 '), `two entries were joined: ${all}`);
+  assert.ok(together('CAPHEAD', 'CAPTAIL'), `the caption was split: ${all}`);
+  for (const n of [1, 2]) assert.ok(together(`DOTHEAD${n} `, `DOTTAIL${n} `), `bullet ${n} was split: ${all}`);
+  assert.ok(apart('DOTHEAD1 ', 'DOTHEAD2 '), `two bullets were joined: ${all}`);
+});
