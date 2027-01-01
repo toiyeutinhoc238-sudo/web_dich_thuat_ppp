@@ -2012,7 +2012,10 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         const size = Math.max(7, Math.hypot(t[0], t[1]));
         return { x: t[4], right: t[4] + (it.width || 0) * viewport.scale, y: t[5], size };
       });
-      const inBox = (p) => p.x >= logoBox.x - 6 && p.x <= logoBox.x + logoBox.w && p.y - p.size * 0.4 >= logoBox.y - 6 && p.y - p.size * 0.4 <= logoBox.y + logoBox.h + 6;
+      const level = (p) => p.y - p.size * 0.4 >= logoBox.y - 6 && p.y - p.size * 0.4 <= logoBox.y + logoBox.h + 6;
+      // a line printed as one piece that starts left of the box: the top of a right-hand column, dropped whole if taken for a logo
+      if (spans.some((p) => level(p) && p.x < logoBox.x - 6 && p.right > logoBox.x + p.size)) return true;
+      const inBox = (p) => p.x >= logoBox.x - 6 && p.x <= logoBox.x + logoBox.w && level(p);
       return spans.some((p) => inBox(p) && spans.some((o) => o.x < logoBox.x - 6 && Math.abs(o.y - p.y) <= 2 && p.x - o.right <= p.size * 2 && p.x - o.right >= -p.size));
     };
     if (logoBox && !cutsALine()) {
@@ -2029,6 +2032,8 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     .sort((a, b) => a - b);
   const junkHeight = Math.min(viewport.scale * 2.6, (typeHeights[Math.floor(typeHeights.length / 2)] || 0) * 0.3);
 
+  // a page with this many upright pieces is read upright (a page printed upside down as a whole has next to none)
+  const uprightPage = (textContent.items || []).filter((it) => it.str && it.str.trim() && window.pdfjsLib.Util.transform(viewport.transform, it.transform)[0] > 0).length >= 10;
   // Extract raw text spans, excluding spans inside embedded raster images/logos and rotated Y-axis chart labels
   const rawItems = [];
   for (const item of textContent.items || []) {
@@ -2037,6 +2042,9 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
     // Skip vertically rotated text (e.g., 90° Y-axis plot labels "Intensity (a. u.)" / margin watermarks):
     // keeping them inside the cropped vector/raster figure prevents them from producing bogus horizontal boxes across plots!
     if (Math.abs(tx[1]) > Math.abs(tx[0]) * 0.45) continue;
+    // mirrored: a hidden layer (some PDFs carry another article's page that way), and its box would lie off the paper.
+    // Text turned half round (quiz answers at the foot of a page) is really printed and is left alone.
+    if (uprightPage && tx[0] < 0 && tx[3] < 0) continue;
     // a real font with a tiny nominal size (some Type3 fonts) still has normal glyph widths
     if (Math.hypot(tx[2], tx[3]) < junkHeight && (item.width || 0) < item.str.length * 2) continue;
     const fontSize = Math.max(7, Math.hypot(tx[0], tx[1]));
@@ -5544,7 +5552,7 @@ function friendlyPdfError(err) {
   throw err;
 }
 
-export const EXTRACT_VERSION = 65;
+export const EXTRACT_VERSION = 66;
 
 /** The PDF with its Cambria Math text maps rebuilt when the text shows the broken-map signature (Word export), otherwise null. */
 async function repairedMathBytes(pdf, arrayBuffer) {

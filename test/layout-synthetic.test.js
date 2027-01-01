@@ -375,7 +375,7 @@ async function buildRiverPaper() {
 }
 
 /** Two tightly set columns (a gap of a little over one letter height): they must still be read one after the other. */
-async function buildTightColumnsPaper() {
+async function buildTightColumnsPaper(byRow = false) {
   const { pdf, reg, put } = await newPaper();
   const p1 = pdf.addPage([W, H]);
   const fit = (text, width) => {
@@ -386,12 +386,11 @@ async function buildTightColumnsPaper() {
     }
     return { t: t.trim(), size: (10 * width) / printed(reg, t.trim(), 10) };
   };
-  for (let i = 0; i < 50; i++) {
-    const l = fit(`LEFT ${sentence(1400 + i, 20).toLowerCase()}`, 236);
-    const r = fit(`RIGHT ${sentence(1500 + i, 20).toLowerCase()}`, 236);
-    put(p1, l.t, 54, 90 + i * 13, l.size);
-    put(p1, r.t, 301, 90 + i * 13, r.size);
-  }
+  const left = (i) => { const l = fit(`LEFT ${sentence(1400 + i, 20).toLowerCase()}`, 236); put(p1, l.t, 54, 90 + i * 13, l.size); };
+  const right = (i) => { const r = fit(`RIGHT ${sentence(1500 + i, 20).toLowerCase()}`, 236); put(p1, r.t, 301, 90 + i * 13, r.size); };
+  const rows = [...Array(50).keys()];
+  if (byRow) rows.forEach((i) => { left(i); right(i); });
+  else { rows.forEach(left); rows.forEach(right); }
   return Buffer.from(await pdf.save());
 }
 
@@ -712,10 +711,23 @@ test('layout (synthetic paper): word spaces lined up by justification do not cut
   assert.ok(!prose.some((t) => /^after\d|^resumes/.test(t)), `a sentence was cut: ${JSON.stringify(prose.map((t) => t.slice(0, 40)))}`);
 });
 
-test('layout (synthetic paper): two tightly set columns are still read one after the other', { skip: skipAll, timeout: 300000 }, async () => {
-  const { report } = auditPdf(await buildTightColumnsPaper());
+/** The report cuts long texts off, so how each block starts and whether every line is still there are checked one by one. */
+const assertTwoColumns = ({ report, kept }) => {
   const texts = report.list.map((b) => b.source);
-  assert.ok(!texts.some((t) => /LEFT/.test(t) && /RIGHT/.test(t)), `the columns were merged: ${JSON.stringify(texts.map((t) => t.slice(0, 60)))}`);
+  const seen = JSON.stringify(texts.map((t) => t.slice(0, 60)));
+  assert.ok(!texts.some((t) => /LEFT/.test(t) && /RIGHT/.test(t)), `the columns were merged: ${seen}`);
+  assert.deepEqual(texts.map((t) => t.slice(0, t.indexOf(' ', t.indexOf('line ') + 5))), ['LEFT line 1400', 'RIGHT line 1500'], seen);
+  for (let i = 0; i < 50; i++) assert.ok(kept(1, `LEFT line ${1400 + i}`) && kept(1, `RIGHT line ${1500 + i}`), `row ${i} lost a line: ${seen}`);
+};
+
+test('layout (synthetic paper): two tightly set columns are still read one after the other', { skip: skipAll, timeout: 300000 }, async () => {
+  assertTwoColumns(auditPdf(await buildTightColumnsPaper()));
+});
+
+// Known limit: in a file that writes the page row by row, pdf.js widens each left line over so tight a gutter, and the
+// engine reads straight across. Kept as a test so the limit stays in view.
+test('layout (synthetic paper): tight columns written row by row are read one after the other', { skip: skipAll, todo: 'pdf.js widens the left line over the gutter', timeout: 300000 }, async () => {
+  assertTwoColumns(auditPdf(await buildTightColumnsPaper(true)));
 });
 
 test('layout (synthetic paper): a scanned page keeps its picture to be read by OCR, a title over a background does not', { skip: skipAll, timeout: 300000 }, async () => {
@@ -780,4 +792,48 @@ test('layout (synthetic paper): two columns under a first-page address column ar
   assert.ok(texts.filter((t) => /LEFTBODY|RIGHTBODY/.test(t)).length <= 6, `the body fell apart into lines: ${all}`);
   // (the report cuts long texts off: an address glued to the end of the abstract no longer starts a block)
   assert.ok(texts.some((t) => t.startsWith('18 Example Road')), `the address joined the abstract: ${all}`);
+});
+
+/** A line whose words no other line repeats. */
+const unlike = (tag, i, n = 6) => `${tag} ${i} ${Array.from({ length: n }, (_, k) => WORDS[(i * i * 7 + k * k * 5 + i * k * 3 + k) % WORDS.length]).join(' ')}`;
+
+/** Page 1 that opens with the end of the article before it, in two columns: each right-hand line is one piece that reaches into the top right corner. */
+async function buildTwoColumnTailPaper() {
+  const { pdf, bold, put, center } = await newPaper();
+  const p1 = pdf.addPage([W, H]);
+  for (let i = 0; i < 5; i++) {
+    put(p1, unlike('LEFTTAIL', i), 56, 40 + i * 12, 10);
+    put(p1, unlike('RIGHTTAIL', 40 + i), 308, 40 + i * 12, 10);
+  }
+  center(p1, 'NEWARTICLE TITLE OF THE ARTICLE THAT STARTS HERE', 150, 16, bold);
+  for (let i = 0; i < 40; i++) {
+    put(p1, unlike('LEFTBODY', 60 + i), 56, 200 + i * 12, 10);
+    put(p1, unlike('RIGHTBODY', 110 + i), 308, 200 + i * 12, 10);
+  }
+  return Buffer.from(await pdf.save());
+}
+
+test('layout (synthetic paper): the right column at the top of page 1 is not taken for a publisher logo', { skip: skipAll, timeout: 300000 }, async () => {
+  const { kept } = auditPdf(await buildTwoColumnTailPaper());
+  const dropped = [0, 1, 2, 3, 4].filter((i) => !kept(1, `RIGHTTAIL ${40 + i}`));
+  assert.deepEqual(dropped, [], 'lines at the top of the right column were dropped');
+});
+
+/** A page that carries, mirrored, the text of some other page (seen in journals set from one file): nobody sees it on the sheet. */
+async function buildMirroredLayerPaper() {
+  const { pdf, bold, put, center } = await newPaper();
+  const p1 = pdf.addPage([W, H]);
+  center(p1, 'MIRRORTITLE A PAPER WITH A HIDDEN LAYER', 60, 15, bold);
+  for (let i = 0; i < 30; i++) put(p1, unlike('BODYLINE', i, 12), 72, 110 + i * 13, 10);
+  p1.pushOperators(pushGraphicsState(), concatTransformationMatrix(-1, 0, 0, 1, W, 0));
+  for (let i = 0; i < 20; i++) put(p1, unlike('GHOSTLINE', 50 + i, 8), 72, 116 + i * 13, 10);
+  p1.pushOperators(popGraphicsState());
+  return Buffer.from(await pdf.save());
+}
+
+test('layout (synthetic paper): mirrored text on an upright page is not read', { skip: skipAll, timeout: 300000 }, async () => {
+  const { report, kept } = auditPdf(await buildMirroredLayerPaper());
+  const all = JSON.stringify(report.list.map((b) => [b.type, b.source.slice(0, 40)]));
+  assert.ok(!report.list.some((b) => b.source.includes('GHOSTLINE')), `the hidden layer became blocks: ${all}`);
+  for (let i = 0; i < 30; i++) assert.ok(kept(1, `BODYLINE ${i} `), `body line ${i} was lost: ${all}`);
 });
