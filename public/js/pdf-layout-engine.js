@@ -3860,7 +3860,23 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
       bottom: yEnd,
       colInfo: { colCount: 2, isTwoCol: true, gutters: [gx], colWidthsPct: [leftPct, 100 - leftPct], maxSingleColW: pageW * 0.8, isSidebarSlice: true, isMarginSidebar: true }
     });
-    if (yEnd < pageH) verticalSlices.push({ y: yEnd + 1, bottom: pageH, colInfo: oneCol });
+    if (yEnd < pageH) {
+      // under it the article may go on in two columns
+      const under = proseLines.filter((l) => l.y >= yEnd - 2 && l.y < pageH * 0.945 && l.text.length > 4);
+      const found = detectPageColumns(under, pageW);
+      const two = found.colCount >= 2 ? found : detectTinyTwoColumn(under, pageW);
+      let cut = yEnd;
+      if (two) {
+        // its right column can start a line or two above the first line that reaches across the margin
+        const right = proseLines.filter((l) => l.x >= two.gutters[0] - 3 && l.y < yEnd).sort((a, b) => b.y - a.y);
+        for (const l of right) {
+          if (cut - l.bottom > (l.bottom - l.y) * 0.8) break;
+          cut = Math.min(cut, l.y);
+        }
+        verticalSlices[verticalSlices.length - 1].bottom = cut - 5;
+      }
+      verticalSlices.push({ y: two ? cut - 4 : yEnd + 1, bottom: pageH, colInfo: two || oneCol });
+    }
   }
 
   // General language-agnostic gutter-shift splitter: if a single tall slice switches column layout midway
@@ -5239,6 +5255,7 @@ function extractPageSemanticMirror(page, textContent, viewport, pageNum, canvas,
         tail.bbox.y >= hb - 6 &&
         tail.bbox.y <= hb + 34 &&
         tail.bbox.x <= h.bbox.x + 60 &&
+        tail.bbox.x >= h.bbox.x - 40 && // not a line of the column beside it
         tail.bbox.x + tail.bbox.w <= h.bbox.x + h.bbox.w + 8 &&
         (!head || hb > head.bbox.y + head.bbox.h)
       ) {
@@ -5527,7 +5544,7 @@ function friendlyPdfError(err) {
   throw err;
 }
 
-export const EXTRACT_VERSION = 64;
+export const EXTRACT_VERSION = 65;
 
 /** The PDF with its Cambria Math text maps rebuilt when the text shows the broken-map signature (Word export), otherwise null. */
 async function repairedMathBytes(pdf, arrayBuffer) {

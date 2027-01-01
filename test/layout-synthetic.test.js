@@ -745,3 +745,39 @@ test('layout (synthetic paper): a title in capitals of the text size is not take
   const { report } = auditPdf(await buildCapsTitlePaper());
   assert.ok(report.list.some((b) => b.source.includes('STRUCTURAL STUDIES ON EXAMPLE COMPOUNDS C, D AND E')), JSON.stringify(report.list.map((b) => b.source.slice(0, 40))));
 });
+
+/** A first page with the authors' e-mails in a narrow left column beside the abstract, and the article in two columns under them. */
+async function buildMarginColumnPaper() {
+  const { pdf, reg, bold, put, center } = await newPaper();
+  const fill = (start, i, width) => {
+    let line = start;
+    for (let k = 0; ; k++) {
+      const next = `${line} ${WORDS[(i * 5 + k * 3) % WORDS.length]}`;
+      if (reg.widthOfTextAtSize(next, 9.5) > width) return line;
+      line = next;
+    }
+  };
+  const p1 = pdf.addPage([W, H]);
+  center(p1, 'MARGINCOLUMN A PAPER WITH ITS ADDRESSES BESIDE THE ABSTRACT', 48, 13, bold);
+  put(p1, 'Alice Example, Bob Sample, Carol Person', 40, 80, 10, bold);
+  for (let i = 0; i < 14; i++) put(p1, i % 2 ? 'Example University' : `${i / 2 + 1} Email: person${i}@uni.org`, 40, 130 + i * 11, 8);
+  put(p1, '18 Example Road, Sampletown', 40, 130 + 14 * 11, 8);
+  put(p1, fill('Abstract: ABSTRACTLINE', 0, 315), 240, 124, 9.5, bold);
+  for (let i = 1; i < 13; i++) put(p1, fill('ABSTRACTLINE', i, 315), 240, 124 + i * 11.5, 9.5);
+  put(p1, 'ABSTRACTLINE ends here.', 240, 124 + 13 * 11.5, 9.5);
+  for (let i = 0; i < 32; i++) {
+    put(p1, fill('LEFTBODY', 20 + i, 222), 40, 320 + i * 12.5, 9.5);
+    put(p1, fill('RIGHTBODY', 70 + i, 222), 305, 320 + i * 12.5, 9.5);
+  }
+  return Buffer.from(await pdf.save());
+}
+
+test('layout (synthetic paper): two columns under a first-page address column are read as paragraphs, and the addresses stay out of the abstract', { skip: skipAll, timeout: 300000 }, async () => {
+  const { report } = auditPdf(await buildMarginColumnPaper());
+  const texts = report.list.filter((b) => b.type !== 'figure').map((b) => b.source);
+  const all = JSON.stringify(report.list.map((b) => [b.type, b.col, b.source.slice(0, 50)]));
+  assert.ok(!texts.some((t) => /LEFTBODY/.test(t) && /RIGHTBODY/.test(t)), `the columns were merged: ${all}`);
+  assert.ok(texts.filter((t) => /LEFTBODY|RIGHTBODY/.test(t)).length <= 6, `the body fell apart into lines: ${all}`);
+  // (the report cuts long texts off: an address glued to the end of the abstract no longer starts a block)
+  assert.ok(texts.some((t) => t.startsWith('18 Example Road')), `the address joined the abstract: ${all}`);
+});
