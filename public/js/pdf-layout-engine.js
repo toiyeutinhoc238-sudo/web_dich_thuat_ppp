@@ -12,6 +12,7 @@ import { regroupTableTexts } from './table-ai.js';
 import { doubledMathCount, repairMathTextMap } from './math-tounicode.mjs';
 import { pickArticleTitle } from './article-title.mjs';
 import { findAuthorGrid, runsOnInGrid, gridBlockType } from './author-grid.mjs';
+import { clippedAwayItems } from './clipped-text.mjs';
 import { repairLegacyPdfItems, normalizeDisguisedSpaces, repairShiftedCidItems, repairMathsGlyphs, computeGarbledScore, looksShiftGarbled, stitchMultipageTables, guardFragmentedMathBlocks } from './pdf-hard-shield.js';
 import { drawAhead, withFontNames } from './page-pool.mjs';
 import { pageWorkerCount } from './device-profile.mjs';
@@ -5552,7 +5553,7 @@ function friendlyPdfError(err) {
   throw err;
 }
 
-export const EXTRACT_VERSION = 66;
+export const EXTRACT_VERSION = 67;
 
 /** The PDF with its Cambria Math text maps rebuilt when the text shows the broken-map signature (Word export), otherwise null. */
 async function repairedMathBytes(pdf, arrayBuffer) {
@@ -5671,6 +5672,14 @@ async function readVisualLayout(file, onProgress, options, readers) {
       Promise.resolve(pageText),
       extractImageRegions(page, viewport, drawn)
     ]);
+
+    // Text the page never shows (drawn wholly outside its clip): some files draw a line several times over, each copy cut
+    // to its own patch, and every copy would be read
+    if (drawn?.lastChunk) {
+      const fontOf = (name) => { try { return page.commonObjs.has(name) ? page.commonObjs.get(name) : null; } catch { return null; } };
+      const hidden = clippedAwayItems(drawn, textContent.items, page.view, fontOf, pdfjs.OPS);
+      if (hidden.size) textContent.items = textContent.items.filter((_, i) => !hidden.has(i));
+    }
 
     // Maths symbols the font names but gives no text for: read them by name first, so the blank repairs below leave them alone
     repairMathsGlyphs(textContent.items, (fontName, slot) => {

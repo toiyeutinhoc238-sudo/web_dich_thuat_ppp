@@ -8,7 +8,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const zlib = require('zlib');
-const { PDFDocument, StandardFonts, rgb, degrees, pushGraphicsState, popGraphicsState, concatTransformationMatrix, drawObject } = require('pdf-lib');
+const { PDFDocument, StandardFonts, rgb, degrees, pushGraphicsState, popGraphicsState, concatTransformationMatrix, drawObject, rectangle, clip, endPath } = require('pdf-lib');
 const { ROOT, crc32 } = require('./helpers.js');
 
 let puppeteerOk = true;
@@ -836,4 +836,28 @@ test('layout (synthetic paper): mirrored text on an upright page is not read', {
   const all = JSON.stringify(report.list.map((b) => [b.type, b.source.slice(0, 40)]));
   assert.ok(!report.list.some((b) => b.source.includes('GHOSTLINE')), `the hidden layer became blocks: ${all}`);
   for (let i = 0; i < 30; i++) assert.ok(kept(1, `BODYLINE ${i} `), `body line ${i} was lost: ${all}`);
+});
+
+/** A page drawn the way some converters do it: the text three times over, each copy cut to a clip of its own. */
+async function buildClippedCopiesPaper() {
+  const { pdf, bold, put, center } = await newPaper();
+  const p1 = pdf.addPage([W, H]);
+  center(p1, 'CLIPTITLE A PAPER DRAWN SEVERAL TIMES OVER', 60, 15, bold);
+  const body = () => { for (let i = 0; i < 30; i++) put(p1, unlike('BODYLINE', i, 12), 72, 110 + i * 13, 10); };
+  body();
+  // two more copies, a few points off, each shown only inside a small patch in the corner where none of their text falls
+  for (const [dx, dy] of [[-15, 3], [40, -4]]) {
+    p1.pushOperators(pushGraphicsState(), rectangle(2, 2, 20, 12), clip(), endPath(), concatTransformationMatrix(1, 0, 0, 1, dx, dy));
+    body();
+    p1.pushOperators(popGraphicsState());
+  }
+  return Buffer.from(await pdf.save());
+}
+
+test('layout (synthetic paper): copies of the text cut away by their clip are not read', { skip: skipAll, timeout: 300000 }, async () => {
+  const { page, report, kept } = auditPdf(await buildClippedCopiesPaper());
+  const once = [...Array(30).keys()].reduce((n, i) => n + unlike('BODYLINE', i, 12).replace(/[^a-z0-9]/gi, '').length, 0);
+  const all = JSON.stringify(report.list.map((b) => [b.type, b.source.slice(0, 60)]));
+  assert.ok(page(1).blkChars < once * 1.2, `the hidden copies were read too (${page(1).blkChars} letters, the text has ${once}): ${all}`);
+  for (let i = 0; i < 30; i++) assert.ok(kept(1, `BODYLINE ${i} `), `line ${i} was lost: ${all}`);
 });
